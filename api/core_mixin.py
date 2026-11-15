@@ -39,6 +39,7 @@ class CoreMixin:
                 "data_range": rules.data_range(self.conn),
                 "archived_dates": [x["biz_date"] for x in archive.list_dates(self.conn)],
                 "permissions": sorted(self.perms),
+                "zone_names": rules.zone_name_map(self.conn),
             }
         )
 
@@ -93,6 +94,61 @@ class CoreMixin:
         self.require("page.volume", "page.progress", "action.export")
         date = self.biz_date(query)
         self.json_out(rules.summary_matrix(self.conn, date, self.user["id"], self.with_amount()))
+
+    def api_zones(self, _match, _query):
+        self.require("page.sources")
+        mapping = rules.zone_name_map(self.conn)
+        rows = self.conn.execute(
+            "SELECT COALESCE(NULLIF(TRIM(zone),''),'') AS zone, COUNT(*) AS rows "
+            "FROM ship_lines GROUP BY COALESCE(NULLIF(TRIM(zone),''),'') "
+            "ORDER BY rows DESC"
+        ).fetchall()
+        zones = [
+            {"zone": row["zone"], "rows": row["rows"], "name": mapping.get(row["zone"], "")}
+            for row in rows if row["zone"]
+        ]
+        known = {item["zone"] for item in zones}
+        for zone, name in mapping.items():
+            if zone not in known:
+                zones.append({"zone": zone, "rows": 0, "name": name})
+        zones.sort(key=lambda item: (-item["rows"], item["zone"]))
+        self.json_out({
+            "zones": zones,
+            "can_edit": "action.dealers.manage" in self.perms,
+        })
+
+    def api_zones_save(self, _match, _query):
+        self.require("action.dealers.manage")
+        body = self.read_json()
+        items = body.get("zones")
+        if isinstance(items, dict):
+            items = [{"zone": key, "name": value} for key, value in items.items()]
+        if not isinstance(items, list):
+            raise ApiError(400, "库区名称格式不正确")
+        cleaned = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            zone = str(item.get("zone") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if not zone or len(zone) > 20 or len(name) > 30:
+                continue
+            cleaned.append((zone, name))
+        with db.transaction(self.conn):
+            for zone, name in cleaned:
+                if name:
+                    self.conn.execute(
+                        "INSERT INTO zone_names(zone, display_name, updated_at) VALUES(?,?,?) "
+                        "ON CONFLICT(zone) DO UPDATE SET display_name=excluded.display_name, "
+                        "updated_at=excluded.updated_at",
+                        (zone, name, db.now_str()),
+                    )
+                else:
+                    self.conn.execute("DELETE FROM zone_names WHERE zone=?", (zone,))
+        db.bump_version(self.conn)
+        db.audit(self.conn, self.user, self.client_ip(), "zone_names",
+                 "", json.dumps({z: n for z, n in cleaned}, ensure_ascii=False))
+        self.json_out({"ok": True, "saved": len(cleaned)})
 
     def api_sources(self, _match, query):
         self.require("page.sources")

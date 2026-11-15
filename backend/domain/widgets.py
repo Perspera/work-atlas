@@ -770,7 +770,12 @@ def _coverage_series(conn, biz_date, user_id, spec):
         series.append({"name": METRIC_META[m]["label"], "values": values, "metric": m})
     return {
         "kind": "series", "dataset": "coverage", "dimension": spec["dimension"],
-        "categories": [str(r["label"]) for r in rows], "series": series,
+        "categories": [
+            _zone_value(str(r["label"]), _zone_names(conn))
+            if spec["dimension"] == "zone" else str(r["label"])
+            for r in rows
+        ],
+        "series": series,
         "spec": spec, "with_amount": False,
     }
 
@@ -1130,9 +1135,11 @@ def _overdue_payload(conn, biz_date, user_id, with_amount=True):
         list(gp) + routes,
     ).fetchall()
     result = []
+    zmap = _zone_names(conn)
     for r in rows:
         item = dict(r)
         item["dealer"] = item.get("dealer_short")
+        item["zone"] = _zone_value(item.get("zone"), zmap)
         item["remaining"] = max(0, int(item.get("lines") or 0) - int(item.get("checked") or 0))
         item["deadline"] = (deadlines.get(str(item.get("route") or "未映射")) or {}).get("deadline", "")
         item["amount"] = round((item.get("amount") or 0) / 10000.0, 2) if with_amount else None
@@ -1164,6 +1171,10 @@ def _battery_payload(conn, biz_date, with_amount=True):
     data = battery.rows(conn, "", "", "", "confirmed", 1, 5000, with_amount,
                         reg_from=biz_date, reg_to=biz_date)
     rows = data.get("rows") or []
+    zmap = _zone_names(conn)
+    for row in rows:
+        if isinstance(row, dict):
+            row["zone"] = _zone_value(row.get("zone"), zmap)
     columns = [
         {"key": "order_date", "label": "订单日期"},
         {"key": "reg_date", "label": "登记日期"},
@@ -1257,6 +1268,9 @@ def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False
     rows = conn.execute(sql, params).fetchall()
 
     categories = [str(r["label"]) if r["label"] is not None else "未映射" for r in rows]
+    if spec["dimension"] == "zone":
+        zmap = _zone_names(conn)
+        categories = [_zone_value(item, zmap) for item in categories]
     series = []
     for m in metrics:
         values = [_format_value(m, r[m]) for r in rows]

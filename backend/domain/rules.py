@@ -104,6 +104,27 @@ FILTERABLE = (
 )
 
 
+def zone_name_map(conn):
+    """库区代码 → 中文显示名；只用于展示，不参与筛选/分组。"""
+    try:
+        rows = conn.execute("SELECT zone, display_name FROM zone_names").fetchall()
+    except Exception:
+        return {}
+    return {
+        str(row["zone"]).strip(): str(row["display_name"]).strip()
+        for row in rows
+        if str(row["display_name"] or "").strip()
+    }
+
+
+def zone_display(code, mapping=None):
+    code = str(code or "").strip()
+    if not code or code == "未映射" or mapping is None:
+        return code or "未映射"
+    name = mapping.get(code)
+    return "%s %s" % (code, name) if name else code
+
+
 # ---------------------------------------------------------------- 基础
 def _scope_map(conn, user_id):
     """把用户（自身+组）的数据范围合并成 {dim: set(values)}。"""
@@ -2096,6 +2117,11 @@ def summary_matrix(conn, biz_date, user_id=None, with_amount=True):
         "FROM (%s) g GROUP BY route, zone" % gsql,
         gp,
     ).fetchall()
+    zmap = zone_name_map(conn)
+    rows = [
+        {**dict(r), "zone": zone_display(r["zone"], zmap)}
+        for r in rows
+    ]
 
     zones = sorted({r["zone"] for r in rows}, key=_zone_sort_key)
     by_route = {}
@@ -2325,6 +2351,7 @@ def volume_period(conn, anchor, period="today", user_id=None, with_amount=True):
     prev = _period_totals(conn, ranges["prev_start"], ranges["prev_end"], user_id, with_amount)
     yoy = _period_totals(conn, ranges["yoy_start"], ranges["yoy_end"], user_id, with_amount)
     dims = ["route", "zone", "region", "doc_type", "dealer"]
+    zmap = zone_name_map(conn)
     breakdowns = {}
     for dim in dims:
         cur = _period_breakdown(conn, ranges["start"], ranges["end"], user_id, dim)
@@ -2333,7 +2360,7 @@ def volume_period(conn, anchor, period="today", user_id=None, with_amount=True):
         labels = sorted(set(cur) | set(old) | set(year), key=lambda k: -(cur.get(k, {}).get("lines", 0)))
         breakdowns[dim] = [
             {
-                "label": label,
+                "label": zone_display(label, zmap) if dim == "zone" else label,
                 "lines": cur.get(label, {}).get("lines", 0),
                 "groups": cur.get(label, {}).get("groups", 0),
                 "amount": cur.get(label, {}).get("amount", 0),
@@ -2362,7 +2389,8 @@ def volume_period(conn, anchor, period="today", user_id=None, with_amount=True):
         "detail": [
             {
                 "group_no": r["group_no"], "wave_no": r["wave_no"],
-                "dealer": r["dealer_short"], "route": r["route"], "zone": r["zone"],
+                "dealer": r["dealer_short"], "route": r["route"],
+                "zone": zone_display(r["zone"], zmap),
                 "region": r["region"], "doc_type": r["doc_type"],
                 "lines": int(r["lines"] or 0),
                 "amount": round((r["amount"] or 0) / 10000.0, 2) if with_amount else None,

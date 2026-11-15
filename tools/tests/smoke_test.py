@@ -407,6 +407,11 @@ def main():
           "v%s -> v%s" % (pub_before, pub_after["public_version"]))
 
     # ---------- v6：人工作业量（拣/复分开、有效小时、归档） ----------
+    # 真实库可能已经配置了人员分组；先清空，按“全部人员”口径跑完，最后原样恢复。
+    status, saved_groups = admin.call("GET", "/api/labor/groups")
+    saved_pick = [x["person"] for x in saved_groups.get("pick", [])] if status == 200 else []
+    saved_check = [x["person"] for x in saved_groups.get("check", [])] if status == 200 else []
+    admin.call("PUT", "/api/labor/groups", {"pick": [], "check": []})
     labor_row = db_query(
         "SELECT substr(pick_time,1,10) AS d FROM ship_lines WHERE pick_time<>'' "
         "AND pick_person IS NOT NULL AND pick_person<>'' GROUP BY d ORDER BY COUNT(*) DESC LIMIT 1"
@@ -519,6 +524,112 @@ def main():
     status, _ = admin.call("PUT", "/api/labor/settings", {"gap_minutes": 30})
     check("作业设置参数校验通过", status == 200, str(status))
     admin.call("PUT", "/api/labor/settings", original_settings)
+
+    # ---------- 人工作业量：一人一组名单 / 汇总 / XLSX ----------
+    status, groups0 = admin.call("GET", "/api/labor/groups")
+    check("人员分组名单可读", status == 200 and isinstance(groups0.get("candidates"), list),
+          str(status))
+    orig_pick = [item["person"] for item in groups0.get("pick", [])]
+    orig_check = [item["person"] for item in groups0.get("check", [])]
+    candidates = groups0.get("candidates", [])
+    pick_person = next(
+        (c["person"] for c in candidates if c.get("pick_rows", 0) >= 10 and not c.get("check_rows")),
+        None,
+    )
+    check_person = next(
+        (c["person"] for c in candidates if c.get("check_rows", 0) >= 10),
+        None,
+    )
+    if pick_person and check_person and pick_person == check_person:
+        check_person = next(
+            (c["person"] for c in candidates if c.get("check_rows", 0) >= 10 and c["person"] != pick_person),
+            check_person,
+        )
+    if pick_person and check_person:
+        status, _ = admin.call("PUT", "/api/labor/groups", {"pick": [pick_person], "check": [check_person]})
+        check("人员分组可保存（一人一组）", status == 200, str(status))
+        status, _ = admin.call("PUT", "/api/labor/groups", {"pick": [pick_person], "check": [pick_person]})
+        check("同一人不能同时归两组", status == 400, str(status))
+        labor_g = admin.call("GET", "/api/labor?date=" + labor_date)[1]
+        names = {row["person"] for row in labor_g.get("rows", [])}
+        check("名单生效：只返回名单内人员",
+              bool(names) and names <= {pick_person, check_person}, str(sorted(names)))
+        grouped = {row["person"]: row.get("group") for row in labor_g.get("rows", [])}
+        check("人员行带分组", grouped.get(pick_person) == "pick" and grouped.get(check_person) == "check",
+              str(grouped))
+        summary = admin.call("GET", "/api/labor/summary?date=%s&period=week&offset=0" % labor_date)[1]
+        pick_group = summary.get("groups", {}).get("pick", {})
+        check_group = summary.get("groups", {}).get("check", {})
+        check("汇总按名单返回两个组",
+              summary.get("configured") and pick_group.get("rows", 0) >= 0 and check_group.get("rows", 0) >= 0,
+              str(summary.get("groups")))
+        check("汇总合计 = 两组相加",
+              summary.get("totals", {}).get("rows", -1)
+              == pick_group.get("rows", 0) + check_group.get("rows", 0),
+              "%s vs %s" % (summary.get("totals", {}).get("rows"),
+                            pick_group.get("rows", 0) + check_group.get("rows", 0)))
+        check("汇总含三周期与每日", len(summary.get("strip", [])) == 3 and len(summary.get("daily", [])) >= 1,
+              "%s / %s" % (len(summary.get("strip", [])), len(summary.get("daily", []))))
+        status, xlsx = admin.call("GET", "/api/export/labor-summary.xlsx?date=%s&period=week&offset=0" % labor_date)
+        check("人工作业量汇总可导出 XLSX",
+              status == 200 and isinstance(xlsx, bytes) and xlsx[:2] == b"PK", str(status))
+    else:
+        check("人员分组测试数据可用", False, "没有可用的拣货/复核测试人员")
+    if pick_person and check_person:
+        status, summary_page = admin.call("GET", "/api/pages/labor_summary")
+        check("汇总页面看板可读",
+              status == 200 and len(summary_page.get("layout", {}).get("widgets", [])) >= 10,
+              str(status))
+        person_ids = {
+            w["id"] for w in summary_page.get("layout", {}).get("widgets", [])
+            if w.get("id", "").startswith("pg-ls-person")
+        }
+        check("汇总页面看板含两组人员组件",
+              {"pg-ls-person-pick", "pg-ls-person-check"} <= person_ids, str(person_ids))
+        status, _ = admin.call("PUT", "/api/pages/labor_summary", {
+            "target": "personal", "layout": summary_page["layout"],
+        })
+        check("汇总页面看板可保存", status == 200, str(status))
+        status, kpi = admin.call("POST", "/api/widget", {
+            "widget_type": "kpi", "date": labor_date, "period": "week", "offset": 0,
+            "spec": {"dataset": "labor_summary", "metrics": ["pick_group_rows"], "compare": True},
+        })
+        check("汇总组件按周期取数并可对比上期",
+              status == 200 and kpi.get("prev_date") == "上期同期" and kpi.get("value") is not None,
+              str(kpi)[:160])
+        status, person_bar = admin.call("POST", "/api/widget", {
+            "widget_type": "bar", "date": labor_date, "period": "week", "offset": 0,
+            "spec": {"dataset": "labor_summary_person", "dimension": "person",
+                     "filter": {"group": "check"}, "metrics": ["check_rows", "pick_rows"],
+                     "limit": 10, "stacked": True, "orientation": "horizontal"},
+        })
+        check("汇总人员组件按复核组筛选",
+              status == 200 and all(str(c).startswith("复核组 · ") for c in person_bar.get("categories", [])),
+              str(person_bar.get("categories"))[:120])
+    status, _ = admin.call("PUT", "/api/labor/groups", {"pick": orig_pick, "check": orig_check})
+    check("人员分组测试后还原", status == 200, str(status))
+
+    # ---------- 库区中文名 ----------
+    status, zones = admin.call("GET", "/api/zones")
+    check("库区名称可读", status == 200 and isinstance(zones.get("zones"), list), str(status))
+    original_zones = {
+        item["zone"]: item.get("name", "") for item in zones.get("zones", [])
+        if item.get("zone") and item.get("name")
+    }
+    if zones.get("can_edit") and any(item["zone"] == "F" for item in zones.get("zones", [])):
+        status, _ = admin.call("PUT", "/api/zones", {"zones": {"F": "散件区"}})
+        check("库区名称可保存", status == 200, str(status))
+        status, zone_widget = admin.call("POST", "/api/widget", {
+            "widget_type": "bar", "date": labor_date,
+            "spec": {"dataset": "lines", "dimension": "zone", "metrics": ["rows"], "limit": 8},
+        })
+        check("组件库区显示中文名",
+              status == 200 and "F 散件区" in zone_widget.get("categories", []),
+              str(zone_widget.get("categories"))[:120])
+        restore = {zone: name for zone, name in original_zones.items()}
+        restore.setdefault("F", "")
+        admin.call("PUT", "/api/zones", {"zones": restore})
+    admin.call("PUT", "/api/labor/groups", {"pick": saved_pick, "check": saved_check})
 
     # ---------- v9：口径 / ERP / 归档查询 ----------
     today = date
@@ -983,6 +1094,14 @@ def main():
     check("只读不能校正工时", status == 403, str(status))
     status, _ = yue.call("PUT", "/api/labor/settings", {"gap_minutes": 10})
     check("只读不能改作业设置", status == 403, str(status))
+    status, _ = yue.call("GET", "/api/labor/groups")
+    check("只读可看人员分组", status == 200, str(status))
+    status, _ = yue.call("PUT", "/api/labor/groups", {"pick": [], "check": []})
+    check("只读不能改人员分组", status == 403, str(status))
+    status, _ = yue.call("GET", "/api/pages/labor_summary")
+    check("只读可看汇总页面看板", status == 200, str(status))
+    status, _ = yue.call("PUT", "/api/zones", {"zones": {}})
+    check("只读不能改库区名称", status == 403, str(status))
     status, _ = clerk.call("PUT", "/api/screen", {"interval": 30})
     check("登记员不能改大屏配置", status == 403, str(status))
     status, _ = clerk.call("PUT", "/api/alerts/routes",

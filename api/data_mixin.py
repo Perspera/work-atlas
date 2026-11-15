@@ -255,6 +255,9 @@ class DataMixin:
             page=(query.get("page") or ["1"])[0],
             size=(query.get("size") or ["100"])[0],
         )
+        zmap = rules.zone_name_map(self.conn)
+        for row in data.get("rows") or []:
+            row["zone"] = rules.zone_display(row.get("zone"), zmap)
         self.json_out(data)
 
     def api_order_group_save(self, match, query):

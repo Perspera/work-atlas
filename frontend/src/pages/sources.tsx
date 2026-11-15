@@ -7,6 +7,7 @@ import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, PageHead, Panel } from "../components/ui";
 import WmsPanel from "../features/wms-download";
 import SourceArchives from "../features/source-archives";
+import { ZoneNamesPanel } from "../features/zone-names";
 
 interface SourceDir {
   path: string;
@@ -206,6 +207,10 @@ export default function SourcesPage() {
                 <Empty text="全部波次都能在 TMS 里找到" />
               )}
             </Panel>
+          </div>
+
+          <div style={{ marginBottom: 14 }}>
+            <ZoneNamesPanel />
           </div>
 
           <Panel

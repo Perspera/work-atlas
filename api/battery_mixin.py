@@ -2,6 +2,7 @@
 """动力电池登记与归档"""
 
 from backend.domain import battery
+from backend.domain import rules
 from backend.archives import battery_archive
 from backend.core import db
 import json
@@ -30,6 +31,9 @@ class BatteryMixin:
             reg_from=(query.get("reg_from") or [""])[0].strip(),
             reg_to=(query.get("reg_to") or [""])[0].strip(),
         )
+        zmap = rules.zone_name_map(self.conn)
+        for row in data.get("rows") or []:
+            row["zone"] = rules.zone_display(row.get("zone"), zmap)
         self.json_out(data)
 
     def api_battery_confirm(self, _match, _query):

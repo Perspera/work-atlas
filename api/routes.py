@@ -13,6 +13,8 @@ ROUTES = [
             ("GET", r"^/api/orders$", "api_orders"),
             ("GET", r"^/api/summary$", "api_summary"),
             ("GET", r"^/api/sources$", "api_sources"),
+            ("GET", r"^/api/zones$", "api_zones"),
+            ("PUT", r"^/api/zones$", "api_zones_save"),
             ("POST", r"^/api/scan$", "api_scan"),
             ("GET", r"^/api/waves$", "api_waves_list"),
             ("POST", r"^/api/waves$", "api_waves_create"),
