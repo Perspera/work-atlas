@@ -419,7 +419,11 @@ def normalize_spec(spec):
 
 # ---------------------------------------------------------------- 组/行级聚合
 def _group_metric_sql(m):
-    """订单组级事实上的指标表达式（alias = metric）。"""
+    """订单组级事实上的指标表达式（alias = metric）。
+
+    「行数」可能被订单组登记手工覆盖，而已拣/已复核/已出库仍按发运表原始行
+    统计，所以差值类指标兜底不小于 0、完成率封顶 100%。
+    """
     mapping = {
         "rows": "COALESCE(SUM(lines),0)",
         "amount": "COALESCE(SUM(amount),0)",
@@ -427,12 +431,12 @@ def _group_metric_sql(m):
         "picked": "COALESCE(SUM(picked),0)",
         "checked": "COALESCE(SUM(checked),0)",
         "out": "COALESCE(SUM(out_lines),0)",
-        "unchecked": "COALESCE(SUM(lines),0) - COALESCE(SUM(checked),0)",
-        "unpicked": "COALESCE(SUM(lines),0) - COALESCE(SUM(picked),0)",
-        "pending": "COALESCE(SUM(lines),0) - COALESCE(SUM(out_lines),0)",
-        "checked_rate": "CAST(COALESCE(SUM(checked),0) AS REAL)/MAX(COALESCE(SUM(lines),0),1)",
-        "picked_rate": "CAST(COALESCE(SUM(picked),0) AS REAL)/MAX(COALESCE(SUM(lines),0),1)",
-        "out_rate": "CAST(COALESCE(SUM(out_lines),0) AS REAL)/MAX(COALESCE(SUM(lines),0),1)",
+        "unchecked": "MAX(COALESCE(SUM(lines),0) - COALESCE(SUM(checked),0), 0)",
+        "unpicked": "MAX(COALESCE(SUM(lines),0) - COALESCE(SUM(picked),0), 0)",
+        "pending": "MAX(COALESCE(SUM(lines),0) - COALESCE(SUM(out_lines),0), 0)",
+        "checked_rate": "MIN(CAST(COALESCE(SUM(checked),0) AS REAL)/MAX(COALESCE(SUM(lines),0),1), 1.0)",
+        "picked_rate": "MIN(CAST(COALESCE(SUM(picked),0) AS REAL)/MAX(COALESCE(SUM(lines),0),1), 1.0)",
+        "out_rate": "MIN(CAST(COALESCE(SUM(out_lines),0) AS REAL)/MAX(COALESCE(SUM(lines),0),1), 1.0)",
         "tms_rate": "CAST(COUNT(DISTINCT CASE WHEN tms_status IS NOT NULL THEN wave_no END) AS REAL)"
                     "/MAX(COUNT(DISTINCT wave_no),1)",
         "pick_lag_avg": "AVG(pick_lag_h)",

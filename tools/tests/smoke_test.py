@@ -290,7 +290,8 @@ def main():
     check("台账无未编号占位组", all(row.get("group_no") and not str(row["group_no"]).startswith("NOGROUP-") for row in data["rows"]))
     first = next((row for row in data["rows"] if row.get("included")), data["rows"][0])
     required = ["seq", "group_no", "dealer", "lines", "amount", "zone", "doc_type",
-                "freight_free", "region", "route", "wave_no", "tms_status", "assignee", "included"]
+                "freight_free", "region", "route", "wave_no", "tms_status", "assignee", "included",
+                "dealer_override", "lines_override", "amount_override"]
     check("台账字段齐全（13 列 + 备注）", all(key in first for key in required), str(sorted(first.keys())))
     seqs = [row["seq"] for row in data["rows"][:20]]
     check("按顺序编号", seqs == list(range(1, len(seqs) + 1)), str(seqs[:6]))
@@ -320,6 +321,39 @@ def main():
     admin.call("PUT", "/api/order-groups/%s?date=%s" % (target["group_no"], date), {"include": 1})
     restored = admin.call("GET", "/api/overview?date=" + date)[1]["kpi"]
     check("恢复后行数复原", restored["lines"] == expected["lines"], str(restored["lines"]))
+
+    # ---------- v15：明细行还可改 经销商名称 / 行数 / 金额 ----------
+    base_lines = target["lines"]
+    status, _ = admin.call(
+        "PUT", "/api/order-groups/%s?date=%s" % (target["group_no"], date),
+        {"dealer_override": "测试经销商（改）", "lines_override": base_lines + 2,
+         "amount_override": 1234.5},
+    )
+    check("修改订单组经销商/行数/金额", status == 200, str(status))
+    overridden = [r for r in admin.call("GET", "/api/order-groups?date=%s&size=1000" % date)[1]["rows"]
+                  if r["group_no"] == target["group_no"]][0]
+    check("经销商已覆盖", overridden["dealer"] == "测试经销商（改）", overridden["dealer"])
+    check("行数已覆盖", overridden["lines"] == base_lines + 2, str(overridden["lines"]))
+    check("金额已覆盖", abs((overridden["amount"] or 0) - 1234.5) < 0.001, str(overridden["amount"]))
+    check("覆盖值回填到台账行",
+          overridden.get("dealer_override") == "测试经销商（改）"
+          and overridden.get("lines_override") == base_lines + 2,
+          str((overridden.get("dealer_override"), overridden.get("lines_override"))))
+    over_summary = admin.call("GET", "/api/order-groups?date=%s&size=1000" % date)[1]["summary"]
+    check("台账合计行数含覆盖增量", over_summary["lines"] == expected_table["lines"] + 2,
+          str(over_summary))
+    kpi_over = admin.call("GET", "/api/overview?date=" + date)[1]["kpi"]
+    check("总览已登记行数含覆盖增量", kpi_over["lines"] == expected["lines"] + 2, str(kpi_over["lines"]))
+    bad_status, _ = admin.call(
+        "PUT", "/api/order-groups/%s?date=%s" % (target["group_no"], date),
+        {"lines_override": -1},
+    )
+    check("非法行数被拒绝", bad_status == 400, str(bad_status))
+    bad_status, _ = admin.call(
+        "PUT", "/api/order-groups/%s?date=%s" % (target["group_no"], date),
+        {"amount_override": "abc"},
+    )
+    check("非法金额被拒绝", bad_status == 400, str(bad_status))
     status, _ = admin.call("DELETE", "/api/order-groups/%s?date=%s" % (target["group_no"], date))
     check("恢复默认", status == 200, str(status))
 

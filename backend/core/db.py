@@ -321,6 +321,9 @@ CREATE TABLE IF NOT EXISTS order_overrides (
   route_override TEXT,
   region_override TEXT,
   assign_override TEXT,
+  dealer_override TEXT,                     -- 手工改的经销商名称（空=按经销商映射）
+  lines_override INTEGER,                   -- 手工改的行数（空=按发运表汇总）
+  amount_override REAL,                     -- 手工改的金额（空=按发运表汇总）
   note TEXT,
   include_flag INTEGER NOT NULL DEFAULT 1,   -- 1=计入本波次，0=已移出
   updated_by INTEGER,
@@ -554,6 +557,10 @@ def _migrate(conn):
         conn.execute("CREATE UNIQUE INDEX ux_ship_line ON ship_lines(wms_no, line_no)")
         print("发运明细唯一键迁移：%d -> %d 行" % (before, after), file=sys.stderr)
     _ensure_column(conn, "source_files", "biz_dates", "TEXT")
+    # 订单组覆盖扩展：经销商名称 / 行数 / 金额也可手工修正（v15）
+    _ensure_column(conn, "order_overrides", "dealer_override", "TEXT")
+    _ensure_column(conn, "order_overrides", "lines_override", "INTEGER")
+    _ensure_column(conn, "order_overrides", "amount_override", "REAL")
     _ensure_column(conn, "battery_dealer_map", "dealer_short", "TEXT")
     try:
         if get_meta(conn, "overdue_table_widget_v1") != "1":

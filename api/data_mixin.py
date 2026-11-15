@@ -7,6 +7,7 @@ from backend.core import db
 from backend.collect import ingest
 import io
 import json
+import math
 import os
 import re
 from backend.domain import rules
@@ -14,6 +15,49 @@ import tempfile
 import urllib.parse
 
 from api.runtime import CONFIG, HUB, ApiError
+
+#: 订单组手工覆盖字段的合法范围（防止误输入把台账/看板做成天文数字）
+MAX_OVERRIDE_LINES = 1000000
+MAX_OVERRIDE_AMOUNT = 1e12
+
+
+def _override_int(body, existing, key, label, minimum=0, maximum=MAX_OVERRIDE_LINES):
+    """读取整数型覆盖值：缺省沿用旧值，空值=清除覆盖，非法输入直接 400。"""
+    if key not in body:
+        return int(existing[key]) if existing and existing[key] is not None else None
+    value = body.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ApiError(400, "%s 必须是整数" % label)
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        raise ApiError(400, "%s 必须是整数" % label)
+    if not math.isfinite(number) or not number.is_integer():
+        raise ApiError(400, "%s 必须是整数" % label)
+    number = int(number)
+    if number < minimum or number > maximum:
+        raise ApiError(400, "%s 超出允许范围（%d ~ %d）" % (label, minimum, maximum))
+    return number
+
+
+def _override_amount(body, existing, key="amount_override", label="金额"):
+    """读取金额型覆盖值：缺省沿用旧值，空值=清除覆盖，非法输入直接 400。"""
+    if key not in body:
+        return float(existing[key]) if existing and existing[key] is not None else None
+    value = body.get(key)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ApiError(400, "%s 必须是数字" % label)
+    try:
+        number = float(str(value).strip().replace(",", ""))
+    except (TypeError, ValueError):
+        raise ApiError(400, "%s 必须是数字" % label)
+    if not math.isfinite(number) or abs(number) > MAX_OVERRIDE_AMOUNT:
+        raise ApiError(400, "%s 超出允许范围" % label)
+    return round(number, 2)
 
 
 class DataMixin:
@@ -234,6 +278,20 @@ class DataMixin:
         region = pick("region_override", "region_override")
         assignee = pick("assign_override", "assign_override")
         note = pick("note", "note")
+        dealer = pick("dealer_override", "dealer_override")
+        if dealer is not None:
+            if len(dealer) > 120:
+                raise ApiError(400, "经销商名称最长 120 个字符")
+            if any(ch in dealer for ch in "\r\n\t"):
+                raise ApiError(400, "经销商名称不能包含换行或制表符")
+        lines = _override_int(body, existing, "lines_override", "行数")
+        if "amount_override" in body and not self.with_amount():
+            raw_amount = body.get("amount_override")
+            if raw_amount not in (None, "") and str(raw_amount).strip():
+                raise ApiError(403, "没有金额字段权限，不能修改金额")
+            amount = None
+        else:
+            amount = _override_amount(body, existing)
         if "include" in body:
             include = 1 if body.get("include") else 0
         elif existing:
@@ -242,19 +300,24 @@ class DataMixin:
             include = 1
         self.conn.execute(
             "INSERT INTO order_overrides(biz_date, group_no, route_override, region_override, "
-            "assign_override, note, include_flag, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?) "
+            "assign_override, dealer_override, lines_override, amount_override, note, include_flag, "
+            "updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(biz_date, group_no) DO UPDATE SET route_override=excluded.route_override, "
             "region_override=excluded.region_override, assign_override=excluded.assign_override, "
+            "dealer_override=excluded.dealer_override, lines_override=excluded.lines_override, "
+            "amount_override=excluded.amount_override, "
             "note=excluded.note, include_flag=excluded.include_flag, updated_by=excluded.updated_by, "
             "updated_at=excluded.updated_at",
-            (date, group_no, route, region, assignee, note, include, self.user["id"], db.now_str()),
+            (date, group_no, route, region, assignee, dealer, lines, amount, note, include,
+             self.user["id"], db.now_str()),
         )
         db.bump_version(self.conn)
         rules.rebuild_snapshots(self.conn)
         db.audit(
             self.conn, self.user, self.client_ip(), "order.override", "%s/%s" % (date, group_no),
             json.dumps(
-                {"route": route, "region": region, "assignee": assignee, "note": note, "include": include},
+                {"route": route, "region": region, "assignee": assignee, "dealer": dealer,
+                 "lines": lines, "amount": amount, "note": note, "include": include},
                 ensure_ascii=False,
             ),
         )

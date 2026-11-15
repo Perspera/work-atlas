@@ -18,7 +18,7 @@ SELECT s.id AS line_id,
        s.group_no AS group_no_raw,
        s.wms_no, s.line_no,
        s.dealer_full,
-       COALESCE(m.short_name, s.dealer_full) AS dealer_short,
+       COALESCE(ov.dealer_override, m.short_name, s.dealer_full) AS dealer_short,
        COALESCE(ov.region_override,
                 CASE WHEN s.doc_type = '调拨出库' THEN '省外调拨' ELSE m.region END) AS region,
        COALESCE(ov.route_override, wr.carrier_override,
@@ -26,6 +26,9 @@ SELECT s.id AS line_id,
        COALESCE(ov.assign_override, wr.carrier_override, t.carrier) AS assignee,
        COALESCE(ov.include_flag, 1) AS include_flag,
        ov.note AS group_note,
+       ov.dealer_override AS dealer_override,
+       ov.lines_override AS lines_override,
+       ov.amount_override AS amount_override,
        s.zone, s.doc_type, s.freight_free, s.part_code, s.part_name,
        s.qty, s.amount, s.status,
        s.wave_time, s.pick_time, s.check_time, s.out_time, s.pick_qty, s.out_qty,
@@ -204,6 +207,9 @@ SELECT group_no,
        MAX(wave_no) AS wave_no,
        MAX(dealer_short) AS dealer_short,
        MAX(dealer_full) AS dealer_full,
+       MAX(dealer_override) AS dealer_override,
+       MAX(lines_override) AS lines_override,
+       MAX(amount_override) AS amount_override,
        MAX(region) AS region,
        MAX(route) AS route,
        MAX(assignee) AS assignee,
@@ -213,8 +219,9 @@ SELECT group_no,
        MAX(zone) AS zone,
        MAX(doc_type) AS doc_type,
        MAX(freight_free) AS freight_free,
-       COUNT(*) AS lines,
-       SUM(amount) AS amount,
+       -- 行数/金额可被订单组人工覆盖；未覆盖时仍按发运表汇总
+       COALESCE(MAX(lines_override), COUNT(*)) AS lines,
+       COALESCE(MAX(amount_override), SUM(amount)) AS amount,
        SUM(qty) AS qty,
        SUM(CASE WHEN pick_time IS NOT NULL AND pick_time <> '' THEN 1 ELSE 0 END) AS picked,
        -- 已复核 = 有复核时间 或 已出库（导出里少数行没有复核时间但已发货）
@@ -258,6 +265,18 @@ GROUP BY group_no
 
 def _row_dict(row):
     return {k: row[k] for k in row.keys()} if row is not None else {}
+
+
+def _ratio(part, whole):
+    """完成率统一收敛到 [0,1]。
+
+    订单组的「行数」可被人工覆盖（比如把少导的 2 行补上），此时分子
+    （已拣/已复核/已出库）仍按发运表原始行统计，可能出现分子 > 分母；
+    展示上限固定为 100%，避免出现 120% 这种无法解释的完成率。
+    """
+    if not whole:
+        return 0.0
+    return max(0.0, min(1.0, float(part) / float(whole)))
 
 
 # ---------------------------------------------------------------- KPI
@@ -760,7 +779,7 @@ def route_completion(conn, biz_date, user_id=None):
                 "lines": lines,
                 "checked": checked,
                 "remaining": max(0, lines - checked),
-                "rate": (checked / lines) if lines else 0.0,
+                "rate": _ratio(checked, lines),
                 "done": lines > 0 and checked >= lines,
             }
         )
@@ -790,16 +809,16 @@ def kpi(conn, biz_date, user_id=None, with_amount=True):
         "picked": row["picked"] or 0,
         "checked": row["checked"] or 0,
         "out": out_lines,
-        "out_rate": (out_lines / lines) if lines else 0.0,
-        "picked_rate": ((row["picked"] or 0) / lines) if lines else 0.0,
-        "checked_rate": ((row["checked"] or 0) / lines) if lines else 0.0,
+        "out_rate": _ratio(out_lines, lines),
+        "picked_rate": _ratio(row["picked"] or 0, lines),
+        "checked_rate": _ratio(row["checked"] or 0, lines),
         "ship_groups": row["ship_groups"] or 0,
         "ship_rate": ((row["ship_groups"] or 0) / groups) if groups else 0.0,
         "waves": len(waves),
         "pending_waves": len(pending_list),
         "tms_waves": sum(1 for w in waves if w in tms),
         "tms_rate": (sum(1 for w in waves if w in tms) / len(waves)) if waves else 0.0,
-        "pending": lines - out_lines,
+        "pending": max(0, lines - out_lines),
     }
     if with_amount:
         result["amount"] = row["amount"] or 0.0
@@ -920,7 +939,7 @@ def progress(conn, biz_date, user_id=None, with_amount=True, cutoff="16:00"):
                 "picked": r["picked"],
                 "checked": r["checked"],
                 "out": r["out_lines"],
-                "rate": (r["out_lines"] / r["lines"]) if r["lines"] else 0.0,
+                "rate": _ratio(r["out_lines"], r["lines"]),
                 "done": r["out_lines"] >= r["lines"],
                 "tms_status": r["tms_status"],
                 "tms_carrier": r["tms_carrier"],
@@ -995,7 +1014,7 @@ def progress(conn, biz_date, user_id=None, with_amount=True, cutoff="16:00"):
                 "picked": r["picked"],
                 "checked": r["checked"],
                 "out": r["out_lines"],
-                "rate": (r["out_lines"] / r["lines"]) if r["lines"] else 0.0,
+                "rate": _ratio(r["out_lines"], r["lines"]),
                 "amount": round((r["amount"] or 0) / 10000.0, 2) if with_amount else None,
             }
             for r in route_rows
@@ -1104,7 +1123,7 @@ def volume(conn, biz_date, user_id=None, with_amount=True):
                 "doc_type": r["doc_type"],
                 "lines": r["lines"],
                 "amount": round((r["amount"] or 0) / 10000.0, 2) if with_amount else None,
-                "progress": (r["out_lines"] / r["lines"]) if r["lines"] else 0.0,
+                "progress": _ratio(r["out_lines"], r["lines"]),
                 "tms_status": r["tms_status"],
             }
             for r in detail_rows
@@ -1155,7 +1174,7 @@ def orders_page(conn, biz_date, user_id=None, with_amount=True, q="", route="", 
                 "picked": r["picked"],
                 "checked": r["checked"],
                 "out": r["out_lines"],
-                "progress": (r["out_lines"] / r["lines"]) if r["lines"] else 0.0,
+                "progress": _ratio(r["out_lines"], r["lines"]),
                 "tms_status": r["tms_status"],
             }
             for r in rows
@@ -1260,7 +1279,11 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
                 "assignee": r["assignee"],
                 "note": r["group_note"],
                 "included": int(r["include_flag"]) if r["include_flag"] is not None else 1,
-                "progress": (r["out_lines"] / r["lines"]) if r["lines"] else 0.0,
+                "dealer_override": r["dealer_override"],
+                "lines_override": r["lines_override"],
+                "amount_override": (float(r["amount_override"]) if with_amount else None)
+                if r["amount_override"] is not None else None,
+                "progress": _ratio(r["out_lines"], r["lines"]),
                 "erp_status": ERP_RANK_LABEL.get(int(r["erp_rank"] or 0), "未记录"),
                 "erp_message": r["erp_message"],
                 "erp_time": r["erp_time"],

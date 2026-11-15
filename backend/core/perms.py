@@ -39,7 +39,7 @@ PERMISSIONS = [
     ("action.waves.create", "动作", "新增波次登记", "登记当天要发运的波次"),
     ("action.waves.update", "动作", "修改波次登记", "改备注/改指派承运商"),
     ("action.waves.delete", "动作", "删除波次登记", "软删除已登记波次"),
-    ("action.orders.override", "动作", "修改订单组明细", "改区域/承运商/指派/备注，移出或恢复订单组"),
+    ("action.orders.override", "动作", "修改订单组明细", "改区域/承运商/指派/经销商/行数/金额/备注，移出或恢复订单组"),
     ("action.battery.manage", "动作", "动力电池登记", "确认/取消动力电池订单组登记，维护备件编码表"),
     ("action.orders.archive", "动作", "每日存档", "按日期存档订单组台账、重新存档"),
     ("action.labor.adjust", "动作", "校正工时", "人工修正某人当天实际工时"),

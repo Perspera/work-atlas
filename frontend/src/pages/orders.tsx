@@ -25,6 +25,9 @@ interface OrderGroupRow {
   assignee: string | null;
   note: string | null;
   included: number;
+  dealer_override?: string | null;
+  lines_override?: number | null;
+  amount_override?: number | null;
 }
 
 interface OrderGroupsData {
@@ -58,11 +61,13 @@ interface Filters {
 function EditDialog({
   row,
   date,
+  canAmount,
   onClose,
   onSaved,
 }: {
   row: OrderGroupRow;
   date: string;
+  canAmount: boolean;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -70,25 +75,42 @@ function EditDialog({
   const [route, setRoute] = useState(row.route || "");
   const [region, setRegion] = useState(row.region || "");
   const [assignee, setAssignee] = useState(row.assignee || "");
+  const [dealer, setDealer] = useState(row.dealer_override || "");
+  const [lines, setLines] = useState(
+    row.lines_override === null || row.lines_override === undefined ? "" : String(row.lines_override),
+  );
+  const [amount, setAmount] = useState(
+    row.amount_override === null || row.amount_override === undefined ? "" : String(row.amount_override),
+  );
   const [note, setNote] = useState(row.note || "");
   const [include, setInclude] = useState(Boolean(row.included));
   const [busy, setBusy] = useState(false);
   const path = `/api/order-groups/${encodeURIComponent(row.group_no)}`;
 
   const save = async () => {
+    if (lines.trim() !== "" && (!Number.isInteger(Number(lines)) || Number(lines) < 0)) {
+      toast("行数必须是非负整数", "err");
+      return;
+    }
+    if (canAmount && amount.trim() !== "" && !Number.isFinite(Number(amount))) {
+      toast("金额必须是数字", "err");
+      return;
+    }
+    const body: Record<string, unknown> = {
+      route_override: route.trim(),
+      region_override: region.trim(),
+      assign_override: assignee.trim(),
+      dealer_override: dealer.trim(),
+      lines_override: lines.trim() === "" ? "" : Number(lines),
+      note: note.trim(),
+      include: include ? 1 : 0,
+    };
+    if (canAmount) {
+      body.amount_override = amount.trim() === "" ? "" : Number(amount);
+    }
     setBusy(true);
     try {
-      await api(path, {
-        method: "PUT",
-        query: { date },
-        body: {
-          route_override: route.trim(),
-          region_override: region.trim(),
-          assign_override: assignee.trim(),
-          note: note.trim(),
-          include: include ? 1 : 0,
-        },
-      });
+      await api(path, { method: "PUT", query: { date }, body });
       toast("已保存", "ok");
       onSaved();
     } catch (error) {
@@ -123,7 +145,7 @@ function EditDialog({
       }
     >
       <div className="small muted" style={{ marginBottom: 10 }}>
-        留空表示按默认口径（经销商映射 / 调拨规则 / 运输单）。波次号不可修改。
+        留空表示按默认口径（经销商映射 / 调拨规则 / 运输单 / 发运表汇总）。经销商名称、行数、金额填了就以填的为准；波次号不可修改。
       </div>
       <div className="grid cols-2">
         <div className="field">
@@ -140,6 +162,25 @@ function EditDialog({
           <label>指派（实际承运商）</label>
           <input className="input" value={assignee} onChange={(event) => setAssignee(event.target.value)} />
         </div>
+        <div className="field">
+          <label>经销商名称</label>
+          <input className="input" value={dealer} placeholder={`当前：${row.dealer || "未映射"}`}
+            maxLength={120} onChange={(event) => setDealer(event.target.value)} />
+        </div>
+        <div className="field">
+          <label>行数</label>
+          <input className="input" type="number" min={0} step={1} value={lines}
+            placeholder={`当前：${num(row.lines)}`}
+            onChange={(event) => setLines(event.target.value)} />
+        </div>
+        {canAmount && (
+          <div className="field">
+            <label>金额（元）</label>
+            <input className="input" type="number" step="0.01" value={amount}
+              placeholder={`当前：${row.amount === null ? "-" : num(row.amount, 2)}`}
+              onChange={(event) => setAmount(event.target.value)} />
+          </div>
+        )}
         <div className="field">
           <label>备注</label>
           <input className="input" value={note} onChange={(event) => setNote(event.target.value)} />
@@ -182,6 +223,7 @@ export default function OrdersPage() {
   const [editing, setEditing] = useState<OrderGroupRow | null>(null);
   const canEdit = hasPerm(me, "action.orders.override");
   const canArchive = hasPerm(me, "action.orders.archive");
+  const canAmount = hasPerm(me, "field.amount");
 
   const waves = useQuery({
     queryKey: ["waves", date, "options"],
@@ -250,7 +292,7 @@ export default function OrdersPage() {
     <>
       <PageHead
         title="订单组登记"
-        sub={`业务日期 ${date} · 字段与现行《单据登记表》一致；按波次登记顺序排列，可改区域/承运商/指派/备注，可移出或恢复`}
+        sub={`业务日期 ${date} · 字段与现行《单据登记表》一致；按波次登记顺序排列，可改区域/承运商/指派/经销商/行数/金额/备注，可移出或恢复`}
       >
         <button className="btn" disabled={!canArchive || filters.mode !== "live"} onClick={archive}>
           {data?.archived_at ? "重新存档" : date === meta.data?.today ? "存档今日" : "存档当日"}
@@ -443,6 +485,7 @@ export default function OrdersPage() {
         <EditDialog
           row={editing}
           date={date}
+          canAmount={canAmount}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
