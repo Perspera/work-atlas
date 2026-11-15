@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>看板卡片样式参考</title>
+<style>
+  :root {
+    --bg: #f2f4f7;
+    --card: #ffffff;
+    --border: #e3e7ec;
+    --rule: #eef1f4;
+    --text: #0a0a0a;
+    --muted: #6b6b6b;
+    --faint: #8a8a8a;
+    --chart: #1d5fbf;
+    --ok: #2e7d32;
+    --danger: #c4242a;
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.55 "Microsoft YaHei", "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased; }
+  .sheet { padding: 28px; display: flex; flex-direction: column; gap: 28px; }
+  .panel { width: 1384px; background: transparent; }
+  .panel-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 0 0 12px; }
+  .panel-head h2 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+  .panel-head p { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; max-width: 760px; }
+  .tag { color: var(--faint); font-size: 12px; white-space: nowrap; }
+
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
+  .v-card .card { background: var(--card); border-color: var(--border); }
+  .v-stripe .card { border-left: 3px solid var(--chart); }
+  .v-tint .card { background: #e8eff9; border-color: transparent; }
+  .v-accent .card { position: relative; overflow: hidden; }
+  .v-accent .card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 3px; background: var(--chart); }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .kpi { height: 150px; padding: 16px 18px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .kpi-label { color: var(--muted); font-size: 12.5px; }
+  .kpi-value { margin-top: 6px; font-size: 38px; font-weight: 600; line-height: 1.05; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .kpi-unit { margin-left: 4px; font-size: 12.5px; font-weight: 400; color: var(--muted); }
+  .kpi-sub { margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .kpi-sub.up { color: var(--ok); }
+  .kpi-sub.down { color: var(--danger); }
+
+  .grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 12px; }
+  .chart-card, .table-card { padding: 0; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 0 16px;
+    border-bottom: 1px solid var(--rule); font-size: 13px; font-weight: 600; }
+  .card-head .muted { color: var(--muted); font-weight: 400; font-size: 12px; }
+
+  .chart { padding: 16px 18px 14px; position: relative; }
+  .zone { display: grid; grid-template-columns: 26px 1fr; align-items: center; gap: 10px; padding: 5px 0; }
+  .zone-name { color: var(--muted); font-size: 12px; text-align: right; }
+  .zone-bars { display: flex; flex-direction: column; gap: 3px; }
+  .bar-row { height: 12px; }
+  .bar { height: 12px; border-radius: 2px; }
+  .axis { position: relative; height: 20px; margin: 6px 0 0 36px; border-top: 1px solid var(--rule); }
+  .axis span { position: absolute; top: 5px; transform: translateX(-50%); font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .legend { display: flex; gap: 16px; margin: 10px 0 0 36px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+  .legend-item i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+  .table-card .tbl { width: 100%; border-collapse: separate; border-spacing: 0; padding: 4px 16px 10px; }
+  .tbl th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 8px 10px 8px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  .tbl td { padding: 0 10px 0 0; height: 36px; border-bottom: 1px solid var(--rule); font-variant-numeric: tabular-nums; }
+  .tbl tr:last-child td { border-bottom: 0; }
+  .tbl .num { text-align: right; }
+</style>
+</head>
+<body>
+<div class="sheet">
+  
+<section class="panel v-card" data-variant="A">
+  <header class="panel-head">
+    <div>
+      <h2>A · 描边（默认）</h2>
+      <p>白底 + 1px 描边 + 8px 圆角，内容居中；最安静、最适合信息密度高的看板。</p>
+    </div>
+    <span class="tag">示意数据 · 2026-11-14 口径</span>
+  </header>
+  <div class="kpis">
+  <div class="card kpi">
+    <div class="kpi-label">今日订单量</div>
+    <div class="kpi-value">3,174<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +6.2%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已拣货行数</div>
+    <div class="kpi-value">2,905<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +4.1%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已复核行数</div>
+    <div class="kpi-value">2,441<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +3.7%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">复核完成率</div>
+    <div class="kpi-value">76.9<span class="kpi-unit">%</span></div>
+    <div class="kpi-sub down">较上日 -1.2%</div>
+  </div></div>
+  <div class="grid">
+    <div class="card chart-card">
+      <div class="card-head"><span>库区作业进度</span><span class="muted">已登记 / 已拣货 / 已复核</span></div>
+      
+  <div class="chart">
+    
+      <div class="zone">
+        <div class="zone-name">F</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:98.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:86.14285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:71%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">D</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:9.071428571428571%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:8.214285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.321428571428572%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">E</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:8.178571428571429%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.071428571428571%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:6.2857142857142865%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">C</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:3.75%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:3.2857142857142856%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:2.857142857142857%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">B</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:1.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.25%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.0714285714285714%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+    <div class="axis">
+      <span style="left:0%">0</span><span style="left:25%">700</span><span style="left:50%">1,400</span><span style="left:75%">2,100</span><span style="left:100%">2,800</span>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><i style="background:#1d5fbf"></i>已登记行数</span><span class="legend-item"><i style="background:#0f766e"></i>已拣货行数</span><span class="legend-item"><i style="background:#b45309"></i>已复核行数</span>
+    </div>
+  </div>
+    </div>
+    <div class="card table-card">
+      <div class="card-head"><span>线路作业进度</span><span class="muted">Top 5</span></div>
+      
+  <table class="tbl">
+    <thead>
+      <tr><th>承运商 / 线路</th><th class="num">行数</th><th class="num">已拣</th><th class="num">已复核</th><th class="num">复核完成率</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>下午—广东直发线</td><td class="num">918</td><td class="num">902</td><td class="num">880</td><td class="num">95.9%</td></tr><tr><td>上午—南宁线</td><td class="num">308</td><td class="num">300</td><td class="num">296</td><td class="num">96.1%</td></tr><tr><td>上午—漳州线</td><td class="num">281</td><td class="num">270</td><td class="num">264</td><td class="num">93.9%</td></tr><tr><td>上午—福州线</td><td class="num">249</td><td class="num">236</td><td class="num">229</td><td class="num">92.0%</td></tr><tr><td>上午—海南线</td><td class="num">178</td><td class="num">164</td><td class="num">151</td><td class="num">84.8%</td></tr>
+    </tbody>
+  </table>
+    </div>
+  </div>
+</section>
+<section class="panel v-stripe" data-variant="B">
+  <header class="panel-head">
+    <div>
+      <h2>B · 左侧色标</h2>
+      <p>左侧 3px 强调色，白底描边；横向扫视时一眼定位分组，适合分主题的 KPI 墙。</p>
+    </div>
+    <span class="tag">示意数据 · 2026-11-14 口径</span>
+  </header>
+  <div class="kpis">
+  <div class="card kpi">
+    <div class="kpi-label">今日订单量</div>
+    <div class="kpi-value">3,174<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +6.2%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已拣货行数</div>
+    <div class="kpi-value">2,905<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +4.1%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已复核行数</div>
+    <div class="kpi-value">2,441<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +3.7%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">复核完成率</div>
+    <div class="kpi-value">76.9<span class="kpi-unit">%</span></div>
+    <div class="kpi-sub down">较上日 -1.2%</div>
+  </div></div>
+  <div class="grid">
+    <div class="card chart-card">
+      <div class="card-head"><span>库区作业进度</span><span class="muted">已登记 / 已拣货 / 已复核</span></div>
+      
+  <div class="chart">
+    
+      <div class="zone">
+        <div class="zone-name">F</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:98.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:86.14285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:71%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">D</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:9.071428571428571%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:8.214285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.321428571428572%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">E</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:8.178571428571429%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.071428571428571%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:6.2857142857142865%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">C</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:3.75%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:3.2857142857142856%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:2.857142857142857%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">B</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:1.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.25%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.0714285714285714%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+    <div class="axis">
+      <span style="left:0%">0</span><span style="left:25%">700</span><span style="left:50%">1,400</span><span style="left:75%">2,100</span><span style="left:100%">2,800</span>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><i style="background:#1d5fbf"></i>已登记行数</span><span class="legend-item"><i style="background:#0f766e"></i>已拣货行数</span><span class="legend-item"><i style="background:#b45309"></i>已复核行数</span>
+    </div>
+  </div>
+    </div>
+    <div class="card table-card">
+      <div class="card-head"><span>线路作业进度</span><span class="muted">Top 5</span></div>
+      
+  <table class="tbl">
+    <thead>
+      <tr><th>承运商 / 线路</th><th class="num">行数</th><th class="num">已拣</th><th class="num">已复核</th><th class="num">复核完成率</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>下午—广东直发线</td><td class="num">918</td><td class="num">902</td><td class="num">880</td><td class="num">95.9%</td></tr><tr><td>上午—南宁线</td><td class="num">308</td><td class="num">300</td><td class="num">296</td><td class="num">96.1%</td></tr><tr><td>上午—漳州线</td><td class="num">281</td><td class="num">270</td><td class="num">264</td><td class="num">93.9%</td></tr><tr><td>上午—福州线</td><td class="num">249</td><td class="num">236</td><td class="num">229</td><td class="num">92.0%</td></tr><tr><td>上午—海南线</td><td class="num">178</td><td class="num">164</td><td class="num">151</td><td class="num">84.8%</td></tr>
+    </tbody>
+  </table>
+    </div>
+  </div>
+</section>
+<section class="panel v-tint" data-variant="C">
+  <header class="panel-head">
+    <div>
+      <h2>C · 轻色底</h2>
+      <p>强调色 10% 调和出的浅底、无描边；层次更软，适合大屏与低对比场景。</p>
+    </div>
+    <span class="tag">示意数据 · 2026-11-14 口径</span>
+  </header>
+  <div class="kpis">
+  <div class="card kpi">
+    <div class="kpi-label">今日订单量</div>
+    <div class="kpi-value">3,174<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +6.2%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已拣货行数</div>
+    <div class="kpi-value">2,905<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +4.1%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已复核行数</div>
+    <div class="kpi-value">2,441<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +3.7%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">复核完成率</div>
+    <div class="kpi-value">76.9<span class="kpi-unit">%</span></div>
+    <div class="kpi-sub down">较上日 -1.2%</div>
+  </div></div>
+  <div class="grid">
+    <div class="card chart-card">
+      <div class="card-head"><span>库区作业进度</span><span class="muted">已登记 / 已拣货 / 已复核</span></div>
+      
+  <div class="chart">
+    
+      <div class="zone">
+        <div class="zone-name">F</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:98.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:86.14285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:71%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">D</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:9.071428571428571%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:8.214285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.321428571428572%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">E</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:8.178571428571429%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.071428571428571%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:6.2857142857142865%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">C</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:3.75%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:3.2857142857142856%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:2.857142857142857%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">B</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:1.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.25%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.0714285714285714%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+    <div class="axis">
+      <span style="left:0%">0</span><span style="left:25%">700</span><span style="left:50%">1,400</span><span style="left:75%">2,100</span><span style="left:100%">2,800</span>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><i style="background:#1d5fbf"></i>已登记行数</span><span class="legend-item"><i style="background:#0f766e"></i>已拣货行数</span><span class="legend-item"><i style="background:#b45309"></i>已复核行数</span>
+    </div>
+  </div>
+    </div>
+    <div class="card table-card">
+      <div class="card-head"><span>线路作业进度</span><span class="muted">Top 5</span></div>
+      
+  <table class="tbl">
+    <thead>
+      <tr><th>承运商 / 线路</th><th class="num">行数</th><th class="num">已拣</th><th class="num">已复核</th><th class="num">复核完成率</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>下午—广东直发线</td><td class="num">918</td><td class="num">902</td><td class="num">880</td><td class="num">95.9%</td></tr><tr><td>上午—南宁线</td><td class="num">308</td><td class="num">300</td><td class="num">296</td><td class="num">96.1%</td></tr><tr><td>上午—漳州线</td><td class="num">281</td><td class="num">270</td><td class="num">264</td><td class="num">93.9%</td></tr><tr><td>上午—福州线</td><td class="num">249</td><td class="num">236</td><td class="num">229</td><td class="num">92.0%</td></tr><tr><td>上午—海南线</td><td class="num">178</td><td class="num">164</td><td class="num">151</td><td class="num">84.8%</td></tr>
+    </tbody>
+  </table>
+    </div>
+  </div>
+</section>
+<section class="panel v-accent" data-variant="D">
+  <header class="panel-head">
+    <div>
+      <h2>D · 顶部强调条</h2>
+      <p>顶部 3px 强调条，白底描边；标题与数据各成一行，适合首页重点卡。</p>
+    </div>
+    <span class="tag">示意数据 · 2026-11-14 口径</span>
+  </header>
+  <div class="kpis">
+  <div class="card kpi">
+    <div class="kpi-label">今日订单量</div>
+    <div class="kpi-value">3,174<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +6.2%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已拣货行数</div>
+    <div class="kpi-value">2,905<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +4.1%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">已复核行数</div>
+    <div class="kpi-value">2,441<span class="kpi-unit">行</span></div>
+    <div class="kpi-sub up">较上日 +3.7%</div>
+  </div>
+  <div class="card kpi">
+    <div class="kpi-label">复核完成率</div>
+    <div class="kpi-value">76.9<span class="kpi-unit">%</span></div>
+    <div class="kpi-sub down">较上日 -1.2%</div>
+  </div></div>
+  <div class="grid">
+    <div class="card chart-card">
+      <div class="card-head"><span>库区作业进度</span><span class="muted">已登记 / 已拣货 / 已复核</span></div>
+      
+  <div class="chart">
+    
+      <div class="zone">
+        <div class="zone-name">F</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:98.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:86.14285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:71%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">D</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:9.071428571428571%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:8.214285714285714%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.321428571428572%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">E</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:8.178571428571429%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:7.071428571428571%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:6.2857142857142865%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">C</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:3.75%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:3.2857142857142856%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:2.857142857142857%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+      <div class="zone">
+        <div class="zone-name">B</div>
+        <div class="zone-bars">
+          
+            <div class="bar-row">
+              <div class="bar" style="width:1.5%;background:#1d5fbf"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.25%;background:#0f766e"></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar" style="width:1.0714285714285714%;background:#b45309"></div>
+            </div>
+        </div>
+      </div>
+    <div class="axis">
+      <span style="left:0%">0</span><span style="left:25%">700</span><span style="left:50%">1,400</span><span style="left:75%">2,100</span><span style="left:100%">2,800</span>
+    </div>
+    <div class="legend">
+      <span class="legend-item"><i style="background:#1d5fbf"></i>已登记行数</span><span class="legend-item"><i style="background:#0f766e"></i>已拣货行数</span><span class="legend-item"><i style="background:#b45309"></i>已复核行数</span>
+    </div>
+  </div>
+    </div>
+    <div class="card table-card">
+      <div class="card-head"><span>线路作业进度</span><span class="muted">Top 5</span></div>
+      
+  <table class="tbl">
+    <thead>
+      <tr><th>承运商 / 线路</th><th class="num">行数</th><th class="num">已拣</th><th class="num">已复核</th><th class="num">复核完成率</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>下午—广东直发线</td><td class="num">918</td><td class="num">902</td><td class="num">880</td><td class="num">95.9%</td></tr><tr><td>上午—南宁线</td><td class="num">308</td><td class="num">300</td><td class="num">296</td><td class="num">96.1%</td></tr><tr><td>上午—漳州线</td><td class="num">281</td><td class="num">270</td><td class="num">264</td><td class="num">93.9%</td></tr><tr><td>上午—福州线</td><td class="num">249</td><td class="num">236</td><td class="num">229</td><td class="num">92.0%</td></tr><tr><td>上午—海南线</td><td class="num">178</td><td class="num">164</td><td class="num">151</td><td class="num">84.8%</td></tr>
+    </tbody>
+  </table>
+    </div>
+  </div>
+</section>
+</div>
+</body>
+</html>

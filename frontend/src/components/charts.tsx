@@ -20,18 +20,33 @@ function baseOption(
   palette?: string[],
   showValues?: boolean,
   fontSize = 12,
+  labelColor?: string,
 ) {
+  const labelInk = labelColor || "#5b6472";
+  const multiSeries = series.length > 1;
+  // 窄卡里的多序列横向柱：图例放到底部，避免和标题/刻度挤在顶部
+  const legendAtBottom = Boolean(horizontal) && multiSeries;
   return {
     color: palette?.length ? palette : PALETTE,
-    tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
-    legend: { right: 8, top: 0, type: "scroll", textStyle: { color: "#5b6472", fontSize } },
-    grid: { left: 12, right: 16, top: 34, bottom: 8, containLabel: true },
+    tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, textStyle: { color: labelInk } },
+    legend: {
+      ...(legendAtBottom ? { left: 0, right: 0, bottom: 0 } : { right: 8, top: 0 }),
+      type: "scroll",
+      textStyle: { color: labelInk, fontSize },
+    },
+    grid: {
+      left: 12,
+      right: 16,
+      top: 34,
+      bottom: legendAtBottom ? 26 : 8,
+      containLabel: true,
+    },
     xAxis: horizontal
-      ? { type: "value", axisLabel: { color: "#5b6472", fontSize } }
+      ? { type: "value", axisLabel: { color: labelInk, fontSize } }
       : {
           type: "category",
           data: categories,
-          axisLabel: { color: "#5b6472", interval: 0, fontSize, rotate: categories.length > 10 ? 30 : 0 },
+          axisLabel: { color: labelInk, interval: 0, fontSize, rotate: categories.length > 10 ? 30 : 0 },
           axisTick: { show: false },
         },
     yAxis: horizontal
@@ -40,17 +55,17 @@ function baseOption(
           data: categories,
           // ECharts 的类目轴默认把第一项画在最下方；旧版 web/charts.js drawBarH 把第一项画在最上方。
           inverse: true,
-          axisLabel: { color: "#5b6472", fontSize },
+          axisLabel: { color: labelInk, fontSize },
           axisTick: { show: false },
         }
-      : { type: "value", axisLabel: { color: "#5b6472", fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
+      : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
     series: series.map((item) => ({
       name: item.name,
       type: horizontal ? "bar" : "bar",
       data: item.values,
-      barMaxWidth: 26,
+      barMaxWidth: multiSeries ? 16 : 26,
       emphasis: { focus: "series" },
-      label: { show: Boolean(showValues), position: horizontal ? "right" : "top", color: "#5b6472", fontSize },
+      label: { show: Boolean(showValues), position: horizontal ? "right" : "top", color: labelInk, fontSize },
     })),
   };
 }
@@ -63,6 +78,7 @@ export function BarChart({
   palette,
   showValues,
   fontSize,
+  labelColor,
 }: {
   categories: string[];
   series: Series[];
@@ -71,6 +87,7 @@ export function BarChart({
   palette?: string[];
   showValues?: boolean;
   fontSize?: number;
+  labelColor?: string;
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
   return (
@@ -78,7 +95,7 @@ export function BarChart({
       echarts={echarts}
       notMerge
       style={{ height }}
-      option={baseOption(categories, series, horizontal, palette, showValues, fontSize)}
+      option={baseOption(categories, series, horizontal, palette, showValues, fontSize, labelColor)}
     />
   );
 }
@@ -90,6 +107,7 @@ export function LineChart({
   palette,
   showValues,
   fontSize,
+  labelColor,
 }: {
   categories: string[];
   series: Series[];
@@ -97,9 +115,10 @@ export function LineChart({
   palette?: string[];
   showValues?: boolean;
   fontSize?: number;
+  labelColor?: string;
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
-  const option = baseOption(categories, series, false, palette, showValues, fontSize);
+  const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
   const lineOption = {
     ...option,
     series: series.map((item) => ({
@@ -109,7 +128,12 @@ export function LineChart({
       smooth: true,
       symbolSize: 6,
       areaStyle: { opacity: 0.08 },
-      label: { show: Boolean(showValues), position: "top", color: "#5b6472", fontSize },
+      label: {
+        show: Boolean(showValues),
+        position: "top",
+        color: labelColor || "#5b6472",
+        fontSize,
+      },
     })),
   };
   return <ReactEChartsCore echarts={echarts} notMerge style={{ height }} option={lineOption} />;
@@ -121,14 +145,17 @@ export function DonutChart({
   palette,
   showValues,
   fontSize,
+  labelColor,
 }: {
   rows: { label: string; value: number }[];
   height?: number | string;
   palette?: string[];
   showValues?: boolean;
   fontSize?: number;
+  labelColor?: string;
 }) {
   if (!rows.length) return <div className="empty">暂无数据</div>;
+  const labelInk = labelColor || "#5b6472";
   return (
     <ReactEChartsCore
       echarts={echarts}
@@ -136,8 +163,8 @@ export function DonutChart({
       style={{ height }}
       option={{
         color: palette?.length ? palette : PALETTE,
-        tooltip: { trigger: "item", formatter: "{b}: {c}（{d}%）" },
-        legend: { orient: "vertical", right: 6, top: "middle", type: "scroll", textStyle: { fontSize } },
+        tooltip: { trigger: "item", formatter: "{b}: {c}（{d}%）", textStyle: { color: labelInk } },
+        legend: { orient: "vertical", right: 6, top: "middle", type: "scroll", textStyle: { color: labelInk, fontSize } },
         series: [
           {
             type: "pie",
@@ -147,7 +174,7 @@ export function DonutChart({
             label: {
               show: Boolean(showValues),
               formatter: "{b} {c}",
-              color: "#5b6472",
+              color: labelInk,
               fontSize,
             },
             data: rows.map((row) => ({ name: row.label, value: row.value })),
@@ -163,11 +190,13 @@ export function FunnelChart({
   height = 260,
   palette,
   fontSize,
+  labelColor,
 }: {
   rows: { label: string; value: number }[];
   height?: number | string;
   palette?: string[];
   fontSize?: number;
+  labelColor?: string;
 }) {
   if (!rows.length) return <div className="empty">暂无数据</div>;
   return (
@@ -177,7 +206,7 @@ export function FunnelChart({
       style={{ height }}
       option={{
         color: palette?.length ? palette : PALETTE,
-        tooltip: { trigger: "item", formatter: "{b}: {c}" },
+        tooltip: { trigger: "item", formatter: "{b}: {c}", textStyle: { color: labelColor || "#5b6472" } },
         series: [
           {
             type: "funnel",
@@ -186,7 +215,13 @@ export function FunnelChart({
             top: 12,
             bottom: 12,
             minSize: "26%",
-            label: { show: true, position: "inside", formatter: "{b} {c}", fontSize },
+            label: {
+              show: true,
+              position: "inside",
+              formatter: "{b} {c}",
+              fontSize,
+              color: labelColor || "#fff",
+            },
             data: rows.map((row) => ({ name: row.label, value: row.value })),
           },
         ],

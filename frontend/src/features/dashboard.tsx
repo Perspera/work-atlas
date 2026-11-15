@@ -1,8 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { api } from "../lib/api";
 import { money, num, pct } from "../lib/format";
+import { GRID_ROW_HEIGHT, gridCanvasHeight, gridItemStyle } from "../lib/grid";
+import {
+  appearanceClassName,
+  appearanceVars,
+  resolveChartFontSize,
+  resolveKpiColor,
+  resolveKpiValueSize,
+  sanitizeAppearance,
+  type WidgetAppearance,
+} from "../lib/widget-appearance";
 import { BarChart, DonutChart, FunnelChart, LineChart } from "../components/charts";
 import { Empty, Loading } from "../components/ui";
 
@@ -16,6 +26,8 @@ export interface LayoutWidget {
   y: number;
   w: number;
   h: number;
+  /** 展示层外观（字号/颜色/卡片样式），与几何一起存在 layout_json 里。 */
+  appearance?: WidgetAppearance;
 }
 
 export interface Layout {
@@ -40,11 +52,6 @@ export type WidgetData =
   | { kind: "funnel"; items: { label: string; value: number }[] }
   | { kind: "rows"; rows: Record<string, unknown>[]; columns: WidgetColumn[]; total?: number; empty_text?: string }
   | { kind: "text"; text: string };
-
-/** 与旧版 web/grid.js 的 DEFAULTS 保持一致：行高 64px、间距 12px、12 列。 */
-const ROW_HEIGHT = 64;
-const ROW_GAP = 12;
-const COLS = 12;
 
 /** 组件级配色：默认单色，马卡龙/多巴胺为可选色系（与旧版 COLOR_SCHEMES 一致）。 */
 const COLOR_SCHEMES: Record<string, string[]> = {
@@ -164,21 +171,46 @@ function SeriesBody({
   palette,
   showValues,
   fontSize,
+  labelColor,
+  orientation,
 }: {
   data: Extract<WidgetData, { kind: "series" }>;
   type: string;
   palette?: string[] | null;
   showValues?: boolean;
   fontSize?: number;
+  labelColor?: string;
+  /** 柱状图方向：auto=分类多时自动横向；vertical/horizontal 强制。 */
+  orientation?: "auto" | "vertical" | "horizontal";
 }) {
   if (type === "pie") {
     const first = data.series[0];
     const rows = data.categories.map((label, index) => ({ label, value: Number(first?.values[index] || 0) }));
-    return <DonutChart rows={rows} height="100%" palette={palette || undefined} showValues={showValues} fontSize={fontSize} />;
+    return (
+      <DonutChart
+        rows={rows}
+        height="100%"
+        palette={palette || undefined}
+        showValues={showValues}
+        fontSize={fontSize}
+        labelColor={labelColor}
+      />
+    );
   }
   if (type === "progress") {
-    const rateIndex = data.series.findIndex((item) => item.metric === "out_rate");
-    const labelSeries = data.series[0];
+    // 进度条按 *_rate 指标取比率：优先出库，其次复核/拣货；取不到就找任意 *_rate。
+    const rateIndex = (() => {
+      for (const metric of ["out_rate", "checked_rate", "picked_rate"]) {
+        const index = data.series.findIndex((item) => item.metric === metric);
+        if (index >= 0) return index;
+      }
+      return data.series.findIndex((item) => (item.metric || "").endsWith("_rate"));
+    })();
+    // 右侧显示的量取第一个非比率序列（一般是行数），没有就用第一条。
+    const labelSeries =
+      data.series.find((item) => !(item.metric || "").endsWith("_rate")) || data.series[0];
+    // 配色只改“进行中”的填充色；100% 仍用成功绿，保留状态语义。
+    const barColor = palette?.[0] || "#1d5fbf";
     return (
       <div style={{ padding: "4px 2px", height: "100%", overflow: "auto" }}>
         {data.categories.map((label, index) => {
@@ -197,7 +229,7 @@ function SeriesBody({
                     width: `${Math.min(100, rate * 100)}%`,
                     height: "100%",
                     borderRadius: 4,
-                    background: rate >= 0.999 ? "#0b8a63" : rate >= 0.6 ? "#1d5fbf" : "#b45309",
+                    background: rate >= 0.999 ? "#0b8a63" : barColor,
                   }}
                 />
               </div>
@@ -208,17 +240,30 @@ function SeriesBody({
     );
   }
   if (type === "line") {
-    return <LineChart categories={data.categories} series={data.series} height="100%" palette={palette || undefined} showValues={showValues} fontSize={fontSize} />;
+    return (
+      <LineChart
+        categories={data.categories}
+        series={data.series}
+        height="100%"
+        palette={palette || undefined}
+        showValues={showValues}
+        fontSize={fontSize}
+        labelColor={labelColor}
+      />
+    );
   }
+  const horizontal =
+    orientation === "horizontal" || (orientation !== "vertical" && data.categories.length > 8);
   return (
     <BarChart
       categories={data.categories}
       series={data.series}
       height="100%"
-      horizontal={data.categories.length > 8}
+      horizontal={horizontal}
       palette={palette || undefined}
       showValues={showValues}
       fontSize={fontSize}
+      labelColor={labelColor}
     />
   );
 }
@@ -265,6 +310,9 @@ export function WidgetBody({
   showValues,
   title,
   fontSize,
+  labelColor,
+  valueColor,
+  orientation,
 }: {
   type: LayoutWidget["type"];
   data: WidgetData;
@@ -272,15 +320,19 @@ export function WidgetBody({
   showValues?: boolean;
   title?: string;
   fontSize?: number;
+  labelColor?: string;
+  /** KPI 数字颜色（外观数字色 > 配色 > 默认）。 */
+  valueColor?: string;
+  orientation?: "auto" | "vertical" | "horizontal";
 }) {
-  if (data.kind === "text") return <div className="small">{data.text}</div>;
+  if (data.kind === "text") return <div className="widget-text">{data.text}</div>;
   if (data.kind === "value") {
     const kpi = formatKpi(data.metric, data.value, data.unit);
     const trend = typeof data.delta === "number" && Number.isFinite(data.delta) ? data.delta : null;
     return (
       <>
         <div className="kpi-label">{title || data.label}</div>
-        <div className="kpi-value">
+        <div className="kpi-value" style={valueColor ? { color: valueColor } : undefined}>
           {kpi.text}
           {kpi.unit && <span className="kpi-unit">{kpi.unit}</span>}
         </div>
@@ -294,12 +346,32 @@ export function WidgetBody({
       </>
     );
   }
-  if (data.kind === "funnel") return <FunnelChart rows={data.items} height="100%" palette={palette || undefined} fontSize={fontSize} />;
+  if (data.kind === "funnel") {
+    return (
+      <FunnelChart
+        rows={data.items}
+        height="100%"
+        palette={palette || undefined}
+        fontSize={fontSize}
+        labelColor={labelColor}
+      />
+    );
+  }
   if (data.kind === "rows") return <RowsBody data={data} />;
   if (data.kind === "series") {
     // table/detail 也要画成表格：旧版 web/app.js:2916 对这两种类型走 seriesToTable。
     if (type === "table" || type === "detail") return <TableBody data={data} />;
-    return <SeriesBody data={data} type={type} palette={palette} showValues={showValues} fontSize={fontSize} />;
+    return (
+      <SeriesBody
+        data={data}
+        type={type}
+        palette={palette}
+        showValues={showValues}
+        fontSize={fontSize}
+        labelColor={labelColor}
+        orientation={orientation}
+      />
+    );
   }
   return null;
 }
@@ -310,12 +382,18 @@ export function WidgetCard({
   mode = "live",
   actions,
   fontSize,
+  rowHeight,
+  editable = false,
 }: {
   widget: LayoutWidget;
   date: string;
   mode?: "live" | "archive";
   actions?: ReactNode;
   fontSize?: number;
+  /** 只读/大屏可覆盖行高，KPI 数字自适应据此计算；编辑器用默认 64。 */
+  rowHeight?: number;
+  /** 编辑器内：渲染拖拽手柄与操作按钮；只读页面不渲染任何编辑元素。 */
+  editable?: boolean;
 }) {
   const { data, isLoading, error } = useQuery({
     queryKey: ["widget", widget.type, widget.id, date, mode, widget.spec],
@@ -325,140 +403,108 @@ export function WidgetCard({
         body: { widget_type: widget.type, date, spec: widget.spec, text: widget.text, mode },
       }),
   });
+  const appearance = sanitizeAppearance(widget.appearance);
   const palette = paletteFor(widget.spec);
   const showValues = widget.spec?.show_values !== false;
   const isKpi = widget.type === "kpi";
+  const hideHead = appearance?.hideHead === true;
+  const chartFontSize = resolveChartFontSize(appearance, fontSize);
+  const baseStyle = appearanceVars(appearance) as CSSProperties;
+  const rawOrientation = widget.spec?.orientation;
+  const orientation: "auto" | "vertical" | "horizontal" =
+    rawOrientation === "horizontal" || rawOrientation === "vertical" ? rawOrientation : "auto";
+
+  const body = isLoading ? (
+    <Loading />
+  ) : error ? (
+    <div className="widget-error">{(error as Error).message}</div>
+  ) : data ? (
+    <WidgetBody
+      type={widget.type}
+      data={data}
+      palette={palette}
+      showValues={showValues}
+      title={widget.title}
+      fontSize={chartFontSize}
+      labelColor={appearance?.textColor}
+      valueColor={isKpi ? resolveKpiColor(appearance, palette) : undefined}
+      orientation={orientation}
+    />
+  ) : null;
 
   if (isKpi) {
+    const kpiStyle = {
+      ...baseStyle,
+      "--w-value-size": `${resolveKpiValueSize(appearance, widget.h, rowHeight)}px`,
+    } as CSSProperties;
     return (
-      <div className="kpi">
-        {actions && (
-          <div style={{ position: "absolute", top: 6, right: 8, zIndex: 2, display: "flex", gap: 6 }}>{actions}</div>
-        )}
-        {isLoading ? (
-          <Loading />
-        ) : error ? (
-          <div className="widget-error">{(error as Error).message}</div>
-        ) : data ? (
-          <WidgetBody type={widget.type} data={data} palette={palette} showValues={showValues} title={widget.title} fontSize={fontSize} />
-        ) : null}
+      <div
+        className={`widget ${appearanceClassName(appearance)} kpi${editable ? " dg-drag" : ""}`}
+        style={kpiStyle}
+        data-type="kpi"
+      >
+        {editable && <span className="widget-grip" aria-hidden="true" />}
+        {editable && actions ? <div className="widget-actions no-drag">{actions}</div> : null}
+        <div className="kpi-body">{body}</div>
       </div>
     );
   }
 
   return (
-    <section className="panel" style={{ display: "flex", flexDirection: "column", height: "100%", position: "relative" }}>
-      <div className="panel-head" style={{ flex: "0 0 auto" }}>
-        <div className="panel-title dg-drag">{widget.title}</div>
-        {actions}
-      </div>
-      <div
-        className="panel-body"
-        style={{ flex: 1, minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}
-      >
-        <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
-          {isLoading ? (
-            <Loading />
-          ) : error ? (
-            <div className="widget-error">{(error as Error).message}</div>
-          ) : data ? (
-            <WidgetBody type={widget.type} data={data} palette={palette} showValues={showValues} title={widget.title} fontSize={fontSize} />
-          ) : null}
+    <section
+      className={`widget ${appearanceClassName(appearance)} panel`}
+      style={baseStyle}
+      data-type={widget.type}
+    >
+      {!hideHead && (
+        <div className={`panel-head${editable ? " dg-drag" : ""}`} title={editable ? "拖动这里移动组件" : undefined}>
+          <div className="panel-title">{widget.title}</div>
+          {editable && actions ? <div className="widget-actions no-drag">{actions}</div> : null}
         </div>
+      )}
+      {hideHead && editable && (
+        <>
+          <span className="widget-grip dg-drag" title="拖动移动组件" aria-hidden="true" />
+          {actions ? <div className="widget-actions no-drag">{actions}</div> : null}
+        </>
+      )}
+      <div className="panel-body">
+        <div className="widget-body-inner">{body}</div>
       </div>
     </section>
   );
 }
 
 /**
- * 只读布局：与旧版 web/grid.js 的几何算法逐像素一致（12 列、行高 rowHeight、间距 ROW_GAP）。
- * 旧版：cellW=(W-gap*(cols+1))/cols，left=gap+x*(cellW+gap)，width=w*cellW+(w-1)*gap，
- * top=gap+y*(rowHeight+gap)，height=h*rowHeight+(h-1)*gap，容器高=rows*(rowHeight+gap)+gap。
- * 用 calc() 复刻同一公式，保证历史 layout_json 的组件位置/尺寸与旧版一致。
+ * 只读渲染：与看板编辑器（react-grid-layout）用同一套几何（lib/grid.ts），
+ * 保证「编辑器里长什么样，页面上就是什么样」。不再对 KPI 做单独的数字带排版。
  */
 export function WidgetGrid({
   layout,
   date,
   mode = "live",
-  rowHeight = ROW_HEIGHT,
-  kpiBand = true,
+  rowHeight = GRID_ROW_HEIGHT,
   fontSize,
 }: {
   layout: Layout;
   date: string;
   mode?: "live" | "archive";
   rowHeight?: number;
-  /** KPI 单独排成 6 列 88px 数字带（与样卡 .kpis 一致）；看板编辑器/大屏用原栅格。 */
-  kpiBand?: boolean;
-  /** 图表内文字字号（ECharts 画布渲染，需显式传入才能放大）。 */
+  /** 图表内文字字号（ECharts 画布渲染，需显式传入才能放大）；组件外观字号优先。 */
   fontSize?: number;
 }) {
   const widgets = layout.widgets || [];
   if (!widgets.length) return <Empty text="这个页面还没有组件" />;
 
-  // 旧版 cellW=(W-gap*(cols+1))/cols；用 (100% - 156px) 表示总列宽，再按 x/12、w/12 折算。
-  const span = (n: number) => (n / COLS).toFixed(6);
-  const gutter = ROW_GAP * (COLS + 1);
-
-  if (!kpiBand) {
-    const rows = Math.max(...widgets.map((item) => item.y + item.h), 1);
-    return (
-      <div style={{ position: "relative", height: rows * (rowHeight + ROW_GAP) + ROW_GAP }}>
-        {widgets.map((widget) => (
-          <div
-            key={widget.id}
-            style={{
-              position: "absolute",
-              left: `calc((100% - ${gutter}px) * ${span(widget.x)} + ${ROW_GAP + widget.x * ROW_GAP}px)`,
-              top: ROW_GAP + widget.y * (rowHeight + ROW_GAP),
-              width: `calc((100% - ${gutter}px) * ${span(widget.w)} + ${(widget.w - 1) * ROW_GAP}px)`,
-              height: widget.h * rowHeight + (widget.h - 1) * ROW_GAP,
-            }}
-          >
-            <WidgetCard widget={widget} date={date} mode={mode} fontSize={fontSize} />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  // KPI 让出的行数从下方组件的 y 里减掉，整体上移，避免留白。
-  const kpis = widgets.filter((item) => item.type === "kpi").sort((a, b) => a.y - b.y || a.x - b.x);
-  const panels = widgets.filter((item) => item.type !== "kpi");
-  const kpiRows = kpis.length ? Math.max(...kpis.map((item) => item.y + item.h)) : 0;
-  const rows = panels.length ? Math.max(...panels.map((item) => Math.max(0, item.y - kpiRows) + item.h), 1) : 0;
-
+  const rows = Math.max(...widgets.map((item) => item.y + item.h), 1);
   return (
-    <>
-      {kpis.length > 0 && (
-        <div className="kpis" style={{ marginBottom: panels.length ? 12 : 0 }}>
-          {kpis.map((widget) => (
-            <WidgetCard key={widget.id} widget={widget} date={date} mode={mode} fontSize={fontSize} />
-          ))}
+    <div className="widget-grid" style={{ position: "relative", height: gridCanvasHeight(rows, rowHeight) }}>
+      {widgets.map((widget) => (
+        <div key={widget.id} className="widget-slot" style={gridItemStyle(widget, rowHeight)}>
+          <WidgetCard widget={widget} date={date} mode={mode} fontSize={fontSize} rowHeight={rowHeight} />
         </div>
-      )}
-      {panels.length > 0 && (
-        <div style={{ position: "relative", height: rows * (rowHeight + ROW_GAP) + ROW_GAP }}>
-          {panels.map((widget) => {
-            const y = Math.max(0, widget.y - kpiRows);
-            return (
-              <div
-                key={widget.id}
-                style={{
-                  position: "absolute",
-                  left: `calc((100% - ${gutter}px) * ${span(widget.x)} + ${ROW_GAP + widget.x * ROW_GAP}px)`,
-                  top: ROW_GAP + y * (rowHeight + ROW_GAP),
-                  width: `calc((100% - ${gutter}px) * ${span(widget.w)} + ${(widget.w - 1) * ROW_GAP}px)`,
-                  height: widget.h * rowHeight + (widget.h - 1) * ROW_GAP,
-                }}
-              >
-                <WidgetCard widget={widget} date={date} mode={mode} fontSize={fontSize} />
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </>
+      ))}
+    </div>
   );
 }
 
@@ -476,5 +522,7 @@ export function usePageLayout(pageKey: string) {
         public_version: number;
         personal_version: number;
       }>(`/api/pages/${pageKey}`),
+    // 布局随时可能被编辑/发布改动：页面挂载一定要取最新的，不用 30s 缓存。
+    staleTime: 0,
   });
 }

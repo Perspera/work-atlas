@@ -1,7 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
+import {
+  WIDGET_ALIGNS,
+  WIDGET_VARIANTS,
+  appearanceVars,
+  isHexColor,
+  resolveKpiColor,
+  sanitizeAppearance,
+  type WidgetAlign,
+  type WidgetAppearance,
+  type WidgetVariant,
+} from "../lib/widget-appearance";
 import { Loading, Modal } from "../components/ui";
 import { WidgetBody, paletteFor, type LayoutWidget, type WidgetData } from "./dashboard";
 
@@ -94,6 +105,124 @@ const FIXED_TABLE_COLUMNS: Record<string, [string, string][]> = {
 
 const BATTERY_DEFAULT_HIDDEN = ["address", "confirmed", "dealer_full"];
 
+// ---------------------------------------------------------------- 外观（字号 / 颜色 / 卡片样式）
+
+const TEXT_COLOR_PRESETS = ["#0a0a0a", "#3d3d3d", "#6b6b6b", "#1d5fbf", "#0f766e", "#b45309", "#c4242a"];
+const BG_COLOR_PRESETS = ["#ffffff", "#f8fafc", "#f5f8ff", "#fffbf5", "#eef4ee"];
+
+interface AppearanceDraft {
+  variant: WidgetVariant;
+  align: WidgetAlign;
+  baseSize: string;
+  titleSize: string;
+  valueSize: string;
+  titleColor: string;
+  textColor: string;
+  valueColor: string;
+  background: string;
+  accent: string;
+  hideHead: boolean;
+}
+
+function emptyDraft(): AppearanceDraft {
+  return {
+    variant: "card",
+    align: "center",
+    baseSize: "",
+    titleSize: "",
+    valueSize: "",
+    titleColor: "",
+    textColor: "",
+    valueColor: "",
+    background: "",
+    accent: "",
+    hideHead: false,
+  };
+}
+
+function draftOf(raw?: WidgetAppearance): AppearanceDraft {
+  const app = sanitizeAppearance(raw);
+  const draft = emptyDraft();
+  if (!app) return draft;
+  draft.variant = app.variant || "card";
+  draft.align = app.align || "center";
+  if (app.baseSize) draft.baseSize = String(app.baseSize);
+  if (app.titleSize) draft.titleSize = String(app.titleSize);
+  if (app.valueSize) draft.valueSize = String(app.valueSize);
+  draft.titleColor = app.titleColor || "";
+  draft.textColor = app.textColor || "";
+  draft.valueColor = app.valueColor || "";
+  draft.background = app.background || "";
+  draft.accent = app.accent || "";
+  draft.hideHead = app.hideHead === true;
+  return draft;
+}
+
+function draftToAppearance(draft: AppearanceDraft): WidgetAppearance | undefined {
+  const size = (value: string) => {
+    if (!value.trim()) return undefined;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : undefined;
+  };
+  const color = (value: string) => (isHexColor(value) ? value : undefined);
+  return sanitizeAppearance({
+    variant: draft.variant === "card" ? undefined : draft.variant,
+    align: draft.align === "center" ? undefined : draft.align,
+    baseSize: size(draft.baseSize),
+    titleSize: size(draft.titleSize),
+    valueSize: size(draft.valueSize),
+    titleColor: color(draft.titleColor),
+    textColor: color(draft.textColor),
+    valueColor: color(draft.valueColor),
+    background: color(draft.background),
+    accent: color(draft.accent),
+    hideHead: draft.hideHead || undefined,
+  });
+}
+
+/** 取色：预设色块 + 原生取色器 + 「跟随默认」。 */
+function SwatchField({
+  label,
+  value,
+  presets,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  presets: string[];
+  onChange: (next: string) => void;
+}) {
+  return (
+    <div className="field" style={{ marginBottom: 8 }}>
+      <label>{label}</label>
+      <div className="cw-swatches">
+        <button
+          type="button"
+          className={`cw-swatch cw-swatch-reset${value ? "" : " active"}`}
+          title="跟随默认"
+          onClick={() => onChange("")}
+        >
+          ×
+        </button>
+        {presets.map((color) => (
+          <button
+            key={color}
+            type="button"
+            className={`cw-swatch${value.toLowerCase() === color ? " active" : ""}`}
+            style={{ background: color }}
+            title={color}
+            onClick={() => onChange(color)}
+          />
+        ))}
+        <label className="cw-color" title="自定义颜色">
+          <input type="color" value={value || "#ffffff"} onChange={(event) => onChange(event.target.value)} />
+          <span>{value || "自定义"}</span>
+        </label>
+      </div>
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- 配置向导
 
 interface ConfigModel {
@@ -112,6 +241,8 @@ interface ConfigModel {
   show_values: boolean;
   color_scheme: string;
   color: string;
+  /** 柱状图方向：auto=分类多时自动横向；vertical/horizontal 强制。 */
+  orientation: "auto" | "vertical" | "horizontal";
 }
 
 export function WidgetConfigModal({
@@ -125,12 +256,19 @@ export function WidgetConfigModal({
   catalog: WidgetCatalog;
   date: string;
   onClose: () => void;
-  onApply: (next: { title: string; spec: Record<string, unknown>; text?: string }) => void;
+  onApply: (next: {
+    title: string;
+    spec: Record<string, unknown>;
+    text?: string;
+    appearance?: WidgetAppearance;
+  }) => void;
 }) {
   const isText = widget.type === "text";
   const original = widget.spec || {};
   const originalFilter = (original.filter || {}) as Record<string, string>;
   const [textDraft, setTextDraft] = useState(widget.text || "");
+  const [look, setLook] = useState<AppearanceDraft>(() => draftOf(widget.appearance));
+  const patchLook = (patch: Partial<AppearanceDraft>) => setLook((prev) => ({ ...prev, ...patch }));
 
   const datasetsForType = useMemo(() => {
     const ui = catalog.dataset_ui || {};
@@ -167,6 +305,10 @@ export function WidgetConfigModal({
       show_values: original.show_values !== false,
       color_scheme: (original.color_scheme as string) || "",
       color: (original.color as string) || "",
+      orientation:
+        original.orientation === "horizontal" || original.orientation === "vertical"
+          ? original.orientation
+          : "auto",
     };
   });
 
@@ -258,6 +400,7 @@ export function WidgetConfigModal({
     if (model.color_scheme) spec.color_scheme = model.color_scheme;
     if (model.color) spec.color = model.color;
     if (model.show_values === false) spec.show_values = false;
+    if (widget.type === "bar" && model.orientation !== "auto") spec.orientation = model.orientation;
     if (widget.type === "kpi") delete spec.dimension;
     if (model.dataset === "erp_detail") {
       spec.dimension = "";
@@ -313,6 +456,7 @@ export function WidgetConfigModal({
       title: model.title.trim() || widget.title,
       spec: collectSpec(),
       text: isText ? textDraft : undefined,
+      appearance: draftToAppearance(look),
     });
   };
 
@@ -331,6 +475,138 @@ export function WidgetConfigModal({
   });
   const showColors = ["kpi", "bar", "line", "pie", "funnel", "progress"].indexOf(widget.type) >= 0;
   const showValuesToggle = ["bar", "line", "pie", "funnel"].indexOf(widget.type) >= 0;
+
+  // ---- 外观（所有组件类型都可用；KPI 多一项数字字号）
+  const appearanceSection = (
+    <div className="field">
+      <label>
+        外观 <span className="small muted">（只影响当前组件，随布局一起保存）</span>
+      </label>
+      <div className="grid cols-2">
+        <div className="field">
+          <label>卡片样式</label>
+          <select
+            className="select"
+            value={look.variant}
+            onChange={(event) => patchLook({ variant: event.target.value as WidgetVariant })}
+          >
+            {WIDGET_VARIANTS.map((item) => (
+              <option key={item.key} value={item.key}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        {widget.type === "kpi" && (
+          <div className="field">
+            <label>内容对齐</label>
+            <select
+              className="select"
+              value={look.align}
+              onChange={(event) => patchLook({ align: event.target.value as WidgetAlign })}
+            >
+              {WIDGET_ALIGNS.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div className="field">
+          <label>
+            正文字号 <span className="small muted">（px，留空=默认）</span>
+          </label>
+          <input
+            className="input"
+            type="number"
+            min={9}
+            max={24}
+            placeholder="13"
+            value={look.baseSize}
+            onChange={(event) => patchLook({ baseSize: event.target.value })}
+          />
+        </div>
+        <div className="field">
+          <label>
+            标题字号 <span className="small muted">（px，留空=默认）</span>
+          </label>
+          <input
+            className="input"
+            type="number"
+            min={10}
+            max={28}
+            placeholder="13"
+            value={look.titleSize}
+            onChange={(event) => patchLook({ titleSize: event.target.value })}
+          />
+        </div>
+        {widget.type === "kpi" && (
+          <div className="field">
+            <label>
+              数字字号 <span className="small muted">（留空=随卡片高度自动）</span>
+            </label>
+            <input
+              className="input"
+              type="number"
+              min={16}
+              max={72}
+              placeholder="自动"
+              value={look.valueSize}
+              onChange={(event) => patchLook({ valueSize: event.target.value })}
+            />
+          </div>
+        )}
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={look.hideHead}
+              onChange={(event) => patchLook({ hideHead: event.target.checked })}
+            />{" "}
+            隐藏标题栏（图表占满卡片）
+          </label>
+        </div>
+      </div>
+      <div className="grid cols-2" style={{ marginTop: 4 }}>
+        <SwatchField
+          label="标题颜色"
+          value={look.titleColor}
+          presets={TEXT_COLOR_PRESETS}
+          onChange={(value) => patchLook({ titleColor: value })}
+        />
+        <SwatchField
+          label="正文 / 图表文字颜色"
+          value={look.textColor}
+          presets={TEXT_COLOR_PRESETS}
+          onChange={(value) => patchLook({ textColor: value })}
+        />
+        {widget.type === "kpi" && (
+          <SwatchField
+            label="KPI 数字颜色"
+            value={look.valueColor}
+            presets={TEXT_COLOR_PRESETS}
+            onChange={(value) => patchLook({ valueColor: value })}
+          />
+        )}
+        <SwatchField
+          label="卡片底色"
+          value={look.background}
+          presets={BG_COLOR_PRESETS}
+          onChange={(value) => patchLook({ background: value })}
+        />
+        <SwatchField
+          label="强调色（顶部条）"
+          value={look.accent}
+          presets={TEXT_COLOR_PRESETS}
+          onChange={(value) => patchLook({ accent: value })}
+        />
+      </div>
+      <button type="button" className="btn btn-sm" onClick={() => setLook(emptyDraft())}>
+        恢复默认外观
+      </button>
+    </div>
+  );
 
   if (isText) {
     return (
@@ -357,6 +633,7 @@ export function WidgetConfigModal({
             onChange={(e) => setTextDraft(e.target.value)}
           />
         </div>
+        {appearanceSection}
       </Modal>
     );
   }
@@ -650,11 +927,38 @@ export function WidgetConfigModal({
         </div>
       </div>
 
+      {widget.type === "bar" && (
+        <div className="field">
+          <label>
+            柱状图方向 <span className="small muted">（窄卡建议横向，多序列更好读）</span>
+          </label>
+          <select
+            className="select"
+            value={model.orientation}
+            onChange={(e) =>
+              setModel({
+                ...model,
+                orientation: e.target.value as "auto" | "vertical" | "horizontal",
+              })
+            }
+          >
+            <option value="auto">自动（分类多于 8 个时横向）</option>
+            <option value="vertical">竖向</option>
+            <option value="horizontal">横向</option>
+          </select>
+        </div>
+      )}
+
+      {appearanceSection}
+
       <div className="field">
         <label>
           效果预览 <span className="small muted">（当前业务日期 {date}）</span>
         </label>
-        <div className="cw-preview">
+        <div
+          className="cw-preview"
+          style={appearanceVars(draftToAppearance(look)) as CSSProperties}
+        >
           {preview.isLoading ? (
             <Loading text="预览中" />
           ) : preview.error ? (
@@ -666,6 +970,10 @@ export function WidgetConfigModal({
                 data={preview.data}
                 palette={paletteFor(collectSpec())}
                 showValues={model.show_values}
+                fontSize={look.baseSize ? Number(look.baseSize) : undefined}
+                labelColor={look.textColor || undefined}
+                valueColor={resolveKpiColor(draftToAppearance(look), paletteFor(collectSpec()))}
+                orientation={model.orientation}
               />
             </div>
           ) : null}

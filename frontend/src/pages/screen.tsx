@@ -257,7 +257,6 @@ export default function ScreenPage() {
               layout={{ widgets: current.widgets }}
               date={data.date}
               rowHeight={rowHeight}
-              kpiBand={false}
               fontSize={chartFontSize}
             />
           </div>

@@ -114,7 +114,8 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
 }
 .panel-head {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 11px 14px; border-bottom: 1px solid var(--border); background: var(--card);
+  padding: 10px 14px; border-bottom: 1px solid var(--rule); background: transparent;
+  flex: 0 0 auto; min-height: 38px;
 }
 .panel-title { font-size: 13px; font-weight: 600; letter-spacing: -.005em; }
 .panel-sub { font-size: 12px; color: var(--muted); }
@@ -188,12 +189,16 @@ table.tbl td.ell > span { display: block; overflow: hidden; text-overflow: ellip
 /* ---------------- KPI 卡（固定页用） ---------------- */
 .kpi-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .kpi-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
-.kpi-label { color: var(--muted); font-size: 13px; }
-.kpi-value { font-size: 26px; font-weight: 600; margin-top: 3px; font-variant-numeric: tabular-nums; letter-spacing: -.03em; line-height: 1.2; }
-.kpi-unit { font-size: 13px; color: var(--muted); margin-left: 3px; font-weight: 400; }
-.kpi-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
-.kpi-up { color: var(--ok); }
-.kpi-down { color: var(--danger); }
+.kpi-label { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.kpi-value {
+  font-size: var(--w-value-size, 30px); font-weight: 600; margin-top: 4px;
+  font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.05;
+  color: var(--w-value-color, var(--text));
+}
+.kpi-unit { font-size: 12.5px; color: var(--muted); margin-left: 4px; font-weight: 400; }
+.kpi-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+.kpi-up { color: var(--ok); font-variant-numeric: tabular-nums; }
+.kpi-down { color: var(--danger); font-variant-numeric: tabular-nums; }
 
 /* 看板 KPI 数字带：与样卡 .kpis/.kpi 一致（6 列、88px 高、内容垂直居中） */
 .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
@@ -387,7 +392,7 @@ body.screen-mode .page { max-width: none; padding: 0; margin: 0; }
 }
 .screen-progress-bar { display: block; height: 100%; width: 0; background: var(--primary); animation: sc-grow linear forwards; }
 @keyframes sc-grow { from { width: 0; } to { width: 100%; } }
-body.screen-mode .kpi-value { font-size: 32px; }
+body.screen-mode .kpi-value { font-size: max(32px, var(--w-value-size, 32px)); }
 body.screen-mode .kpi-label { font-size: 14px; }
 body.screen-mode .kpi-unit { font-size: 14px; }
 body.screen-mode .kpi-sub { font-size: 12px; }
@@ -402,8 +407,8 @@ body.screen-mode .kpi-sub { font-size: 12px; }
 
 /* ---------------- 看板总台 ---------------- */
 .hub-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; padding: 14px; }
-.hub-card { border: 1px solid #e3e8ef; border-radius: 10px; padding: 12px; background: #fff;
-  display: flex; flex-direction: column; gap: 8px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.hub-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; background: #fff;
+  display: flex; flex-direction: column; gap: 8px; }
 .hub-card-head { display: flex; justify-content: space-between; align-items: center; }
 .hub-name { font-weight: 600; font-size: 14px; color: #1f2a37; }
 .hub-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -446,27 +451,13 @@ body.screen-mode .kpi-sub { font-size: 12px; }
   .preset-group { grid-template-columns: 1fr; }
 }
 
-/* ---------------- KPI 卡：大数字、单层、内容居中 ---------------- */
-.dg-item[data-type="kpi"] .dg-head { flex: 0 0 34px; height: 34px; }
-.dg-item[data-type="kpi"] .dg-title { font-size: 13.5px; }
-.dg-item[data-type="kpi"] .dg-body {
-  padding: 6px 14px 8px; display: flex; align-items: stretch; overflow: hidden;
-}
-.dg-item[data-type="kpi"] .dg-body > .ch-kpi {
-  height: 100%; width: 100%; display: flex; flex-direction: column;
-  justify-content: center; padding: 0 0 0 4px;
-}
-.dg-item[data-type="kpi"] .ch-kpi-top { display: none; }
-.dg-item[data-type="kpi"] .ch-kpi-value { margin-top: 0; }
-.dg-item[data-type="kpi"] .ch-kpi-foot { margin-top: 6px; }
-.dg-item[data-type="kpi"] .ch-kpi-num { line-height: 1.05; letter-spacing: -.02em; }
-
 /* ---------------- 大屏：字号与密度 ---------------- */
 .screen-mode .panel-head { padding: 12px 16px; }
-.screen-mode .panel-title { font-size: 16px; }
-.screen-mode .panel-body { padding: 12px 16px; }
+.screen-mode .widget .panel-head { height: 48px; min-height: 48px; }
+.screen-mode .panel-title { font-size: max(16px, var(--w-title-size, 16px)); }
+.screen-mode .widget .panel-body { padding: 12px 16px; }
 .screen-mode .panel-body.flush { padding: 0 16px 8px; }
-.screen-mode .screen-body table.tbl { font-size: 14px; }
+.screen-mode .screen-body table.tbl { font-size: max(14px, var(--w-base-size, 14px)); }
 .screen-mode .screen-body table.tbl th { font-size: 13px; }
 .screen-mode .screen-body table.tbl td { height: 44px; }
 /* 大屏表格隔行浅底，远距离读行更稳；移出/归档行保留原灰底 */
@@ -517,3 +508,187 @@ body.screen-mode .kpi-sub { font-size: 12px; }
 /* 环比/同比涨跌：与样卡一致，涨=绿、跌=红 */
 .up { color: var(--ok); }
 .down { color: var(--danger); }
+
+/* ============================================================
+   看板组件卡：只读渲染与编辑器同一套外观
+   —— 扁平白卡 + 1px 描边 + 8px 圆角，静止不加阴影、不用渐变；
+      颜色只上数据，卡片级配色全部走 --w-* 变量（组件外观可覆盖）。
+   ============================================================ */
+.widget {
+  --w-base-size: 13px;
+  --w-title-size: 13px;
+  --w-title-color: var(--text);
+  --w-text-color: var(--text);
+  --w-value-color: var(--text);
+  --w-bg: var(--card);
+  --w-accent: var(--chart);
+  background: var(--w-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--w-text-color);
+  font-size: var(--w-base-size);
+  position: relative;
+  overflow: hidden;
+}
+/* 顶部强调条：选了「强调条」样式或单独配了强调色才出现 */
+.widget::before {
+  content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px;
+  background: var(--w-accent); display: var(--w-accent-display, none); z-index: 1;
+}
+.wv-accent::before { display: block; }
+/* 左侧色标：复用 ::before 画竖条，颜色取强调色 */
+.wv-stripe::before {
+  display: block;
+  top: 0; bottom: 0; left: 0; right: auto;
+  width: 3px; height: auto;
+}
+/* 轻色底：按强调色调 10% 的浅底，配透明描边 */
+.wv-tint {
+  --w-bg: color-mix(in srgb, var(--w-accent) 10%, #ffffff);
+  border-color: transparent;
+}
+.wv-plain { border-color: transparent; }
+.wv-soft { --w-bg: #f8fafc; }
+
+.widget.panel { display: flex; flex-direction: column; height: 100%; }
+/* 固定标题栏高度：编辑器里多出的操作按钮不再把标题栏撑高，两边内容区高度一致 */
+.widget .panel-head { height: 42px; min-height: 42px; padding: 0 14px; }
+.widget .panel-title {
+  font-size: var(--w-title-size);
+  color: var(--w-title-color);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.widget .panel-body {
+  padding: 10px 14px 12px;
+  flex: 1 1 auto; min-height: 0; overflow: hidden;
+  display: flex; flex-direction: column;
+}
+.widget-body-inner {
+  flex: 1 1 auto; min-height: 0;
+  display: flex; flex-direction: column; min-width: 0;
+}
+.widget .table-wrap { max-height: 100%; }
+.widget table.tbl { font-size: var(--w-base-size); }
+.widget table.tbl th { font-size: max(11px, calc(var(--w-base-size) - 1px)); }
+.widget .empty, .widget .loading { display: grid; place-items: center; height: 100%; padding: 16px; }
+.widget-text {
+  white-space: pre-wrap; word-break: break-word;
+  font-size: var(--w-base-size); line-height: 1.6; color: var(--w-text-color);
+}
+
+/* 看板里的 KPI 卡：吃掉整个格子，内容水平+垂直居中（可在外观里切「靠左」） */
+.widget.kpi {
+  display: flex; flex-direction: column; justify-content: center;
+  height: 100%; min-height: 0; padding: 14px 16px;
+}
+.widget.kpi .kpi-body {
+  display: flex; flex-direction: column; justify-content: center; align-items: center;
+  height: 100%; min-height: 0; min-width: 0; text-align: center;
+  container-type: inline-size;
+}
+.widget.kpi.al-left .kpi-body { align-items: flex-start; text-align: left; }
+/* 数字按卡片高度自适应，同时不超过卡片宽度——窄卡不会把单位和数字挤到两行 */
+.widget.kpi .kpi-value {
+  font-size: var(--w-value-size, 30px);
+  font-size: min(var(--w-value-size, 30px), 30cqw);
+  white-space: nowrap;
+}
+.widget.kpi .kpi-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 编辑器手柄：抓手 + 右上操作条 */
+.widget-grip {
+  position: absolute; top: 10px; left: 7px; z-index: 3;
+  width: 6px; height: 14px; pointer-events: none; opacity: .55;
+  background-image: radial-gradient(currentColor 1px, transparent 1.2px);
+  background-size: 3px 5px; color: #97a4b5;
+}
+.panel > .widget-grip { pointer-events: auto; top: 8px; }
+.widget > .widget-actions {
+  position: absolute; top: 6px; right: 6px; z-index: 4;
+  display: flex; flex-wrap: wrap; gap: 2px; justify-content: flex-end;
+  padding: 2px; border-radius: 6px;
+  background: rgba(255, 255, 255, .92);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .06);
+}
+/* KPI 内容居中后，操作条挪到右下角，避免压住居中的数字 */
+.widget.kpi > .widget-actions { top: auto; bottom: 6px; right: 6px; }
+.panel-head .widget-actions {
+  position: static; background: transparent; box-shadow: none; padding: 0;
+}
+.widget > .widget-actions .btn,
+.panel-head .widget-actions .btn { height: 22px; padding: 0 6px; font-size: 11.5px; }
+
+/* 编辑器画布：悬停才提示可编辑，拖动/缩放中才允许一层浮起阴影 */
+.board-editor { position: relative; }
+.board-editor .react-grid-item > .widget { height: 100%; }
+.widget-slot-host { height: 100%; }
+.board-editor .dg-drag { cursor: grab; user-select: none; }
+.board-editor .react-grid-item.react-draggable-dragging .dg-drag { cursor: grabbing; }
+.board-editor .react-grid-item:hover > .widget { border-color: #c6d2e2; }
+.board-editor .react-grid-item.react-draggable-dragging > .widget,
+.board-editor .react-grid-item.resizing > .widget {
+  border-color: var(--chart);
+  box-shadow: 0 10px 30px rgba(16, 24, 40, .14);
+}
+.board-editor .react-grid-item.react-grid-placeholder {
+  background: var(--chart); opacity: .08;
+  border: 1px dashed var(--chart); border-radius: var(--radius);
+}
+.board-editor .react-grid-item > .react-resizable-handle { opacity: 0; transition: opacity .12s ease; }
+.board-editor .react-grid-item:hover > .react-resizable-handle,
+.board-editor .react-grid-item.resizing > .react-resizable-handle { opacity: 1; }
+.board-editor .react-grid-item > .react-resizable-handle::after {
+  border-color: rgba(29, 95, 191, .55);
+}
+/* 四边的拉伸手柄改成一小段色条，比默认的斜角箭头好认 */
+.board-editor .react-grid-item > .react-resizable-handle-w,
+.board-editor .react-grid-item > .react-resizable-handle-e {
+  top: 50%; width: 9px; height: 30px; margin-top: -15px; transform: none;
+}
+.board-editor .react-grid-item > .react-resizable-handle-w { left: -2px; }
+.board-editor .react-grid-item > .react-resizable-handle-e { right: -2px; }
+.board-editor .react-grid-item > .react-resizable-handle-n,
+.board-editor .react-grid-item > .react-resizable-handle-s {
+  left: 50%; width: 30px; height: 9px; margin-left: -15px; transform: none;
+}
+.board-editor .react-grid-item > .react-resizable-handle-n { top: -2px; }
+.board-editor .react-grid-item > .react-resizable-handle-s { bottom: -2px; }
+.board-editor .react-grid-item > .react-resizable-handle-w::after,
+.board-editor .react-grid-item > .react-resizable-handle-e::after,
+.board-editor .react-grid-item > .react-resizable-handle-n::after,
+.board-editor .react-grid-item > .react-resizable-handle-s::after {
+  right: 0; bottom: 0; width: 100%; height: 100%;
+  border: 0; border-radius: 3px; background: rgba(29, 95, 191, .3);
+}
+
+/* 编辑器标题区：来源标签 + 发布提示 */
+.board-source {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px; margin-right: 8px;
+  border-radius: 999px; background: var(--rule); color: var(--muted); font-size: 12px;
+}
+.board-source.personal { background: #fff4e5; color: var(--amber-ink); }
+.page-hint { margin-top: 6px; font-size: 12px; color: var(--faint); }
+
+/* 外观取色器 */
+.cw-color {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px;
+  border: 1px dashed var(--control); border-radius: 7px; cursor: pointer;
+  font-size: 11.5px; color: var(--muted);
+}
+.cw-color input { width: 18px; height: 18px; padding: 0; border: 0; background: none; cursor: pointer; }
+.cw-swatch-reset {
+  display: grid; place-items: center; background: #fff; color: #8a95a5;
+  font-size: 13px; line-height: 1;
+}
+
+/* 键盘焦点 */
+.btn:focus-visible, .input:focus-visible, .select:focus-visible,
+.nav a:focus-visible, .modal-close:focus-visible, .cw-swatch:focus-visible {
+  outline: 2px solid var(--chart); outline-offset: 2px;
+}
+
+/* 减少动画偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .react-grid-item, .react-grid-item.cssTransforms { transition: none; }
+  .board-editor .react-grid-item > .react-resizable-handle { transition: none; }
+}

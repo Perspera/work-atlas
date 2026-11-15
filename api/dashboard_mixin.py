@@ -19,6 +19,49 @@ from api.boards_init import (
 from api.runtime import CONFIG, HUB, ApiError
 
 
+# ---------------------------------------------------------------- 布局 / 外观校验
+# 布局会渲染给所有有权限的人，appearance 里的颜色会进内联样式，
+# 因此和前端一样做一次白名单收敛：非法值直接丢弃，不整单报错。
+_APPEARANCE_VARIANTS = ("card", "plain", "accent", "soft", "stripe", "tint")
+_APPEARANCE_ALIGNS = ("center", "left")
+_APPEARANCE_SIZES = {"baseSize": (9, 24), "titleSize": (10, 28), "valueSize": (16, 72)}
+_APPEARANCE_COLORS = ("titleColor", "textColor", "valueColor", "background", "accent")
+_HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+_WIDGET_TYPES = (
+    "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text",
+)
+
+
+def _clean_appearance(raw):
+    """只保留已知键 + 合法颜色/字号；后端不认的键一律丢弃。"""
+    if not isinstance(raw, dict):
+        return None
+    clean = {}
+    variant = str(raw.get("variant") or "").strip().lower()
+    if variant in _APPEARANCE_VARIANTS and variant != "card":
+        clean["variant"] = variant
+    align = str(raw.get("align") or "").strip().lower()
+    if align in _APPEARANCE_ALIGNS:
+        clean["align"] = align
+    for key, (low, high) in _APPEARANCE_SIZES.items():
+        value = raw.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        try:
+            px = int(value)
+        except (TypeError, ValueError):
+            continue
+        if low <= px <= high:
+            clean[key] = px
+    for key in _APPEARANCE_COLORS:
+        value = str(raw.get(key) or "").strip()
+        if _HEX_COLOR.match(value):
+            clean[key] = value.lower()
+    if raw.get("hideHead") is True:
+        clean["hideHead"] = True
+    return clean or None
+
+
 class DashboardMixin:
 
     def api_dashboards(self, _match, _query):
@@ -53,7 +96,8 @@ class DashboardMixin:
         self.require("action.dashboard.edit")
         body = self.read_json()
         name = (body.get("name") or "我的看板").strip()[:40]
-        layout = body.get("layout") or {"widgets": []}
+        # 新建时也要走同一套校验/清洗，别让未清洗的 appearance 直接落库
+        layout = self._validate_layout(body.get("layout") or {"widgets": []}, limit=60)
         cur = self.conn.execute(
             "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, version, updated_at) "
             "VALUES(?,?,'private',0,?,1,?)",
@@ -73,15 +117,7 @@ class DashboardMixin:
         body = self.read_json()
         layout = body.get("layout")
         if layout is not None:
-            if not isinstance(layout, dict) or not isinstance(layout.get("widgets"), list):
-                raise ApiError(400, "布局格式不正确")
-            if len(layout["widgets"]) > 60:
-                raise ApiError(400, "组件数量超过上限")
-            for widget in layout["widgets"]:
-                if widget.get("type") not in (
-                    "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text"
-                ):
-                    raise ApiError(400, "未知组件类型")
+            layout = self._validate_layout(layout, limit=60)
             layout_json = json.dumps(layout, ensure_ascii=False)
             self.conn.execute(
                 "UPDATE dashboards SET layout_json=?, version=version+1, name=?, updated_at=? WHERE id=?",
@@ -224,16 +260,34 @@ class DashboardMixin:
         target = (body.get("target") or "personal").lower()
         layout = self._validate_layout(body.get("layout") or {})
         layout_json = json.dumps(layout, ensure_ascii=False)
+        personal_synced = False
         if target == "public":
             if "action.dashboard.publish" not in self.perms:
                 raise ApiError(403, "没有发布公共默认的权限")
             row = self._page_row(key)
             if not row:
                 raise ApiError(404, "公共默认不存在")
+            name = (body.get("name") or row["name"])[:40]
             self.conn.execute(
                 "UPDATE dashboards SET layout_json=?, version=version+1, name=?, updated_at=? WHERE id=?",
-                (layout_json, (body.get("name") or row["name"])[:40], db.now_str(), row["id"]),
+                (layout_json, name, db.now_str(), row["id"]),
             )
+            # 发布者自己若已有一份「我的布局」，它也优先于公共版；
+            # 不同步的话，发布者会一直看到旧界面，误以为「发布没生效」。
+            if body.get("sync_personal", True) is not False:
+                personal = self._page_row(key, self.user["id"])
+                if personal:
+                    self.conn.execute(
+                        "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+                        (layout_json, db.now_str(), personal["id"]),
+                    )
+                else:
+                    self.conn.execute(
+                        "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, "
+                        "version, updated_at, page_key) VALUES(?,?,'private',0,?,1,?,?)",
+                        (name, self.user["id"], layout_json, db.now_str(), key),
+                    )
+                personal_synced = True
             db.audit(self.conn, self.user, self.client_ip(), "page.publish", key, "v%d" % (row["version"] + 1))
         else:
             personal = self._page_row(key, self.user["id"])
@@ -252,7 +306,7 @@ class DashboardMixin:
             db.audit(self.conn, self.user, self.client_ip(), "page.save", key, "")
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
-        self.json_out({"ok": True, "target": target})
+        self.json_out({"ok": True, "target": target, "personal_synced": personal_synced})
 
     def api_page_reset(self, match, _query):
         key = match.group(1)
@@ -570,18 +624,20 @@ class DashboardMixin:
             "SELECT * FROM dashboards WHERE page_key=? AND owner_user_id=?", (key, user_id)
         ).fetchone()
 
-    def _validate_layout(self, layout):
+    def _validate_layout(self, layout, limit=80):
         if not isinstance(layout, dict) or not isinstance(layout.get("widgets"), list):
             raise ApiError(400, "布局格式不正确")
-        if len(layout["widgets"]) > 80:
+        if len(layout["widgets"]) > limit:
             raise ApiError(400, "组件数量超过上限")
-        allowed = (
-            "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert",
-            "progress", "text",
-        )
         for widget in layout["widgets"]:
-            if widget.get("type") not in allowed:
+            if not isinstance(widget, dict) or widget.get("type") not in _WIDGET_TYPES:
                 raise ApiError(400, "未知组件类型")
+            if "appearance" in widget:
+                cleaned = _clean_appearance(widget.get("appearance"))
+                if cleaned:
+                    widget["appearance"] = cleaned
+                else:
+                    widget.pop("appearance", None)
         return layout
 
     @staticmethod
