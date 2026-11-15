@@ -188,7 +188,13 @@ def text(value):
 # ---------------------------------------------------------------- 文件读取
 def _read_xlsx(path):
     """返回 [(sheetname, rows)]，rows 为二维列表。"""
-    from openpyxl import load_workbook
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:  # 依赖没装：给可执行的修复命令，别只报 No module
+        raise RuntimeError(
+            "缺少 Excel 解析依赖 openpyxl，xlsx/xlsm 文件无法读取。"
+            "修复：\"%s\" -m pip install -r requirements.txt" % sys.executable
+        ) from exc
 
     wb = load_workbook(path, read_only=True, data_only=True)
     try:

@@ -610,6 +610,26 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
 
 
+def check_dependencies():
+    """启动自检：缺 openpyxl 时 xlsx/xlsm 导入会失败，提前给出可执行的修复命令。
+
+    读取 Excel 的 import 放在调用处（未装 openpyxl 也能用 CSV），所以这里只做
+    非阻断检查：控制台和 data/server.log 各留一条明确的告警，避免等到扫描时才
+    在「上次扫描告警」里看到一句 No module named 'openpyxl' 不知道该改什么。
+    """
+    try:
+        import openpyxl  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001
+        message = (
+            "缺少 Excel 解析依赖 openpyxl，WMS/TMS 的 xlsx/xlsm 文件将读取失败。"
+            "修复：\"%s\" -m pip install -r requirements.txt" % sys.executable
+        )
+        log_line("[依赖检查] " + message)
+        print("[WARN] " + message)
+        return False
+
+
 def main(argv):
     global CONFIG
     port = CONFIG.get("port", 8787)
@@ -618,6 +638,8 @@ def main(argv):
         port = int(argv[argv.index("--port") + 1])
     if "--bind" in argv:
         bind = argv[argv.index("--bind") + 1]
+
+    check_dependencies()
 
     db.init_db()
     conn = db.connect()
