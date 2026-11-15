@@ -396,7 +396,7 @@ export default function BoardPage() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">{isPage ? `编辑导航页看板 · ${name}` : `编辑专题看板 · ${name}`}</h1>
+          <h1 className="page-title">{isPage ? `编辑页面看板 · ${name}` : `编辑专题看板 · ${name}`}</h1>
           <div className="page-sub">
             <span className={`board-source${isPage && pageQuery.data?.source === "personal" ? " personal" : ""}`}>
               {sourceLabel}

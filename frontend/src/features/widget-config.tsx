@@ -67,7 +67,7 @@ export interface WidgetCatalog {
 
 // ---------------------------------------------------------------- 常量（与旧版 app.js 对齐）
 
-const DATASET_GROUP_ORDER = ["订单与波次", "作业与人效", "ERP 回传", "趋势", "今日总览", "预警"];
+const DATASET_GROUP_ORDER = ["订单与波次", "作业与人效", "人工作业量汇总", "ERP 回传", "趋势", "今日总览", "预警"];
 
 const METRIC_KIND_LABELS: Record<string, string> = {
   int: "数量",
@@ -234,6 +234,7 @@ interface ConfigModel {
   dir: "asc" | "desc";
   filter: Record<string, string>;
   compare: boolean;
+  stacked: boolean;
   column_widths: Record<string, number>;
   column_order: string[];
   hidden_columns: string[];
@@ -298,6 +299,7 @@ export function WidgetConfigModal({
       dir: ((original.sort as { dir?: string })?.dir === "asc" ? "asc" : "desc") as "asc" | "desc",
       filter: { ...originalFilter },
       compare: original.compare === true,
+      stacked: original.stacked === true,
       column_widths: { ...((original.column_widths as Record<string, number>) || {}) },
       column_order: ((original.column_order as string[]) || []).slice(),
       hidden_columns: ((original.hidden_columns as string[]) || []).slice(),
@@ -397,6 +399,7 @@ export function WidgetConfigModal({
       filter,
     };
     if (widget.type === "kpi" && model.compare) spec.compare = true;
+    if (widget.type === "bar" && model.stacked) spec.stacked = true;
     if (model.color_scheme) spec.color_scheme = model.color_scheme;
     if (model.color) spec.color = model.color;
     if (model.show_values === false) spec.show_values = false;
@@ -748,9 +751,19 @@ export function WidgetConfigModal({
               checked={model.compare}
               onChange={(e) => setModel({ ...model, compare: e.target.checked })}
             />{" "}
-            显示较上日比较
+            {model.dataset === "labor"
+              ? "显示较上一作业日比较"
+              : model.dataset.startsWith("labor_summary")
+                ? "显示较上期同期比较"
+                : "显示较上日比较"}
           </label>
-          <div className="help">以同一指标与上一业务日比较，显示环比百分比</div>
+          <div className="help">
+            {model.dataset === "labor"
+              ? "与该日期之前最近一个有作业记录的日期比较，显示环比百分比"
+              : model.dataset.startsWith("labor_summary")
+                ? "与上一周/月/季度的同期（截至同一天数）比较，显示环比百分比"
+                : "以同一指标与上一业务日比较，显示环比百分比"}
+          </div>
         </div>
       )}
 
@@ -946,6 +959,14 @@ export function WidgetConfigModal({
             <option value="vertical">竖向</option>
             <option value="horizontal">横向</option>
           </select>
+          <label className="check" style={{ marginTop: 6 }}>
+            <input
+              type="checkbox"
+              checked={model.stacked}
+              onChange={(e) => setModel({ ...model, stacked: e.target.checked })}
+            />{" "}
+            同柱堆叠（多指标时叠加，例如同一人的拣货 + 复核）
+          </label>
         </div>
       )}
 

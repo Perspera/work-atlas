@@ -205,6 +205,8 @@ class DashboardMixin:
         ensure_page_dashboards(self.conn)
         rows = []
         for item in templates.PAGE_TEMPLATES:
+            if templates.page_perm(item["key"]) not in self.perms:
+                continue
             public = self._page_row(item["key"])
             personal = self._page_row(item["key"], self.user["id"])
             rows.append(
@@ -224,7 +226,7 @@ class DashboardMixin:
         key = match.group(1)
         if key not in PAGE_TEMPLATES:
             raise ApiError(404, "页面不存在")
-        self.require("page." + key)
+        self.require(templates.page_perm(key))
         ensure_page_dashboards(self.conn)
         public = self._page_row(key)
         personal = self._page_row(key, self.user["id"])
@@ -326,7 +328,7 @@ class DashboardMixin:
         ensure_page_dashboards(self.conn)
         pages = []
         for item in templates.PAGE_TEMPLATES:
-            if "page." + item["key"] not in self.perms:
+            if templates.page_perm(item["key"]) not in self.perms:
                 continue
             public = self._page_row(item["key"])
             personal = self._page_row(item["key"], self.user["id"])
@@ -405,7 +407,7 @@ class DashboardMixin:
         key = (body.get("key") or "").strip()
         if key not in PAGE_TEMPLATES:
             raise ApiError(404, "页面不存在")
-        self.require("page." + key)
+        self.require(templates.page_perm(key))
         public = self._page_row(key)
         personal = self._page_row(key, self.user["id"])
         source = personal or public
@@ -557,6 +559,18 @@ class DashboardMixin:
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(date)):
             date = rules.default_biz_date(self.conn)
         spec = self.form_amount_guard(body.get("spec") or {})
+        dataset = spec.get("dataset")
+        context = None
+        if dataset in ("labor_summary", "labor_summary_period",
+                       "labor_summary_daily", "labor_summary_person"):
+            period = str(body.get("period") or "week").strip().lower()
+            if period not in ("week", "month", "quarter"):
+                period = "week"
+            try:
+                offset = int(body.get("offset") or 0)
+            except (TypeError, ValueError):
+                offset = 0
+            context = {"period": period, "offset": max(-520, min(0, offset))}
 
         if widget_type == "text":
             self.json_out({"kind": "text", "text": body.get("text") or ""})
@@ -564,22 +578,35 @@ class DashboardMixin:
         archive_mode = (body.get("mode") or "live") == "archive"
         if widget_type in ("kpi", "progress"):
             data = widgets.single_value(
-                self.conn, date, self.user["id"], spec, self.with_amount(), archive=archive_mode
+                self.conn, date, self.user["id"], spec, self.with_amount(),
+                archive=archive_mode, context=context,
             )
-            if (body.get("spec") or {}).get("compare"):
-                prev_date = rules.previous_biz_date(self.conn, date)
-                if prev_date:
-                    prev = widgets.single_value(
-                        self.conn, prev_date, self.user["id"], spec, self.with_amount()
-                    )
-                    data["prev_value"] = prev.get("value")
-                    data["prev_date"] = prev_date
-                    current = data.get("value")
-                    before = prev.get("value")
-                    if isinstance(current, (int, float)) and isinstance(before, (int, float)) and before:
-                        data["delta"] = (current - before) / before
+            if spec.get("compare"):
+                if context:
+                    if "prev_value" in data:
+                        data["prev_date"] = "上期同期"
                     else:
-                        data["delta"] = None
+                        prev = widgets.single_value(
+                            self.conn, date, self.user["id"], spec, self.with_amount(),
+                            context={"period": context["period"], "offset": context["offset"] - 1},
+                        )
+                        data["prev_value"] = prev.get("value")
+                        data["prev_date"] = "上期同期"
+                else:
+                    if dataset in ("labor", "labor_hour"):
+                        prev_date = rules.previous_labor_date(self.conn, date)
+                    else:
+                        prev_date = rules.previous_biz_date(self.conn, date)
+                    if prev_date:
+                        prev = widgets.single_value(
+                            self.conn, prev_date, self.user["id"], spec, self.with_amount()
+                        )
+                        data["prev_value"] = prev.get("value")
+                        data["prev_date"] = prev_date
+                current = data.get("value")
+                before = data.get("prev_value")
+                if isinstance(current, (int, float)) and isinstance(before, (int, float)) and before:
+                    data["delta"] = (current - before) / before
             self.json_out({"kind": "value", **data, "spec": widgets.normalize_spec(spec)})
             return
         if widget_type in ("funnel",):
@@ -587,7 +614,8 @@ class DashboardMixin:
             self.json_out({"kind": "funnel", "items": overview["funnel"], "biz_date": date})
             return
         data = widgets.run(
-            self.conn, date, self.user["id"], spec, self.with_amount(), archive=archive_mode
+            self.conn, date, self.user["id"], spec, self.with_amount(),
+            archive=archive_mode, context=context,
         )
         data["biz_date"] = date
         self.json_out(data)

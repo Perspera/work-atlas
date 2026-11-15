@@ -62,7 +62,7 @@ class ArchiveMixin:
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
             raise ApiError(400, "日期格式不正确")
         if kind == "labor":
-            stats = rules.labor_archive_stats(self.conn, date)
+            stats = rules.labor_archive_stats(self.conn, date, apply_roster=False)
             self.json_out(
                 {
                     "type": "labor",

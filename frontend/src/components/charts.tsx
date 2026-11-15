@@ -21,6 +21,7 @@ function baseOption(
   showValues?: boolean,
   fontSize = 12,
   labelColor?: string,
+  stacked?: boolean,
 ) {
   const labelInk = labelColor || "#5b6472";
   const multiSeries = series.length > 1;
@@ -36,7 +37,7 @@ function baseOption(
     },
     grid: {
       left: 12,
-      right: 16,
+      right: 46,
       top: 34,
       bottom: legendAtBottom ? 26 : 8,
       containLabel: true,
@@ -59,13 +60,27 @@ function baseOption(
           axisTick: { show: false },
         }
       : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
-    series: series.map((item) => ({
+    series: series.map((item, index) => ({
       name: item.name,
       type: horizontal ? "bar" : "bar",
       data: item.values,
+      stack: stacked ? "total" : undefined,
       barMaxWidth: multiSeries ? 16 : 26,
       emphasis: { focus: "series" },
-      label: { show: Boolean(showValues), position: horizontal ? "right" : "top", color: labelInk, fontSize },
+      label: {
+        show: Boolean(showValues),
+        position: horizontal
+          ? (stacked ? (index === 0 ? "insideLeft" : "right") : "right")
+          : "top",
+        color: horizontal && stacked && index === 0 ? "#ffffff" : labelInk,
+        fontSize,
+        // 堆叠段为 0 时不画标签，避免和相邻段的值叠在一起
+        formatter: (params: { value?: number | string }) => {
+          const value = Number(params.value);
+          return value ? String(params.value) : "";
+        },
+      },
+      labelLayout: { hideOverlap: true },
     })),
   };
 }
@@ -75,6 +90,7 @@ export function BarChart({
   series,
   height = 240,
   horizontal,
+  stacked,
   palette,
   showValues,
   fontSize,
@@ -84,6 +100,7 @@ export function BarChart({
   series: Series[];
   height?: number | string;
   horizontal?: boolean;
+  stacked?: boolean;
   palette?: string[];
   showValues?: boolean;
   fontSize?: number;
@@ -95,7 +112,7 @@ export function BarChart({
       echarts={echarts}
       notMerge
       style={{ height }}
-      option={baseOption(categories, series, horizontal, palette, showValues, fontSize, labelColor)}
+      option={baseOption(categories, series, horizontal, palette, showValues, fontSize, labelColor, stacked)}
     />
   );
 }

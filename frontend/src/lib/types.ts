@@ -83,3 +83,118 @@ export interface VolumePeriodData {
   }[];
   with_amount: boolean;
 }
+
+/* ---------------- 人工作业量：人员分组 / 周月季汇总 ---------------- */
+export interface LaborRosterEntry {
+  person: string;
+  added_at?: string;
+}
+
+export interface LaborCandidate {
+  person: string;
+  pick_rows: number;
+  check_rows: number;
+  last_work: string;
+  wave_person: boolean;
+  group: "pick" | "check" | null;
+  dual: boolean;
+}
+
+export interface LaborGroupsData {
+  pick: LaborRosterEntry[];
+  check: LaborRosterEntry[];
+  candidates: LaborCandidate[];
+  configured: boolean;
+  can_edit: boolean;
+}
+
+export interface LaborSummaryGroup {
+  people: number;
+  days: number;
+  rows: number;
+  pick_rows: number;
+  check_rows: number;
+  hours: number;
+  pick_hours: number;
+  check_hours: number;
+  amount: number | null;
+  pick_amount: number | null;
+  check_amount: number | null;
+  rate: number | null;
+  avg_daily: number;
+}
+
+export interface LaborSummaryPerson {
+  person: string;
+  group: "pick" | "check";
+  pick_rows: number;
+  pick_hours: number;
+  pick_rate: number | null;
+  pick_amount: number | null;
+  check_rows: number;
+  check_hours: number;
+  check_rate: number | null;
+  check_amount: number | null;
+  days: number;
+  rows: number;
+  hours: number;
+  rate: number | null;
+  amount: number | null;
+}
+
+export interface LaborSummaryDayPart {
+  rows: number;
+  pick_rows: number;
+  check_rows: number;
+  amount: number | null;
+}
+
+export interface LaborSummaryDay {
+  date: string;
+  pick: LaborSummaryDayPart;
+  check: LaborSummaryDayPart;
+}
+
+export interface LaborSummaryStrip {
+  period: "week" | "month" | "quarter";
+  label: string;
+  start: string;
+  end: string;
+  groups: { pick: LaborSummaryGroup; check: LaborSummaryGroup };
+}
+
+export interface LaborSummaryData {
+  configured: boolean;
+  period: "week" | "month" | "quarter";
+  offset: number;
+  anchor: string;
+  with_amount: boolean;
+  range?: {
+    start: string;
+    end: string;
+    clipped_end: string;
+    prev_start: string;
+    prev_end: string;
+    prev_clipped_end: string;
+    label: string;
+    prev_label: string;
+  };
+  groups?: { pick: LaborSummaryGroup; check: LaborSummaryGroup };
+  prev?: { groups: { pick: LaborSummaryGroup; check: LaborSummaryGroup } };
+  totals?: {
+    people: number;
+    rows: number;
+    pick_rows: number;
+    check_rows: number;
+    hours: number;
+    amount: number | null;
+    rate: number | null;
+  };
+  people?: LaborSummaryPerson[];
+  daily?: LaborSummaryDay[];
+  strip?: LaborSummaryStrip[];
+  roster?: { configured: boolean; pick: number; check: number; size: number };
+  ungrouped?: { people: number; pick_rows: number; check_rows: number; amount: number | null };
+  coverage?: { days: number; first: string | null; last: string | null };
+}
+

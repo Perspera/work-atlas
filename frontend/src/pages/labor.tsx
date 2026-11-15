@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { num } from "../lib/format";
@@ -8,9 +7,12 @@ import { useBizDate } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
 import { Empty, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
 import { WidgetGrid, usePageLayout } from "../features/dashboard";
+import { LaborGroupsDialog } from "../features/labor-groups";
+import { LaborSummaryPanel } from "../features/labor-summary";
 
 interface LaborRow {
   person: string;
+  group: "pick" | "check" | null;
   pick_rows: number;
   pick_hours: number;
   pick_rate: number | null;
@@ -35,6 +37,12 @@ interface LaborData {
     pick_rate: number | null;
     check_rate: number | null;
   };
+  roster: { configured: boolean; pick: number; check: number; size: number };
+  ungrouped: {
+    people: number;
+    pick: { people: number; rows: number; amount?: number };
+    check: { people: number; rows: number; amount?: number };
+  };
   adjustments: Record<string, { hours: number | null }>;
   archived: boolean;
   archived_at: string | null;
@@ -42,6 +50,7 @@ interface LaborData {
   can_adjust: boolean;
   can_archive: boolean;
   can_settings: boolean;
+  can_groups: boolean;
   gap_minutes: number;
   break_count: number;
 }
@@ -59,7 +68,25 @@ interface SettingsData {
   can_edit: boolean;
 }
 
-function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+function groupBadge(group: "pick" | "check" | null) {
+  if (group === "pick") return <span className="badge pick">拣货组</span>;
+  if (group === "check") return <span className="badge check">复核组</span>;
+  return <span className="badge">未分组</span>;
+}
+
+function SettingsDialog({
+  onClose,
+  onSaved,
+  date,
+  archived,
+  canArchive,
+}: {
+  onClose: () => void;
+  onSaved: () => void;
+  date: string;
+  archived: boolean;
+  canArchive: boolean;
+}) {
   const toast = useApp((state) => state.toast);
   const [gap, setGap] = useState("");
   const [rows, setRows] = useState<BreakRow[]>([]);
@@ -94,6 +121,25 @@ function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
     }
   };
 
+  const archive = async () => {
+    const force = archived;
+    if (!window.confirm(force
+      ? `会用当前数据覆盖 ${date} 的人效存档（留审计）。确定？`
+      : `把 ${date} 的人工作业量按作业日期存档。确定？`)) {
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await api<{ count: number }>("/api/labor/archive", { method: "POST", body: { date, force } });
+      toast(`已存档 ${result.count} 条人效记录`, "ok");
+      setBusy(false);
+      onSaved();
+    } catch (error) {
+      toast((error as Error).message, "err");
+      setBusy(false);
+    }
+  };
+
   const rearchive = async () => {
     if (!window.confirm("按新口径重新存档全部日期？会覆盖历史人效存档（留审计）。")) return;
     setBusy(true);
@@ -109,7 +155,7 @@ function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
 
   return (
     <Modal
-      title="作业设置 · 人效工时口径"
+      title="作业设置 · 工时口径与存档"
       wide
       onClose={onClose}
       footer={
@@ -151,10 +197,19 @@ function SettingsDialog({ onClose, onSaved }: { onClose: () => void; onSaved: ()
         </button>
       </div>
       <div className="field">
-        <label>历史归档</label>
-        <button className="btn btn-sm" disabled={busy} onClick={rearchive}>按新口径重新存档全部日期</button>
+        <label>存档</label>
+        {canArchive && (
+          <button className="btn btn-sm" disabled={busy} onClick={archive}>
+            {archived ? "重新存档本日（覆盖）" : "存档本日"}
+          </button>
+        )}{" "}
+        {canArchive && (
+          <button className="btn btn-sm" disabled={busy} onClick={rearchive}>
+            按新口径重新存档全部日期
+          </button>
+        )}
         <div className="small muted" style={{ marginTop: 4 }}>
-          已经存档的日期不会自动重算，点这里覆盖（会写审计）。
+          自动归档照常运行；已存档日期可在这里手动覆盖。历史查看/导出在「数据源 → 每日归档 → 人效归档」。
         </div>
       </div>
     </Modal>
@@ -208,142 +263,171 @@ function AdjustCell({ row, date, onSaved }: { row: LaborRow; date: string; onSav
 export default function LaborPage() {
   const date = useBizDate();
   const me = useApp((state) => state.me);
-  const toast = useApp((state) => state.toast);
-  const navigate = useNavigate();
-  const [mode, setMode] = useState<"live" | "archive">("live");
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<"live" | "summary">("live");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [groupsOpen, setGroupsOpen] = useState(false);
 
   const layout = usePageLayout("labor");
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["labor", date, mode],
-    queryFn: () => api<LaborData>("/api/labor", { query: { date, mode } }),
-    enabled: Boolean(date),
+    queryKey: ["labor", date],
+    queryFn: () => api<LaborData>("/api/labor", { query: { date } }),
+    enabled: Boolean(date) && tab === "live",
   });
 
   const canAdjust = hasPerm(me, "action.labor.adjust") && data?.can_adjust;
-  // 旧版 web/app.js:1388/1399 只看权限位决定是否显示，不等数据加载。
-  const canArchive = hasPerm(me, "action.labor.archive");
   const canSettings = hasPerm(me, "action.labor.settings");
 
-  const archive = async () => {
-    const force = Boolean(data?.archived);
-    if (!window.confirm(force ? `会用当前数据覆盖 ${date} 的人效存档（留审计）。确定？` : `把 ${date} 的人工作业量按作业日期存档。确定？`)) {
-      return;
-    }
-    try {
-      const result = await api<{ count: number }>("/api/labor/archive", { method: "POST", body: { date, force } });
-      toast(`已存档 ${result.count} 条人效记录`, "ok");
-      setMode("archive");
-      refetch();
-    } catch (err) {
-      toast((err as Error).message, "err");
-    }
-  };
-
-  const totals = data?.totals;
+  const roster = data?.roster;
+  const configured = roster?.configured === true;
 
   return (
     <>
       <PageHead
         title="人工作业量"
-        sub={`按作业日期统计 ${data?.date || date} · 拣货/复核分开计数；人效 = 行数 ÷ 有效作业工时（自动扣除休息时段）`}
+        sub={
+          tab === "live"
+            ? `按作业日期统计 ${data?.date || date} · 一人一组、双角色两种作业都计入 · 人效 = 行数 ÷ 有效作业工时`
+            : "按作业日期统计 · 仅统计名单内人员 · 周 / 月 / 季度汇总（含金额与上期对比）"
+        }
       >
         <Seg
           items={[
             { key: "live", label: "实时" },
-            { key: "archive", label: "存档" },
+            { key: "summary", label: "汇总" },
           ]}
-          value={mode}
-          onChange={setMode}
+          value={tab}
+          onChange={setTab}
         />
-        {canArchive && <button className="btn" onClick={archive}>存档本日</button>}
+        <button className="btn" onClick={() => setGroupsOpen(true)}>人员分组</button>
         {canSettings && <button className="btn" onClick={() => setSettingsOpen(true)}>作业设置</button>}
-        {hasPerm(me, "action.dashboard.edit") && (
-          <button className="btn" onClick={() => navigate("/board/page/labor")}>编辑布局</button>
-        )}
-        <button className="btn" onClick={() => refetch()}>刷新</button>
+        <button className="btn" onClick={() => {
+          if (tab === "live") {
+            void refetch();
+            void queryClient.invalidateQueries({ queryKey: ["widget"] });
+          } else {
+            void queryClient.invalidateQueries({ queryKey: ["labor-summary"] });
+            void queryClient.invalidateQueries({ queryKey: ["page", "labor_summary"] });
+            void queryClient.invalidateQueries({ queryKey: ["widget"] });
+          }
+        }}>
+          刷新
+        </button>
       </PageHead>
 
-      {totals && (
-        <div className="small muted" style={{ marginBottom: 12 }}>
-          作业日期 <b>{data?.date}</b> · 拣货 {num(totals.pick_hours, 2)}h / 复核 {num(totals.check_hours, 2)}h
-          {" · "}间隔阈值 {data?.gap_minutes || 30} 分 · 休息 {data?.break_count || 0} 段
-          {mode === "archive" &&
-            (data?.archived_at
-              ? ` · 已存档 ${data.archived_at}（${data.archived_rows} 条）`
-              : " · 该作业日期还没有存档")}
+      {tab === "live" && data && (
+        <div className={`banner${configured ? "" : " warn"}`}>
+          {configured ? (
+            <>
+              仅统计 <b>拣货组 {roster?.pick} 人</b> / <b>复核组 {roster?.check} 人</b>（一人一组，双角色两种作业都计入）
+              {(data.ungrouped.people > 0 || data.ungrouped.pick.rows > 0 || data.ungrouped.check.rows > 0) && (
+                <> · 已排除 {data.ungrouped.people} 人（拣货 {num(data.ungrouped.pick.rows)} 行 / 复核 {num(data.ungrouped.check.rows)} 行）</>
+              )}
+            </>
+          ) : (
+            <>人员名单未配置：暂按全部人员统计。配置后只统计拣货组 / 复核组名单内人员。</>
+          )}
+          <button className="btn btn-sm" onClick={() => setGroupsOpen(true)}>查看名单</button>
         </div>
       )}
 
-      {layout.data && layout.data.layout.widgets.length > 0 && (
-        <div style={{ marginBottom: 14 }}>
-          <WidgetGrid layout={layout.data.layout} date={date} mode={mode} />
-        </div>
+      {tab === "summary" && (
+        <LaborSummaryPanel date={date} onOpenGroups={() => setGroupsOpen(true)} />
       )}
 
-      <Panel
-        title="人员明细与工时校正"
-        sub="工时默认 = 该工种当天有作业的小时数；可手工改成实际工时"
-        flush
-      >
-        {isLoading && <Loading />}
-        {error && <Empty text={(error as Error).message} />}
-        {data && data.rows.length === 0 && (
-          <Empty
-            text={
-              mode === "archive"
-                ? "该作业日期还没有人效存档"
-                : "该作业日期没有人员作业数据（人员字段从 2026-11-03 起采集）"
-            }
-          />
-        )}
-        {data && data.rows.length > 0 && (
-          <div className="table-wrap" style={{ maxHeight: 460 }}>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>人员</th>
-                  <th className="num">拣货行</th>
-                  <th className="num">拣货小时</th>
-                  <th className="num">拣货人效</th>
-                  <th className="num">复核行</th>
-                  <th className="num">复核小时</th>
-                  <th className="num">复核人效</th>
-                  {mode === "live" && canAdjust && <th>校正（拣货/复核 小时）</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {data.rows.map((row) => {
-                  const adjusted = row.pick_adjusted !== null || row.check_adjusted !== null;
-                  return (
-                    <tr key={row.person}>
-                      <td>
-                        {row.person}
-                        {adjusted && <> <span className="badge warn">已校正</span></>}
-                      </td>
-                      <td className="num">{row.pick_rows}</td>
-                      <td className="num">{num(row.pick_hours, 2)}</td>
-                      <td className="num">{row.pick_rate === null ? "-" : num(row.pick_rate, 1)}</td>
-                      <td className="num">{row.check_rows}</td>
-                      <td className="num">{num(row.check_hours, 2)}</td>
-                      <td className="num">{row.check_rate === null ? "-" : num(row.check_rate, 1)}</td>
-                      {mode === "live" && canAdjust && (
-                        <AdjustCell row={row} date={date} onSaved={() => void refetch()} />
-                      )}
+      {tab === "live" && (
+        <>
+          {layout.data && layout.data.layout.widgets.length > 0 && (
+            <div style={{ marginBottom: 14 }}>
+              <WidgetGrid layout={layout.data.layout} date={date} mode="live" />
+              <div className="small muted" style={{ marginTop: 6 }}>
+                以上组件与「今日总览」一样在看板总台可编辑：数据集 / 维度 / 指标 / 排序 / 条数 / 横竖向 / 数值标签 / 堆叠 / 较上一作业日 / 配色。
+              </div>
+            </div>
+          )}
+
+          <Panel
+            title="人员明细与工时校正"
+            sub="同一人既有拣货又有复核时，两种作业都列出；工时默认自动计算，可手工改成实际工时"
+            flush
+          >
+            {isLoading && <Loading />}
+            {error && <Empty text={(error as Error).message} />}
+            {data && data.rows.length === 0 && (
+              <Empty text="该作业日期没有人员作业数据（人员字段从 2026-11-03 起采集）" />
+            )}
+            {data && data.rows.length > 0 && (
+              <div className="table-wrap" style={{ maxHeight: 520 }}>
+                <table className="tbl">
+                  <thead>
+                    <tr>
+                      <th>分组</th>
+                      <th>人员</th>
+                      <th className="num">拣货行</th>
+                      <th className="num">拣货小时</th>
+                      <th className="num">拣货人效</th>
+                      <th className="num">复核行</th>
+                      <th className="num">复核小时</th>
+                      <th className="num">复核人效</th>
+                      {canAdjust && <th>校正（拣货/复核 小时）</th>}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
+                  </thead>
+                  <tbody>
+                    {data.rows.map((row) => {
+                      const adjusted = row.pick_adjusted !== null || row.check_adjusted !== null;
+                      return (
+                        <tr key={row.person}>
+                          <td>{groupBadge(row.group)}</td>
+                          <td>
+                            {row.person}
+                            {adjusted && <> <span className="badge warn">已校正</span></>}
+                          </td>
+                          <td className="num">{row.pick_rows}</td>
+                          <td className="num">{num(row.pick_hours, 2)}</td>
+                          <td className="num">{row.pick_rate === null ? "-" : num(row.pick_rate, 1)}</td>
+                          <td className="num">{row.check_rows}</td>
+                          <td className="num">{num(row.check_hours, 2)}</td>
+                          <td className="num">{row.check_rate === null ? "-" : num(row.check_rate, 1)}</td>
+                          {canAdjust && <AdjustCell row={row} date={date} onSaved={() => void refetch()} />}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+
+          {data && configured && (
+            <Panel title="被排除人员（不在名单内）" sub="这些人的作业量不计入上方与汇总；若属于拣货组/复核组请加入名单">
+              <div className="small" style={{ lineHeight: 1.9 }}>
+                共 <b>{data.ungrouped.people}</b> 人：
+                拣货 {data.ungrouped.pick.people} 人 / {num(data.ungrouped.pick.rows)} 行；
+                复核 {data.ungrouped.check.people} 人 / {num(data.ungrouped.check.rows)} 行。
+                <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => setGroupsOpen(true)}>去配置名单</button>
+              </div>
+            </Panel>
+          )}
+        </>
+      )}
 
       {settingsOpen && (
         <SettingsDialog
           onClose={() => setSettingsOpen(false)}
           onSaved={() => {
             setSettingsOpen(false);
+            void refetch();
+          }}
+          date={date}
+          archived={Boolean(data?.archived)}
+          canArchive={Boolean(hasPerm(me, "action.labor.archive"))}
+        />
+      )}
+
+      {groupsOpen && (
+        <LaborGroupsDialog
+          onClose={() => {
+            setGroupsOpen(false);
             void refetch();
           }}
         />

@@ -184,7 +184,7 @@ export default function DashboardPage() {
         </div>
         <div className="hub-badges">
           {isPage ? (
-            <Badge kind="ok">导航页</Badge>
+            <Badge kind="ok">页面</Badge>
           ) : item.is_public ? (
             <Badge kind="ok">公共专题</Badge>
           ) : (
@@ -244,7 +244,7 @@ export default function DashboardPage() {
       {data && (
         <>
           <KpiBand cols={4}>
-            <Kpi label="导航页看板" value={num(data.pages.length)} unit="个"
+            <Kpi label="页面看板" value={num(data.pages.length)} unit="个"
               sub={data.pages.map((item) => item.name).join(" / ") || "—"} />
             <Kpi label="固定分析页" value={num(1)} unit="个" sub="单量分析（今日 / 本周 / 本月 / 本季度）" />
             <Kpi label="专题看板" value={num(data.dashboards.length)} unit="个"
@@ -254,7 +254,7 @@ export default function DashboardPage() {
               sub={data.orphans.length > 0 ? "所属账号已删除，建议清理" : "无"} />
           </KpiBand>
 
-          <Panel title="导航页看板" sub="编辑后发布，所有人打开该页就是新样式">
+          <Panel title="页面看板" sub="编辑后发布，所有人打开该页就是新样式">
             <div className="hub-grid">{data.pages.map(card)}</div>
           </Panel>
 

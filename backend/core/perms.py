@@ -45,6 +45,7 @@ PERMISSIONS = [
     ("action.labor.adjust", "动作", "校正工时", "人工修正某人当天实际工时"),
     ("action.labor.archive", "动作", "人效归档", "按作业日期存档人工作业量、重新存档"),
     ("action.labor.settings", "动作", "作业设置", "维护相邻作业间隔阈值与全局休息时段"),
+    ("action.labor.groups", "动作", "人效分组名单", "维护拣货组/复核组人员名单（一人一组）"),
     ("action.alerts.manage", "动作", "预警规则与负责人", "配线路截止时间、指定负责人"),
     ("action.screen.config", "动作", "大屏配置", "配大屏轮播清单与间隔"),
     ("action.scan", "动作", "立即扫描数据源", "手动触发数据重新导入"),
@@ -80,6 +81,7 @@ PRESETS = {
         "action.dealers.manage",
         "action.alerts.manage",
         "action.screen.config",
+        "action.labor.groups",
     },
     "viewer": {
         "page.overview",

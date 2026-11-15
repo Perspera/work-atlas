@@ -692,3 +692,43 @@ body.screen-mode .kpi-sub { font-size: 12px; }
   .react-grid-item, .react-grid-item.cssTransforms { transition: none; }
   .board-editor .react-grid-item > .react-resizable-handle { transition: none; }
 }
+
+/* ---------------- 人工作业量：名单 / 汇总 ---------------- */
+.badge.pick { background: #e8f0fb; color: #17457f; }
+.badge.check { background: #e7f4f1; color: #0f5f57; }
+.banner {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: #f4f8ff; border: 1px solid #d6e4fb; color: #1f3d63;
+  border-radius: var(--radius); padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px;
+}
+.banner.warn { background: var(--amber-soft); border-color: #f0dcb8; color: var(--amber-ink); }
+.banner .btn { margin-left: auto; }
+.period-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+.period-label { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.period-meta { font-size: 12px; color: var(--muted); }
+.empty-state {
+  background: #fff; border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 36px 20px; text-align: center; margin-bottom: 14px;
+}
+.empty-state .t { font-size: 15px; font-weight: 600; margin-bottom: 6px; }
+.empty-state .d { font-size: 12.5px; color: var(--muted); margin-bottom: 14px; }
+.group-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.group-box { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; background: #fff; }
+.group-box-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.member-list {
+  display: flex; flex-wrap: wrap; gap: 6px; max-height: 220px; overflow: auto;
+  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--rule);
+}
+.member-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+  border: 1px solid var(--border); border-radius: 999px; font-size: 12.5px; background: #fff;
+}
+.member-chip button {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 0; font-size: 14px; line-height: 1;
+}
+.member-chip button:hover { color: var(--danger); }
+@media (max-width: 820px) {
+  .group-cols { grid-template-columns: 1fr; }
+}
+

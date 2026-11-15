@@ -1,0 +1,1078 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模板 v4 · 人工作业量：人员分组 + 金额 + 周/月/季度汇总</title>
+<style>
+:root{
+  --primary:#141414; --primary-dark:#000; --teal:#0f766e; --amber:#b45309; --amber-ink:#92400e;
+  --amber-soft:#fff4e5; --text:#0a0a0a; --muted:#6b6b6b; --faint:#8a8a8a;
+  --border:#e3e7ec; --rule:#eef1f4; --control:#d4d4d4; --bg:#f2f4f7; --card:#fff;
+  --raised:#eef0f3; --chart:#1d5fbf; --ok:#2e7d32; --danger:#c4242a;
+  --radius:8px; --radius-ctl:6px; --side:216px;
+}
+*{box-sizing:border-box}
+[hidden]{display:none !important}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
+  font:13px/1.5 "Microsoft YaHei","PingFang SC","Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select{font-family:inherit;font-size:inherit;color:inherit}
+h1,h2,h3{margin:0;font-weight:600}
+a{color:inherit;text-decoration:none}
+.app{display:grid;grid-template-columns:var(--side) minmax(0,1fr);min-height:100vh}
+.side{background:#fff;border-right:1px solid var(--border);padding:18px 12px 20px;position:sticky;top:0;height:100vh;overflow:auto}
+.brand{display:flex;align-items:center;gap:9px;padding:0 8px 18px;font-weight:600;font-size:13px;white-space:nowrap}
+.brand-mark{width:18px;height:18px;border-radius:4px;display:grid;place-items:center;background:var(--primary);color:#fff;font-size:10px;font-weight:700}
+.nav{display:flex;flex-direction:column;gap:1px}
+.grp{padding:14px 8px 4px;font-size:12px;color:var(--muted)}
+.grp:first-child{padding-top:0}
+.nav a{display:block;padding:6px 9px;border-radius:var(--radius-ctl);font-size:13px;white-space:nowrap;cursor:pointer}
+.nav a:hover{background:var(--rule)}
+.nav a.active{background:var(--raised);font-weight:500}
+.side-foot{margin-top:20px;padding:12px 8px 0;border-top:1px solid var(--rule);font-size:12px;color:var(--muted);line-height:1.6}
+.main{min-width:0}
+.mainbar{position:sticky;top:0;z-index:50;display:flex;align-items:center;justify-content:flex-end;gap:10px;height:56px;padding:0 24px;background:#fff;border-bottom:1px solid var(--border)}
+.meta{color:var(--faint);font-size:12px;white-space:nowrap}
+.user-chip{display:flex;align-items:center;gap:8px;padding:4px 10px;border-radius:20px;background:var(--raised);border:1px solid var(--border);font-size:13px}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--ok);display:inline-block}
+.page{max-width:1560px;margin:0 auto;padding:16px 24px 48px}
+.tpl-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#fff8ec;border:1px solid #f0dcb8;color:#7a4b0b;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:14px}
+.tpl-strip b{font-weight:600}
+.tpl-strip .tag{background:#f4e3c3;border-radius:999px;padding:1px 8px;font-size:12px}
+.page-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:14px;flex-wrap:wrap}
+.page-title{font-size:22px;font-weight:600;letter-spacing:-.02em;line-height:1.2}
+.page-sub{color:var(--muted);font-size:13px;margin-top:4px}
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border-radius:var(--radius-ctl);border:1px solid var(--control);background:#fff;cursor:pointer;white-space:nowrap;font-size:13px}
+.btn:hover{background:var(--rule)}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn-primary:hover{background:var(--primary-dark)}
+.btn-sm{height:26px;padding:0 9px;font-size:12px}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.seg{display:inline-flex;border:1px solid var(--control);border-radius:var(--radius-ctl);overflow:hidden}
+.seg button{height:30px;padding:0 12px;border:0;background:#fff;font-size:13px;color:var(--muted);cursor:pointer}
+.seg button+button{border-left:1px solid var(--border)}
+.seg button:hover{background:var(--rule)}
+.seg button.on{background:var(--raised);color:var(--text);font-weight:500}
+.banner{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#f4f8ff;border:1px solid #d6e4fb;color:#1f3d63;border-radius:8px;padding:8px 12px;font-size:12.5px;margin-bottom:12px}
+.banner.warn{background:var(--amber-soft);border-color:#f0dcb8;color:var(--amber-ink)}
+.banner .btn{margin-left:auto}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.kpis.k4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.kpi{background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;min-height:88px;display:flex;flex-direction:column;justify-content:center}
+.kpi-label{color:var(--muted);font-size:12.5px;line-height:1.4}
+.kpi-value{font-size:28px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1.05}
+.kpi-unit{font-size:12.5px;color:var(--muted);margin-left:4px;font-weight:400}
+.kpi-sub{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.5}
+.up{color:var(--ok)} .down{color:var(--danger)}
+.panel{background:#fff;border:1px solid var(--border);border-radius:var(--radius);overflow:hidden;margin-bottom:14px}
+.panel-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--rule);min-height:38px}
+.panel-title{font-size:13px;font-weight:600}
+.panel-sub{font-size:12px;color:var(--muted)}
+.panel-body{padding:12px 14px}
+.panel-body.flush{padding:0 14px 6px}
+.table-wrap{overflow:auto;max-height:560px}
+table.tbl{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+table.tbl th{position:sticky;top:0;z-index:2;background:#fafbfc;text-align:left;font-weight:500;color:var(--muted);padding:0 10px 8px 0;border-bottom:1px solid var(--border);white-space:nowrap}
+table.tbl td{padding:0 10px 0 0;height:38px;border-bottom:1px solid var(--rule);vertical-align:middle;white-space:nowrap}
+table.tbl tbody tr:hover td{background:#fafbfc}
+table.tbl .num{text-align:right;font-variant-numeric:tabular-nums}
+table.tbl tfoot td{font-weight:600;background:#fafbfc}
+table.tbl td.empty-cell{height:96px;text-align:center;color:var(--muted)}
+.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:12px;line-height:1.6;background:var(--rule);color:var(--muted);white-space:nowrap}
+.badge.pick{background:#e8f0fb;color:#17457f}
+.badge.check{background:#e7f4f1;color:#0f5f57}
+.badge.dual{background:#fff4e5;color:#92400e}
+.badge.sample{background:#fff4e5;color:var(--amber-ink)}
+.badge.muted{background:#f2f2f2;color:#3d3d3d}
+.muted{color:var(--muted)} .small{font-size:12px} .nowrap{white-space:nowrap}
+.notes{font-size:12px;color:var(--muted);line-height:1.8}
+.notes b{color:var(--text);font-weight:600}
+.chart-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.chart-grid .panel{margin-bottom:0}
+.chart-box{width:100%}
+.legend{display:inline-flex;align-items:center;gap:12px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.period-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.period-label{font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.period-meta{font-size:12px;color:var(--muted)}
+.empty{padding:28px 16px;text-align:center;color:var(--muted);font-size:13px}
+.empty-state{background:#fff;border:1px solid var(--border);border-radius:8px;padding:36px 20px;text-align:center;margin-bottom:14px}
+.empty-state .t{font-size:15px;font-weight:600;margin-bottom:6px}
+.empty-state .d{font-size:12.5px;color:var(--muted);margin-bottom:14px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid var(--border);border-radius:999px;padding:3px 10px;font-size:12.5px;margin:0 6px 6px 0}
+.chip button{border:0;background:transparent;color:var(--muted);cursor:pointer;padding:0;font-size:14px;line-height:1}
+.chip button:hover{color:var(--danger)}
+.group-col{border:1px solid var(--border);border-radius:8px;padding:12px}
+.group-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.group-title{font-size:13.5px;font-weight:600}
+.group-body{min-height:96px;max-height:250px;overflow:auto;border-top:1px dashed var(--rule);padding-top:8px}
+.modal-mask{position:fixed;inset:0;background:rgba(16,24,40,.48);z-index:90;display:grid;place-items:center;padding:20px}
+.modal{width:1040px;max-width:100%;max-height:90vh;display:flex;flex-direction:column;background:#fff;border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.3)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;padding:15px 18px;border-bottom:1px solid var(--border)}
+.modal-title{font-size:15px;font-weight:600}
+.modal-close{border:0;background:transparent;font-size:20px;line-height:1;color:var(--muted);cursor:pointer;padding:2px 6px;border-radius:6px}
+.modal-body{padding:16px 18px;overflow:auto}
+.modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field label{font-size:12px;color:var(--muted)}
+.input{height:30px;padding:0 10px;border:1px solid var(--control);border-radius:var(--radius-ctl);background:#fff;outline:none;font-size:13px;min-width:0}
+.input:focus{border-color:var(--text);box-shadow:0 0 0 3px rgba(20,20,20,.1)}
+.toast{position:fixed;right:18px;bottom:18px;z-index:120;background:#0b8a63;color:#fff;padding:9px 14px;border-radius:8px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.confirm{margin-top:6px}
+.confirm summary{cursor:pointer;font-weight:600;font-size:13px;padding:10px 14px;background:#fff;border:1px solid var(--border);border-radius:8px}
+.confirm .panel-body{background:#fff;border:1px solid var(--border);border-top:0;border-radius:0 0 8px 8px}
+.confirm ol{margin:0;padding-left:20px;line-height:2}
+.confirm li b{font-weight:600}
+.batch-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.select-col{width:30px}
+.group-actions{display:flex;gap:4px}
+.hint{font-size:12px;color:var(--muted)}
+@media (max-width:1180px){
+  .app{grid-template-columns:1fr}
+  .side{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:12px}
+  .brand{padding:0 10px 0 0}.nav{flex-direction:row;flex-wrap:wrap}.grp{display:none}.side-foot{display:none}
+  .kpis,.kpis.k4{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .grid2,.chart-grid{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="brand-mark">看</span><span>单量与作业进度看板</span></div>
+    <nav class="nav">
+      <div class="grp">作业</div>
+      <a data-page="overview">今日总览</a>
+      <a>单量分析</a>
+      <a data-page="labor" class="active">人工作业量</a>
+      <a>订单组登记</a>
+      <a>动力电池登记</a>
+      <a>波次登记</a>
+      <a>预警中心</a>
+      <div class="grp">分析</div>
+      <a>看板总台</a>
+      <div class="grp">数据</div>
+      <a>数据源</a>
+      <a>出库归档</a>
+      <div class="grp">管理</div>
+      <a>用户与权限</a>
+      <a>审计日志</a>
+    </nav>
+    <div class="side-foot">模板 v4 · 待确认<br>仅用于确认布局与口径，不影响现有系统</div>
+  </aside>
+  <div class="main">
+    <div class="mainbar">
+      <span class="meta">业务日期 2026-11-15 · 今天</span>
+      <span class="meta">模板 v4 · 待确认</span>
+      <span class="user-chip"><span class="dot"></span>系统管理员</span>
+    </div>
+
+    <!-- ================= 人工作业量 ================= -->
+    <div class="page" id="page-labor">
+      <div class="tpl-strip">
+        <span class="tag">模板 v4</span>
+        <span><b>数据取自 2026-11-01～11-15 的归档工时 + 发运明细金额</b>；名单为<b>示例名单</b>（演示用，正式以你在「人员分组」里配置的为准，不做任何默认归组）。改名单后各处数字会立即重算。</span>
+      </div>
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">人工作业量</h1>
+          <div class="page-sub" id="laborSub"></div>
+        </div>
+        <div class="toolbar">
+          <div class="seg" id="tabSeg">
+            <button data-tab="live">实时</button>
+            <button data-tab="summary" class="on">汇总</button>
+          </div>
+          <button class="btn" id="btnGroups">人员分组</button>
+          <button class="btn" id="btnExport">导出 XLSX</button>
+          <button class="btn" onclick="location.reload()">刷新</button>
+        </div>
+      </div>
+
+      <div class="banner" id="rosterBanner"></div>
+
+      <!-- ============ 汇总 ============ -->
+      <section id="view-summary">
+        <div class="period-bar">
+          <div class="seg" id="periodSeg">
+            <button data-period="week" class="on">周</button>
+            <button data-period="month">月</button>
+            <button data-period="quarter">季度</button>
+          </div>
+          <button class="btn btn-sm" id="prevPeriod" title="上一周期">◀</button>
+          <span class="period-label" id="rangeLabel"></span>
+          <button class="btn btn-sm" id="nextPeriod" title="下一周期">▶</button>
+          <span class="period-meta" id="rangeMeta"></span>
+        </div>
+
+        <div class="kpis k4" id="summaryKpis"></div>
+
+        <div class="chart-grid" style="margin-bottom:14px">
+          <div class="panel">
+            <div class="panel-head">
+              <div><div class="panel-title">本周 / 本月 / 本季度 · 作业行数</div><div class="panel-sub">组工作量 = 该组人员的拣货 + 复核行</div></div>
+              <div class="legend"><span><i style="background:#1d5fbf"></i>拣货组</span><span><i style="background:#0f766e"></i>复核组</span></div>
+            </div>
+            <div class="panel-body"><div id="stripRowsChart" class="chart-box"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div><div class="panel-title">本周 / 本月 / 本季度 · 金额</div><div class="panel-sub">单位：万元（拣货行金额 + 复核行金额）</div></div>
+              <div class="legend"><span><i style="background:#1d5fbf"></i>拣货组</span><span><i style="background:#0f766e"></i>复核组</span></div>
+            </div>
+            <div class="panel-body"><div id="stripAmountChart" class="chart-box"></div></div>
+          </div>
+        </div>
+
+        <div class="chart-grid" style="margin-bottom:14px">
+          <div class="panel">
+            <div class="panel-head">
+              <div><div class="panel-title">拣货组工作量（拣+复）</div><div class="panel-sub">按天 · 单位：行</div></div>
+              <div class="legend"><span><i style="background:#1d5fbf"></i>拣货组</span></div>
+            </div>
+            <div class="panel-body"><div id="pickGroupLine" class="chart-box"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div><div class="panel-title">复核组工作量（拣+复）</div><div class="panel-sub">按天 · 单位：行</div></div>
+              <div class="legend"><span><i style="background:#0f766e"></i>复核组</span></div>
+            </div>
+            <div class="panel-body"><div id="checkGroupLine" class="chart-box"></div></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">人员工作量（正式版按拣货组 / 复核组拆成两张）</div>
+              <div class="panel-sub">一人一根柱：拣货蓝 + 复核青堆叠；下方明细按“分组成员、两种作业”展示</div>
+            </div>
+            <span class="badge sample">示例名单</span>
+          </div>
+          <div class="panel-body">
+            <div id="personChart" class="chart-box" style="margin-bottom:10px"></div>
+            <div class="table-wrap" style="max-height:none">
+              <table class="tbl" id="peopleTable">
+                <thead>
+                  <tr>
+                    <th>分组</th><th>人员</th>
+                    <th class="num">拣货行</th><th class="num">拣货耗时</th><th class="num">拣货人效</th><th class="num">拣货金额(万)</th>
+                    <th class="num">复核行</th><th class="num">复核耗时</th><th class="num">复核人效</th><th class="num">复核金额(万)</th>
+                    <th class="num">出勤天</th><th class="num">合计行</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+                <tfoot></tfoot>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="notes">
+          <b>口径说明：</b>一人只归一个组，分组完全按名单；同一人既有拣货又有复核时，两种作业都计入其所属组（人员行分列展示）。
+          组级“工作量”= 该组人员的拣货行 + 复核行，因两组互斥，合计 = 两组相加；人效 = 行数 ÷ 有效作业工时（相邻间隔累计、扣除休息时段）；
+          上期按“截至同一天数”对齐；有当日归档用归档工时，金额按当前发运明细实时汇总；个别人员工时不足 0.1h 时个人人效显示「–」。
+          汇总页的图表已改为独立页面看板组件（周期是固定页头），可在「看板总台 → 人工作业量 · 汇总」编辑、发布；与实时页各自独立布局。
+        </div>
+      </section>
+
+      <!-- ============ 实时 ============ -->
+      <section id="view-live" hidden>
+        <div class="kpis" id="liveKpis"></div>
+        <div class="chart-grid" style="margin-bottom:14px">
+          <div class="panel">
+            <div class="panel-head">
+              <div><div class="panel-title">拣货组每小时作业量（拣+复）</div><div class="panel-sub">示例日 2026-11-14 · 单位：行</div></div>
+              <div class="legend"><span><i style="background:#1d5fbf"></i>拣货组</span></div>
+            </div>
+            <div class="panel-body"><div id="livePickLine" class="chart-box"></div></div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <div><div class="panel-title">复核组每小时作业量（拣+复）</div><div class="panel-sub">示例日 2026-11-14 · 单位：行</div></div>
+              <div class="legend"><span><i style="background:#0f766e"></i>复核组</span></div>
+            </div>
+            <div class="panel-body"><div id="liveCheckLine" class="chart-box"></div></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">人员工作量（示例日 2026-11-14）</div>
+              <div class="panel-sub">一人一根柱：拣货蓝 + 复核青堆叠</div>
+            </div>
+            <span class="badge sample">示例名单</span>
+          </div>
+          <div class="panel-body">
+            <div id="livePersonChart" class="chart-box" style="margin-bottom:10px"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">人员明细与工时校正</div>
+              <div class="panel-sub">示例日 2026-11-14（完整作业日）；仅显示名单内人员，工时可在正式版里手工校正</div>
+            </div>
+          </div>
+          <div class="panel-body flush">
+            <div class="table-wrap">
+              <table class="tbl" id="liveTable">
+                <thead>
+                  <tr>
+                    <th>分组</th><th>人员</th>
+                    <th class="num">拣货行</th><th class="num">拣货小时</th><th class="num">拣货人效</th>
+                    <th class="num">复核行</th><th class="num">复核小时</th><th class="num">复核人效</th>
+                    <th>校正（拣货/复核 小时）</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="panel-title">被排除人员（不在名单内）</div>
+              <div class="panel-sub">这些人的作业量不计入上方数字；若属拣货组/复核组请加入名单</div>
+            </div>
+            <button class="btn btn-sm" onclick="openGroups()">去配置名单</button>
+          </div>
+          <div class="panel-body flush">
+            <div class="table-wrap" style="max-height:300px">
+              <table class="tbl" id="liveExcluded">
+                <thead><tr><th>姓名</th><th class="num">当天拣货行</th><th class="num">当天复核行</th><th>组波人字段</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head"><div class="panel-title">看板组件（在看板总台可编辑）</div><div class="panel-sub">与今日总览组件使用同一套参数</div></div>
+          <div class="panel-body"><div class="empty">本页的 KPI、人员作业量堆叠柱、两组每小时折线、人员明细表都是页面看板组件。正式版可在「看板总台 → 人工作业量 → 编辑」修改：标题 / 数据集 / 维度 / 指标 / 排序 / 取前 N 项 / 柱图方向 / 数值标签 / 同柱堆叠 / 较上一作业日 / 配色 / 外观（卡片样式、字号、隐藏标题等）。</div></div>
+        </div>
+        <div class="notes">“存档本日 / 重新存档全部日期”已移到「作业设置」；自动归档照常运行，历史查看/导出在「数据源 → 每日归档 → 人效归档」。</div>
+      </section>
+
+      <details class="confirm" open>
+        <summary>请确认的 7 个新口径（可回复“按推荐”或指出要改的条目）</summary>
+        <div class="panel-body">
+          <ol>
+            <li><b>一人一组、完全按名单</b>：不做任何默认归组；双角色人员按名单归属，其拣货行与复核行都计入其所属组（推荐）。</li>
+            <li><b>人员表列</b>：分组 / 人员 / 拣货行 / 拣货耗时 / 拣货人效 / 拣货金额 / 复核行 / 复核耗时 / 复核人效 / 复核金额 / 出勤天 / 合计行（推荐）。</li>
+            <li><b>组级汇总</b>：行数/金额 = 该组人员的拣 + 复，KPI 副行显示拆分；两组互斥，合计 = 两组相加（推荐）。</li>
+            <li><b>柱状图</b>：人员工作量按组分两张，一人一根横向堆叠柱；本组作业段在左/底，另一段在右/顶。</li>
+            <li><b>金额</b>：页面万元、XLSX 元；同一行同一人既拣又复时金额计两次（推荐）。</li>
+            <li><b>存档 Tab</b>：移除页面存档 Tab；归档保留在数据源，手工存档移入作业设置（推荐）。</li>
+            <li><b>图表与导出</b>：实时/汇总各两张组折线（按小时/按天）；总览新增每小时组件（看板总台可编辑）；实时 KPI 对比上一作业日；导出 XLSX 三个工作表（推荐）。</li>
+          </ol>
+          <div class="notes" style="margin-top:8px">
+            名单未配置时：实时页按全部人员统计并提示；汇总页显示“先配置人员分组”的引导，不猜分组。
+            其它选项：A）汇总保留“未分组”全量视图；B）加“近 8 周 / 近 6 月”趋势；需要请一并说明。
+            另外请确认正式名单：可直接在「人员分组」里改完把名单发我，或说“先用示例名单”。
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- ================= 今日总览 ================= -->
+    <div class="page" id="page-overview" hidden>
+      <div class="tpl-strip">
+        <span class="tag">模板 v4</span>
+        <span><b>仅展示本次新增组件</b>：总览默认布局追加「每小时拣货 / 复核（人工作业量）」，其余总览组件保持原样，可在看板总台拖拽/配置/发布。</span>
+      </div>
+      <div class="page-head">
+        <div>
+          <h1 class="page-title">今日总览</h1>
+          <div class="page-sub">示例日 2026-11-14 · 展示新增的人工作业量每小时组件</div>
+        </div>
+        <div class="toolbar">
+          <button class="btn" onclick="switchPage('labor')">回人工作业量</button>
+          <button class="btn">编辑布局</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">每小时拣货 / 复核（人工作业量）</div>
+            <div class="panel-sub">新增到总览默认布局 · 仅统计人工作业量名单内人员</div>
+          </div>
+          <div class="legend"><span><i style="background:#1d5fbf"></i>拣货行数</span><span><i style="background:#0f766e"></i>复核行数</span></div>
+        </div>
+        <div class="panel-body"><div id="overviewHourly" class="chart-box"></div></div>
+      </div>
+      <div class="notes">
+        在「看板总台 → 今日总览 → 编辑」里可以拖拽位置、改大小、改配置；也可以从「添加组件 → 作业与人效」里再次添加。
+        其余总览组件（订单量/已组波/作业进度/漏斗/状态分布等）未在本模板中重复展示。
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 人员分组弹窗 ============ -->
+<div class="modal-mask" id="groupModal" hidden>
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-title">人员分组 · 一人只能归一个组</div>
+      <button class="modal-close" onclick="closeGroups()">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="notes" style="margin-bottom:12px">
+        姓名按 WMS 的「拣货人 / 复核人」去空格后精确匹配；分组完全按这份名单，不按作业记录推断。
+        同一人既有拣货又有复核时，两种作业都会计入其所属组。名单外的作业不计入人工作业量。
+      </div>
+      <div class="grid2">
+        <div class="group-col">
+          <div class="group-head">
+            <div><span class="group-title">拣货组</span> <span class="badge pick" id="pickCount">0 人</span></div>
+          </div>
+          <div class="field" style="margin-bottom:8px">
+            <input class="input" id="pickSearch" placeholder="搜索已加入的姓名" oninput="renderGroups()">
+          </div>
+          <div class="group-body" id="pickChips"></div>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <input class="input" id="pickManual" placeholder="手动添加姓名（如新人）" style="flex:1">
+            <button class="btn btn-sm" onclick="manualAdd('pick')">加入</button>
+          </div>
+        </div>
+        <div class="group-col">
+          <div class="group-head">
+            <div><span class="group-title">复核组</span> <span class="badge check" id="checkCount">0 人</span></div>
+          </div>
+          <div class="field" style="margin-bottom:8px">
+            <input class="input" id="checkSearch" placeholder="搜索已加入的姓名" oninput="renderGroups()">
+          </div>
+          <div class="group-body" id="checkChips"></div>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <input class="input" id="checkManual" placeholder="手动添加姓名（如新人）" style="flex:1">
+            <button class="btn btn-sm" onclick="manualAdd('check')">加入</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin:16px 0 0">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">数据中出现的人员（含未入组） <span class="badge" id="candCount">0 人</span></div>
+            <div class="panel-sub">以 2026-11-01～11-15 的作业记录为准；勾选后可批量加入，或逐行切换分组</div>
+          </div>
+          <input class="input" id="candSearch" placeholder="搜索姓名" style="width:180px" oninput="renderCandidates()">
+        </div>
+        <div class="panel-body flush">
+          <div class="batch-bar">
+            <span class="hint" id="selectedCount">已选 0 人</span>
+            <button class="btn btn-sm" onclick="batchAssign('pick')">加入拣货组</button>
+            <button class="btn btn-sm" onclick="batchAssign('check')">加入复核组</button>
+            <button class="btn btn-sm" onclick="batchAssign(null)">移出名单</button>
+          </div>
+          <div class="table-wrap" style="max-height:320px">
+            <table class="tbl" id="candTable">
+              <thead>
+                <tr><th class="select-col"></th><th>姓名</th><th class="num">拣货行</th><th class="num">复核行</th><th>最近作业</th><th>当前分组</th><th>切换分组</th></tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="closeGroups()">取消</button>
+      <button class="btn btn-primary" onclick="saveGroups()">保存名单</button>
+    </div>
+  </div>
+</div>
+
+<script id="raw-data" type="application/json">{"records":[["2026-11-01","冯胜波","check",128,3.98,43028.59],["2026-11-01","吴奕飞","check",266,4.81,50624.51],["2026-11-01","江汉林","check",6,0.14,10610.0],["2026-11-01","潘协辉","check",60,1.83,62786.5],["2026-11-01","董三容","check",226,3.98,47597.08],["2026-11-01","钟立新","check",38,2.56,17940.0],["2026-11-01","陆爱葵","check",14,0.38,50568.0],["2026-11-01","陈元生","check",9,0.03,8784.1],["2026-11-01","吴锦英","pick",275,5.32,58081.59],["2026-11-01","李润红","pick",182,4.7,49447.59],["2026-11-01","杨爱旭","pick",163,4.6,33721.0],["2026-11-01","江汉林","pick",6,0.14,10610.0],["2026-11-01","潘协辉","pick",60,1.82,62786.5],["2026-11-01","莫秋月","pick",330,0.03,157578.0],["2026-11-01","蓝婉瑜","pick",15,0.0,6803.6],["2026-11-01","陆爱葵","pick",14,0.38,50568.0],["2026-11-01","陈元生","pick",7,0.02,4884.1],["2026-11-01","雷志强","pick",40,1.47,21840.0],["2026-11-02","吴奕飞","check",407,8.18,165998.4],["2026-11-02","周华冰","check",318,7.33,383869.0],["2026-11-02","周玉巧","check",434,6.77,134163.05],["2026-11-02","张小红","check",553,5.94,177762.0],["2026-11-02","张成凤","check",284,4.07,113341.73],["2026-11-02","张玉枚","check",12,0.0,712.0],["2026-11-02","戴政雄","check",58,2.24,132480.0],["2026-11-02","文艳林","check",523,7.37,143388.71],["2026-11-02","江汉林","check",68,2.59,158398.0],["2026-11-02","潘协辉","check",39,1.55,39967.0],["2026-11-02","莫显锋","check",183,4.91,64500.36],["2026-11-02","董三容","check",619,6.25,179775.36],["2026-11-02","蓝婉瑜","check",1,0.0,2450.0],["2026-11-02","郭兵","check",435,7.36,113939.92],["2026-11-02","钟立新","check",301,7.63,142370.0],["2026-11-02","陆爱葵","check",6,0.21,244600.0],["2026-11-02","陈元生","check",73,3.57,69717.6],["2026-11-02","黄嘉怡","check",350,4.14,87294.06],["2026-11-02","吴锦英","pick",341,6.49,104344.44],["2026-11-02","周华冰","pick",318,7.33,383869.0],["2026-11-02","周玉巧","pick",18,0.42,7087.0],["2026-11-02","唐桂义","pick",237,4.17,66590.45],["2026-11-02","宦惜文","pick",246,6.77,106157.88],["2026-11-02","张小红","pick",86,1.85,28461.0],["2026-11-02","张成凤","pick",32,0.78,11690.0],["2026-11-02","戴优煌","pick",83,1.8,40035.0],["2026-11-02","戴政雄","pick",58,2.23,132480.0],["2026-11-02","李海琼","pick",273,6.48,77938.73],["2026-11-02","李润红","pick",266,5.35,62562.51],["2026-11-02","李隆平","pick",152,3.35,29500.2],["2026-11-02","杨彭斌","pick",314,5.76,156336.6],["2026-11-02","杨爱旭","pick",282,6.75,61513.64],["2026-11-02","梁淑芳","pick",79,1.73,39583.0],["2026-11-02","江丽珊","pick",2,0.0,36.0],["2026-11-02","江汉林","pick",68,2.59,158398.0],["2026-11-02","潘协辉","pick",165,4.24,70568.0],["2026-11-02","王继康","pick",293,4.56,97397.68],["2026-11-02","盘三明","pick",411,6.93,139142.4],["2026-11-02","罗良送","pick",152,0.01,67439.9],["2026-11-02","董三容","pick",13,0.25,2464.0],["2026-11-02","蓝婉瑜","pick",3,0.27,4530.0],["2026-11-02","赵再娟","pick",414,6.47,147685.85],["2026-11-02","郭苏花","pick",360,5.37,109136.26],["2026-11-02","陆爱葵","pick",6,0.21,244600.0],["2026-11-02","陈元生","pick",57,2.75,51580.0],["2026-11-02","陈晓君","pick",4,0.0,0.0],["2026-11-02","黄嘉怡","pick",91,1.35,23155.55],["2026-11-03","吴奕飞","check",361,6.49,87431.4],["2026-11-03","周华冰","check",277,6.11,311514.7],["2026-11-03","周玉巧","check",314,6.05,103954.02],["2026-11-03","张小红","check",437,5.86,167530.13],["2026-11-03","张成凤","check",317,3.25,82538.47],["2026-11-03","戴政雄","check",62,2.61,307000.0],["2026-11-03","文艳林","check",504,6.36,122699.68],["2026-11-03","江汉林","check",46,2.37,102588.5],["2026-11-03","潘协辉","check",30,1.16,33136.0],["2026-11-03","莫显锋","check",202,4.31,62950.0],["2026-11-03","董三容","check",574,5.97,159050.35],["2026-11-03","郭兵","check",360,6.85,157553.24],["2026-11-03","钟立新","check",295,7.34,135248.8],["2026-11-03","陈元生","check",96,3.76,95769.95],["2026-11-03","黄嘉怡","check",291,3.97,97878.39],["2026-11-03","冯胜波","pick",11,0.38,3950.0],["2026-11-03","吴锦英","pick",312,6.94,106199.2],["2026-11-03","周华冰","pick",277,6.11,311514.7],["2026-11-03","周玉巧","pick",27,0.72,20323.0],["2026-11-03","唐桂义","pick",219,3.85,53776.51],["2026-11-03","宦惜文","pick",228,6.2,110244.04],["2026-11-03","张小红","pick",63,1.24,29827.0],["2026-11-03","张成凤","pick",42,0.58,6692.0],["2026-11-03","戴政雄","pick",62,2.61,307000.0],["2026-11-03","李海琼","pick",302,6.92,84252.58],["2026-11-03","李润红","pick",167,3.07,49132.2],["2026-11-03","李隆平","pick",172,3.05,47257.0],["2026-11-03","杨彭斌","pick",207,3.29,109813.8],["2026-11-03","杨爱旭","pick",248,7.02,60219.0],["2026-11-03","梁淑芳","pick",175,3.07,40483.0],["2026-11-03","江汉林","pick",46,2.37,102588.5],["2026-11-03","潘协辉","pick",100,3.27,53463.0],["2026-11-03","王继康","pick",280,4.62,75774.52],["2026-11-03","盘三明","pick",207,4.4,121551.0],["2026-11-03","罗良送","pick",108,0.0,86124.0],["2026-11-03","董三容","pick",51,0.63,11309.0],["2026-11-03","赵再娟","pick",402,6.33,115671.99],["2026-11-03","邓丽宜","pick",8,0.0,3497.09],["2026-11-03","郭兵","pick",34,0.55,7246.0],["2026-11-03","郭苏花","pick",356,5.3,84779.44],["2026-11-03","陈元生","pick",53,1.95,55582.5],["2026-11-03","陈晓君","pick",2,0.01,0.0],["2026-11-03","黄小江","pick",125,2.92,58193.65],["2026-11-04","吴奕飞","check",227,4.99,60271.6],["2026-11-04","周华冰","check",277,6.36,299105.5],["2026-11-04","周玉巧","check",411,5.87,91805.37],["2026-11-04","张小红","check",415,4.93,112876.65],["2026-11-04","张成凤","check",174,2.59,74015.32],["2026-11-04","张玉枚","check",2,0.0,2000.0],["2026-11-04","戴政雄","check",48,1.86,180468.0],["2026-11-04","文艳林","check",440,6.63,198936.1],["2026-11-04","江汉林","check",52,2.56,118708.0],["2026-11-04","潘协辉","check",36,1.17,24241.0],["2026-11-04","罗亮亮","check",1,0.0,2354.0],["2026-11-04","莫显锋","check",137,3.53,41792.57],["2026-11-04","董三容","check",410,4.53,86214.9],["2026-11-04","蓝婉瑜","check",1,0.0,115.0],["2026-11-04","郭兵","check",320,5.71,100162.94],["2026-11-04","钟立新","check",274,6.88,128381.6],["2026-11-04","陆爱葵","check",23,2.31,49221.5],["2026-11-04","陈元生","check",66,4.17,70961.45],["2026-11-04","黄嘉怡","check",302,4.74,95319.04],["2026-11-04","冯胜波","pick",4,0.09,1840.0],["2026-11-04","吴锦英","pick",261,5.59,88984.59],["2026-11-04","周华冰","pick",277,6.36,299105.5],["2026-11-04","周玉巧","pick",69,1.75,12931.0],["2026-11-04","唐桂义","pick",286,4.79,57536.37],["2026-11-04","宦惜文","pick",212,5.18,97265.64],["2026-11-04","张小红","pick",127,1.79,22296.81],["2026-11-04","张成凤","pick",40,0.87,17470.0],["2026-11-04","戴政雄","pick",48,1.86,180468.0],["2026-11-04","李海琼","pick",274,6.27,87622.9],["2026-11-04","李润红","pick",136,3.08,55735.04],["2026-11-04","杨彭斌","pick",291,5.62,144676.25],["2026-11-04","杨爱旭","pick",211,6.25,72749.3],["2026-11-04","江汉林","pick",52,2.56,118708.0],["2026-11-04","潘协辉","pick",102,2.88,37119.0],["2026-11-04","盘三明","pick",279,4.48,73272.94],["2026-11-04","罗良送","pick",58,0.43,37909.6],["2026-11-04","莫显锋","pick",11,0.3,5684.0],["2026-11-04","董三容","pick",143,1.86,34364.0],["2026-11-04","蓝婉瑜","pick",1,0.0,115.0],["2026-11-04","赵再娟","pick",347,5.89,96171.39],["2026-11-04","郭兵","pick",60,1.25,19171.0],["2026-11-04","郭苏花","pick",337,5.25,83486.21],["2026-11-04","陆爱葵","pick",23,2.31,49221.5],["2026-11-04","陈元生","pick",42,1.27,41368.1],["2026-11-04","陈晓君","pick",9,0.0,6880.03],["2026-11-04","陈胜东","pick",1,0.0,46250.0],["2026-11-05","吴奕飞","check",232,5.41,74090.87],["2026-11-05","周华冰","check",208,5.52,214724.5],["2026-11-05","周玉巧","check",359,6.64,92288.8],["2026-11-05","张小红","check",289,3.07,83535.02],["2026-11-05","张成凤","check",186,2.18,54563.0],["2026-11-05","戴政雄","check",33,1.28,75990.0],["2026-11-05","文艳林","check",345,7.18,110901.81],["2026-11-05","江汉林","check",45,1.79,99786.0],["2026-11-05","潘协辉","check",14,0.34,8970.0],["2026-11-05","罗良送","check",2,0.0,28170.0],["2026-11-05","莫显锋","check",115,3.1,30100.0],["2026-11-05","董三容","check",456,4.81,115410.44],["2026-11-05","郭兵","check",341,6.75,105593.58],["2026-11-05","钟立新","check",213,6.11,96023.6],["2026-11-05","陆爱葵","check",13,0.76,191500.0],["2026-11-05","陈元生","check",64,3.51,96561.25],["2026-11-05","黄嘉怡","check",274,3.46,69479.43],["2026-11-05","卢赟","pick",1,0.0,530.0],["2026-11-05","吴锦英","pick",200,4.42,89938.68],["2026-11-05","周华冰","pick",208,5.53,214724.5],["2026-11-05","周玉巧","pick",4,0.2,3450.0],["2026-11-05","唐桂义","pick",151,2.79,33025.0],["2026-11-05","宦惜文","pick",234,6.41,97838.4],["2026-11-05","张小红","pick",172,2.82,35249.02],["2026-11-05","张成凤","pick",74,1.11,14121.0],["2026-11-05","戴政雄","pick",33,1.28,75990.0],["2026-11-05","李海琼","pick",230,5.28,73169.0],["2026-11-05","李润红","pick",171,3.32,51843.39],["2026-11-05","杨彭斌","pick",226,5.3,115912.2],["2026-11-05","杨爱旭","pick",184,5.11,50010.19],["2026-11-05","江丽珊","pick",1,0.0,275.0],["2026-11-05","江汉林","pick",45,1.79,99786.0],["2026-11-05","潘协辉","pick",84,2.45,26711.49],["2026-11-05","王继康","pick",168,2.8,69561.0],["2026-11-05","盘三明","pick",203,2.84,26503.04],["2026-11-05","罗良送","pick",89,0.0,67102.88],["2026-11-05","莫显锋","pick",13,0.39,4938.0],["2026-11-05","董三容","pick",89,1.08,16444.0],["2026-11-05","赵再娟","pick",301,4.99,82178.0],["2026-11-05","邓丽宜","pick",7,0.0,6300.34],["2026-11-05","郭兵","pick",39,0.97,7814.49],["2026-11-05","郭苏花","pick",288,4.74,86316.8],["2026-11-05","陆爱葵","pick",13,0.76,191500.0],["2026-11-05","陈元生","pick",45,3.03,41729.1],["2026-11-05","韩菊青","pick",1,0.0,1680.0],["2026-11-06","吴奕飞","check",211,5.12,57962.41],["2026-11-06","周华冰","check",179,4.61,213904.0],["2026-11-06","周玉巧","check",238,4.33,56405.0],["2026-11-06","张小红","check",175,2.63,51468.36],["2026-11-06","张成凤","check",134,2.95,53999.63],["2026-11-06","戴政雄","check",26,0.91,260550.0],["2026-11-06","文艳林","check",213,4.03,54218.02],["2026-11-06","江汉林","check",21,1.58,70500.0],["2026-11-06","潘协辉","check",10,0.25,7700.0],["2026-11-06","罗良送","check",1,0.0,315.0],["2026-11-06","莫显锋","check",257,4.59,70794.76],["2026-11-06","董三容","check",339,3.82,110871.49],["2026-11-06","郭兵","check",298,5.44,61441.75],["2026-11-06","钟立新","check",160,4.4,77317.4],["2026-11-06","陆爱葵","check",30,3.58,93568.0],["2026-11-06","陈元生","check",46,2.8,44194.01],["2026-11-06","黄嘉怡","check",219,4.07,96923.04],["2026-11-06","吴锦英","pick",188,4.81,54283.7],["2026-11-06","周华冰","pick",179,4.61,213904.0],["2026-11-06","周玉巧","pick",41,1.0,12442.0],["2026-11-06","唐桂义","pick",211,4.04,51212.06],["2026-11-06","宦惜文","pick",172,4.6,73083.27],["2026-11-06","张小红","pick",23,0.51,6607.0],["2026-11-06","张成凤","pick",42,1.21,9939.0],["2026-11-06","戴政雄","pick",26,0.91,260550.0],["2026-11-06","李海琼","pick",148,3.71,44731.42],["2026-11-06","杨彭斌","pick",167,3.58,86716.2],["2026-11-06","杨爱旭","pick",159,4.32,29587.0],["2026-11-06","江汉林","pick",21,1.58,70500.0],["2026-11-06","潘协辉","pick",109,3.26,51019.0],["2026-11-06","王继康","pick",252,3.21,52368.02],["2026-11-06","盘三明","pick",154,4.25,65143.41],["2026-11-06","罗良送","pick",121,0.01,64176.0],["2026-11-06","莫显锋","pick",12,0.17,2289.0],["2026-11-06","董三容","pick",128,1.59,26844.0],["2026-11-06","赵再娟","pick",241,4.42,74843.09],["2026-11-06","邓丽宜","pick",5,0.0,905.98],["2026-11-06","郭兵","pick",1,0.0,670.0],["2026-11-06","郭苏花","pick",218,3.57,71882.0],["2026-11-06","陆爱葵","pick",30,3.58,93568.0],["2026-11-06","陈元生","pick",34,1.39,26131.7],["2026-11-06","黄嘉怡","pick",26,0.62,11823.0],["2026-11-07","吴奕飞","check",322,7.12,111332.0],["2026-11-07","周华冰","check",234,6.22,268003.8],["2026-11-07","周玉巧","check",300,6.09,89676.29],["2026-11-07","张小红","check",334,3.83,85250.0],["2026-11-07","张成凤","check",263,3.03,56012.29],["2026-11-07","戴政雄","check",51,1.95,144868.0],["2026-11-07","文艳林","check",418,6.46,113985.4],["2026-11-07","江丽珊","check",1,0.0,32600.0],["2026-11-07","江汉林","check",38,1.92,86100.0],["2026-11-07","潘协辉","check",26,1.47,28163.0],["2026-11-07","莫显锋","check",196,3.99,38615.51],["2026-11-07","董三容","check",433,4.94,116739.92],["2026-11-07","蓝婉瑜","check",1,0.0,145.0],["2026-11-07","郭兵","check",396,7.2,91223.79],["2026-11-07","钟立新","check",236,6.16,111904.9],["2026-11-07","陈元生","check",69,3.93,79892.9],["2026-11-07","黄嘉怡","check",203,3.28,53433.69],["2026-11-07","周华冰","pick",234,6.23,268003.8],["2026-11-07","周玉巧","pick",44,1.1,10220.49],["2026-11-07","唐桂义","pick",226,4.36,68048.96],["2026-11-07","宦惜文","pick",244,6.99,78433.31],["2026-11-07","张小红","pick",165,2.23,33495.0],["2026-11-07","张成凤","pick",52,0.9,14453.0],["2026-11-07","戴优煌","pick",50,1.16,17742.2],["2026-11-07","戴政雄","pick",51,1.95,144868.0],["2026-11-07","李海琼","pick",294,6.57,86347.65],["2026-11-07","杨彭斌","pick",255,4.36,134544.9],["2026-11-07","杨爱旭","pick",216,6.5,43691.94],["2026-11-07","江丽珊","pick",4,0.0,65270.0],["2026-11-07","江汉林","pick",38,1.92,86100.0],["2026-11-07","潘协辉","pick",89,3.43,46180.0],["2026-11-07","王继康","pick",336,5.86,131307.2],["2026-11-07","盘三明","pick",234,3.77,49923.49],["2026-11-07","罗良送","pick",67,0.07,37412.0],["2026-11-07","董三容","pick",128,1.56,33759.0],["2026-11-07","蓝婉瑜","pick",1,0.0,145.0],["2026-11-07","赵再娟","pick",386,6.24,89973.73],["2026-11-07","邓丽宜","pick",5,0.0,8216.2],["2026-11-07","郭兵","pick",30,0.5,5090.0],["2026-11-07","郭苏花","pick",395,5.85,105231.22],["2026-11-07","陈元生","pick",48,2.3,56376.6],["2026-11-07","陈晓君","pick",7,0.0,168.35],["2026-11-07","黄嘉怡","pick",21,0.35,5637.0],["2026-11-08","冯胜波","check",93,4.94,32165.13],["2026-11-08","周玉巧","check",118,1.86,31129.0],["2026-11-08","文艳林","check",189,3.73,85915.6],["2026-11-08","江汉林","check",14,0.45,30350.0],["2026-11-08","潘协辉","check",40,1.87,36267.9],["2026-11-08","陈元生","check",9,0.37,9970.3],["2026-11-08","雷志强","check",27,1.87,11360.0],["2026-11-08","李海琼","pick",98,1.93,19250.6],["2026-11-08","江汉林","pick",14,0.45,30350.0],["2026-11-08","潘协辉","pick",40,1.87,36267.9],["2026-11-08","赵再娟","pick",91,1.41,29383.0],["2026-11-08","邓丽宜","pick",8,0.0,4355.14],["2026-11-08","郭苏花","pick",171,3.29,64811.43],["2026-11-08","陈元生","pick",4,0.06,1370.0],["2026-11-08","雷志强","pick",29,1.19,13180.0],["2026-11-09","吴奕飞","check",340,7.98,102601.32],["2026-11-09","周华冰","check",301,5.67,372598.0],["2026-11-09","周玉巧","check",398,7.33,110438.14],["2026-11-09","张小红","check",483,4.77,198988.6],["2026-11-09","张成凤","check",261,3.41,85402.63],["2026-11-09","戴政雄","check",61,2.19,138418.0],["2026-11-09","文艳林","check",510,7.88,131666.09],["2026-11-09","李浩","check",136,1.46,30721.0],["2026-11-09","江汉林","check",49,1.87,108420.0],["2026-11-09","潘协辉","check",65,1.76,67635.0],["2026-11-09","莫显锋","check",240,5.46,62543.53],["2026-11-09","董三容","check",715,7.88,196448.68],["2026-11-09","郭兵","check",272,7.2,143690.34],["2026-11-09","钟立新","check",275,7.57,128993.0],["2026-11-09","陆爱葵","check",15,0.29,420280.0],["2026-11-09","陈元生","check",101,5.88,105392.92],["2026-11-09","黄嘉怡","check",358,5.24,94753.18],["2026-11-09","吴锦英","pick",347,7.46,92181.11],["2026-11-09","周华冰","pick",301,5.67,372598.0],["2026-11-09","周玉巧","pick",17,0.34,3155.0],["2026-11-09","唐桂义","pick",289,5.55,81802.05],["2026-11-09","宦惜文","pick",258,5.82,141946.26],["2026-11-09","张小红","pick",153,2.2,38390.49],["2026-11-09","张成凤","pick",92,1.55,33036.0],["2026-11-09","戴优煌","pick",103,1.84,23462.0],["2026-11-09","戴政雄","pick",61,2.19,138418.0],["2026-11-09","李浩","pick",187,3.9,57870.0],["2026-11-09","李润红","pick",336,7.0,76885.3],["2026-11-09","杨彭斌","pick",309,5.56,164606.8],["2026-11-09","杨爱旭","pick",251,7.09,68521.49],["2026-11-09","江丽珊","pick",41,0.05,28817.6],["2026-11-09","江汉林","pick",49,1.87,108420.0],["2026-11-09","潘协辉","pick",190,4.77,100529.0],["2026-11-09","王继康","pick",359,5.9,181368.18],["2026-11-09","盘三明","pick",280,5.31,71455.15],["2026-11-09","罗良送","pick",63,0.0,27614.52],["2026-11-09","莫显锋","pick",14,0.23,3334.0],["2026-11-09","莫秋月","pick",94,0.0,70923.0],["2026-11-09","董三容","pick",77,0.89,12545.1],["2026-11-09","赵再娟","pick",429,7.75,136482.26],["2026-11-09","邓丽宜","pick",2,0.0,98.0],["2026-11-09","郭兵","pick",8,0.24,4946.0],["2026-11-09","郭苏花","pick",391,6.25,108824.7],["2026-11-09","陆爱葵","pick",15,0.29,420280.0],["2026-11-09","陈元生","pick",63,2.44,57931.54],["2026-11-09","韩菊青","pick",1,0.0,2.0],["2026-11-10","吴奕飞","check",387,5.97,95404.02],["2026-11-10","周华冰","check",288,6.45,338951.5],["2026-11-10","周玉巧","check",325,6.67,94425.81],["2026-11-10","张小红","check",394,4.65,145947.6],["2026-11-10","张玉枚","check",1,0.0,76.0],["2026-11-10","戴政雄","check",102,3.5,229608.0],["2026-11-10","文艳林","check",415,6.29,110982.64],["2026-11-10","李浩","check",130,2.21,38857.0],["2026-11-10","潘协辉","check",34,1.41,34372.7],["2026-11-10","莫显锋","check",143,4.64,82794.72],["2026-11-10","董三容","check",576,6.23,176914.78],["2026-11-10","郭兵","check",287,5.07,63942.84],["2026-11-10","钟立新","check",267,6.8,121262.4],["2026-11-10","陆爱葵","check",29,0.96,277804.0],["2026-11-10","陈元生","check",79,3.69,77812.91],["2026-11-10","黄嘉怡","check",253,4.2,74117.26],["2026-11-10","吴锦英","pick",270,5.91,76467.22],["2026-11-10","周华冰","pick",288,6.45,338951.5],["2026-11-10","周玉巧","pick",14,0.29,3660.0],["2026-11-10","唐桂义","pick",204,3.71,44317.0],["2026-11-10","宦惜文","pick",240,6.24,128939.63],["2026-11-10","张小红","pick",126,2.23,50654.0],["2026-11-10","戴政雄","pick",102,3.5,229608.0],["2026-11-10","李浩","pick",87,1.26,25806.77],["2026-11-10","李海琼","pick",236,6.17,73893.0],["2026-11-10","李润红","pick",184,3.65,53853.0],["2026-11-10","杨彭斌","pick",282,5.17,133512.8],["2026-11-10","杨爱旭","pick",233,6.45,57935.0],["2026-11-10","潘协辉","pick",68,3.09,47594.14],["2026-11-10","王继康","pick",231,3.81,85476.6],["2026-11-10","盘三明","pick",224,3.76,63376.49],["2026-11-10","罗良送","pick",155,0.01,67405.0],["2026-11-10","董三容","pick",59,0.75,14095.0],["2026-11-10","赵再娟","pick",357,6.49,103266.08],["2026-11-10","邓丽宜","pick",2,0.0,1047.6],["2026-11-10","郭兵","pick",92,1.48,19932.84],["2026-11-10","郭苏花","pick",329,5.79,90134.81],["2026-11-10","陆爱葵","pick",29,0.96,277804.0],["2026-11-10","陈元生","pick",55,2.02,43996.3],["2026-11-10","陈晓君","pick",6,0.05,0.0],["2026-11-11","吴奕飞","check",252,6.26,98436.02],["2026-11-11","周华冰","check",254,6.06,300990.4],["2026-11-11","周玉巧","check",331,5.93,95494.4],["2026-11-11","张成凤","check",262,3.24,61388.71],["2026-11-11","戴政雄","check",33,0.89,71300.0],["2026-11-11","文艳林","check",410,6.74,95399.1],["2026-11-11","江汉林","check",44,1.53,102500.0],["2026-11-11","潘协辉","check",26,0.76,20035.0],["2026-11-11","莫显锋","check",201,4.28,56616.51],["2026-11-11","董三容","check",511,5.41,138243.37],["2026-11-11","郭兵","check",350,6.46,159702.14],["2026-11-11","钟立新","check",245,6.8,111569.6],["2026-11-11","陆爱葵","check",11,0.4,104450.0],["2026-11-11","陈元生","check",69,3.88,75740.0],["2026-11-11","黄嘉怡","check",213,3.82,70159.97],["2026-11-11","吴锦英","pick",280,6.09,81462.02],["2026-11-11","周华冰","pick",254,6.06,300990.4],["2026-11-11","周玉巧","pick",18,0.71,7245.0],["2026-11-11","唐桂义","pick",162,3.37,59671.0],["2026-11-11","宦惜文","pick",194,5.29,61758.88],["2026-11-11","张成凤","pick",40,0.43,7602.0],["2026-11-11","张观婷","pick",1,0.0,230.0],["2026-11-11","戴政雄","pick",33,0.89,71300.0],["2026-11-11","李海琼","pick",289,6.65,63833.0],["2026-11-11","李润红","pick",298,5.34,141629.12],["2026-11-11","杨彭斌","pick",264,5.02,134776.6],["2026-11-11","杨爱旭","pick",204,5.15,54857.4],["2026-11-11","江汉林","pick",44,1.54,102500.0],["2026-11-11","潘协辉","pick",78,2.69,33795.02],["2026-11-11","王继康","pick",177,3.05,46893.51],["2026-11-11","盘三明","pick",151,3.07,49398.46],["2026-11-11","罗良送","pick",88,0.0,49128.0],["2026-11-11","董三容","pick",108,1.26,30224.0],["2026-11-11","赵再娟","pick",316,5.72,87260.61],["2026-11-11","邓丽宜","pick",2,0.0,1455.0],["2026-11-11","郭兵","pick",17,0.17,2992.0],["2026-11-11","郭苏花","pick",227,4.27,68786.4],["2026-11-11","陆爱葵","pick",11,0.4,104450.0],["2026-11-11","陈元生","pick",46,2.56,50369.8],["2026-11-11","陈晓君","pick",8,0.0,0.0],["2026-11-12","吴奕飞","check",288,5.67,88244.88],["2026-11-12","周华冰","check",205,4.23,322746.7],["2026-11-12","周玉巧","check",261,5.86,79779.34],["2026-11-12","张小红","check",303,4.81,132745.72],["2026-11-12","张成凤","check",143,2.3,49636.4],["2026-11-12","戴政雄","check",47,1.64,102236.0],["2026-11-12","文艳林","check",343,6.84,96120.78],["2026-11-12","李浩","check",59,0.98,12239.0],["2026-11-12","江汉林","check",45,2.02,99844.5],["2026-11-12","潘协辉","check",21,0.65,19724.0],["2026-11-12","莫显锋","check",132,2.26,45413.49],["2026-11-12","董三容","check",531,5.75,113698.16],["2026-11-12","郭兵","check",258,5.53,83964.29],["2026-11-12","钟立新","check",204,6.1,101989.0],["2026-11-12","陆爱葵","check",5,0.02,165400.0],["2026-11-12","陈元生","check",72,5.6,73031.4],["2026-11-12","黄嘉怡","check",167,2.55,47776.2],["2026-11-12","吴锦英","pick",252,6.21,82436.74],["2026-11-12","周华冰","pick",205,4.23,322746.7],["2026-11-12","周玉巧","pick",19,0.54,2421.0],["2026-11-12","唐桂义","pick",142,3.36,35139.51],["2026-11-12","宦惜文","pick",181,5.06,57765.29],["2026-11-12","张小红","pick",91,1.48,18020.51],["2026-11-12","张成凤","pick",59,1.23,17526.0],["2026-11-12","戴政雄","pick",47,1.64,102236.0],["2026-11-12","李浩","pick",93,2.08,27260.2],["2026-11-12","李海琼","pick",249,6.18,76193.64],["2026-11-12","李润红","pick",134,3.41,45491.98],["2026-11-12","杨彭斌","pick",218,5.1,115876.15],["2026-11-12","杨爱旭","pick",219,6.91,74665.33],["2026-11-12","江丽珊","pick",1,0.0,800.0],["2026-11-12","江汉林","pick",45,2.02,99844.5],["2026-11-12","潘协辉","pick",121,2.89,42726.44],["2026-11-12","王继康","pick",266,4.45,123320.8],["2026-11-12","罗良送","pick",99,0.0,43983.0],["2026-11-12","莫显锋","pick",33,0.65,4682.0],["2026-11-12","董三容","pick",48,0.55,6786.51],["2026-11-12","赵再娟","pick",325,6.52,80143.03],["2026-11-12","邓丽宜","pick",1,0.0,940.0],["2026-11-12","郭兵","pick",43,0.68,12041.31],["2026-11-12","郭苏花","pick",199,3.51,53797.02],["2026-11-12","陆爱葵","pick",5,0.02,165400.0],["2026-11-12","陈元生","pick",53,2.98,54647.2],["2026-11-12","陈晓君","pick",1,0.0,0.0],["2026-11-12","黄嘉怡","pick",37,0.71,13422.0],["2026-11-13","吴奕飞","check",274,6.15,95796.0],["2026-11-13","周华冰","check",228,5.85,286057.0],["2026-11-13","周玉巧","check",276,5.31,74174.98],["2026-11-13","张小红","check",309,3.14,75499.41],["2026-11-13","张成凤","check",163,2.43,62071.4],["2026-11-13","戴政雄","check",48,2.19,107000.0],["2026-11-13","文艳林","check",345,5.97,90982.83],["2026-11-13","李浩","check",93,2.51,30297.8],["2026-11-13","江汉林","check",44,1.69,104500.0],["2026-11-13","潘协辉","check",16,0.54,15537.8],["2026-11-13","莫显锋","check",82,3.02,39771.51],["2026-11-13","董三容","check",535,5.83,124992.44],["2026-11-13","郭兵","check",260,4.6,76823.0],["2026-11-13","钟立新","check",206,5.8,94005.6],["2026-11-13","陆爱葵","check",11,0.22,122468.0],["2026-11-13","陈元生","check",45,2.11,49698.9],["2026-11-13","黄嘉怡","check",178,3.01,56665.0],["2026-11-13","吴锦英","pick",214,5.37,88603.89],["2026-11-13","周华冰","pick",228,5.85,286057.0],["2026-11-13","周玉巧","pick",37,0.53,5704.0],["2026-11-13","唐桂义","pick",104,2.45,34829.0],["2026-11-13","宦惜文","pick",239,6.04,84604.42],["2026-11-13","张小红","pick",134,2.42,22821.0],["2026-11-13","张成凤","pick",58,1.02,24678.0],["2026-11-13","戴政雄","pick",48,2.19,107000.0],["2026-11-13","李浩","pick",32,0.64,6158.0],["2026-11-13","李海琼","pick",209,4.88,54096.6],["2026-11-13","李润红","pick",138,2.09,36590.0],["2026-11-13","杨彭斌","pick",218,4.5,110152.9],["2026-11-13","杨爱旭","pick",186,5.43,41048.0],["2026-11-13","江汉林","pick",44,1.69,104500.0],["2026-11-13","潘协辉","pick",79,2.26,43913.21],["2026-11-13","王继康","pick",260,3.08,54005.3],["2026-11-13","盘三明","pick",122,1.84,42249.0],["2026-11-13","罗良送","pick",137,0.0,75575.6],["2026-11-13","董三容","pick",56,1.04,13702.0],["2026-11-13","赵再娟","pick",317,5.06,95370.37],["2026-11-13","郭兵","pick",54,1.34,10552.65],["2026-11-13","郭苏花","pick",294,5.55,86693.73],["2026-11-13","陆爱葵","pick",11,0.22,122468.0],["2026-11-13","陈元生","pick",31,1.48,30544.6],["2026-11-14","吴奕飞","check",353,6.84,87569.18],["2026-11-14","周华冰","check",236,6.79,270778.4],["2026-11-14","周玉巧","check",338,6.69,92947.24],["2026-11-14","张小红","check",326,3.95,79936.5],["2026-11-14","张成凤","check",232,2.95,66229.0],["2026-11-14","张玉枚","check",1,0.0,1150.0],["2026-11-14","戴政雄","check",57,2.34,124825.0],["2026-11-14","文艳林","check",394,6.47,102274.24],["2026-11-14","李浩","check",120,1.92,27444.55],["2026-11-14","江丽珊","check",1,0.0,16.64],["2026-11-14","江汉林","check",46,2.06,102280.0],["2026-11-14","潘协辉","check",29,0.97,22236.0],["2026-11-14","罗良送","check",1,0.0,500.0],["2026-11-14","董三容","check",450,5.81,138381.85],["2026-11-14","郭兵","check",289,6.11,76244.3],["2026-11-14","钟立新","check",242,6.36,115246.1],["2026-11-14","陆爱葵","check",3,0.06,103792.0],["2026-11-14","黄嘉怡","check",237,4.27,75226.55],["2026-11-14","黄小江","check",67,4.34,62219.48],["2026-11-14","吴锦英","pick",304,6.65,69171.18],["2026-11-14","周华冰","pick",236,6.78,270778.4],["2026-11-14","周玉巧","pick",14,0.25,1402.0],["2026-11-14","唐桂义","pick",174,3.78,55988.75],["2026-11-14","宦惜文","pick",247,6.92,93474.58],["2026-11-14","张小红","pick",145,2.13,25463.0],["2026-11-14","张成凤","pick",71,1.13,21467.0],["2026-11-14","戴政雄","pick",57,2.34,124825.0],["2026-11-14","李浩","pick",65,1.05,11723.33],["2026-11-14","李海琼","pick",255,6.88,80188.0],["2026-11-14","李润红","pick",255,6.04,82541.3],["2026-11-14","杨彭斌","pick",259,5.64,136200.75],["2026-11-14","杨爱旭","pick",238,6.78,58893.24],["2026-11-14","江丽珊","pick",8,0.0,3484.9],["2026-11-14","江汉林","pick",46,2.06,102280.0],["2026-11-14","潘协辉","pick",122,3.51,45733.0],["2026-11-14","王继康","pick",202,3.86,48836.1],["2026-11-14","盘三明","pick",202,4.05,60232.35],["2026-11-14","罗良送","pick",85,0.0,43863.68],["2026-11-14","董三容","pick",136,1.7,40861.0],["2026-11-14","蓝婉瑜","pick",1,0.0,16.64],["2026-11-14","郭兵","pick",33,0.51,5927.0],["2026-11-14","郭苏花","pick",303,5.46,71636.91],["2026-11-14","陆爱葵","pick",3,0.06,103792.0],["2026-11-14","陈晓君","pick",6,0.28,442879.8],["2026-11-14","黄嘉怡","pick",10,0.19,6469.0],["2026-11-14","黄小江","pick",43,2.01,30896.5],["2026-11-15","冯胜波","check",87,2.98,26857.66],["2026-11-15","吴奕飞","check",175,4.01,55236.02],["2026-11-15","张文豪","check",1,0.0,1196.0],["2026-11-15","张玉枚","check",14,0.44,12825.5],["2026-11-15","戴政雄","check",3,0.03,7200.0],["2026-11-15","杨彭斌","check",30,1.59,14145.0],["2026-11-15","江汉林","check",10,0.35,23670.0],["2026-11-15","董三容","check",138,2.53,52137.41],["2026-11-15","黄小江","check",14,1.1,17183.0],["2026-11-15","冯胜波","pick",7,0.13,513.76],["2026-11-15","吴锦英","pick",132,3.68,61448.41],["2026-11-15","张文豪","pick",1,0.0,1196.0],["2026-11-15","张玉枚","pick",14,0.42,12825.5],["2026-11-15","戴政雄","pick",3,0.03,7200.0],["2026-11-15","李润红","pick",166,4.03,65904.29],["2026-11-15","杨彭斌","pick",43,0.81,20350.55],["2026-11-15","杨爱旭","pick",192,4.59,37931.72],["2026-11-15","江丽珊","pick",26,0.0,17965.0],["2026-11-15","江汉林","pick",10,0.38,23670.0],["2026-11-15","黄小江","pick",6,0.2,5118.06]],"hourly":[["08","吴锦英","pick",3],["08","张小红","pick",10],["08","李海琼","pick",11],["08","李润红","pick",5],["08","杨彭斌","pick",6],["08","杨爱旭","pick",4],["08","罗良送","pick",20],["08","董三容","pick",7],["08","蓝婉瑜","pick",1],["08","郭兵","pick",4],["09","吴锦英","pick",51],["09","周华冰","pick",32],["09","周玉巧","pick",14],["09","宦惜文","pick",32],["09","张小红","pick",68],["09","李海琼","pick",38],["09","李润红","pick",45],["09","杨彭斌","pick",55],["09","杨爱旭","pick",38],["09","董三容","pick",61],["09","郭兵","pick",3],["09","郭苏花","pick",40],["09","黄小江","pick",12],["10","吴锦英","pick",33],["10","周华冰","pick",30],["10","宦惜文","pick",20],["10","张小红","pick",14],["10","戴政雄","pick",18],["10","李海琼","pick",36],["10","李润红","pick",36],["10","杨彭斌","pick",25],["10","杨爱旭","pick",38],["10","江丽珊","pick",7],["10","江汉林","pick",14],["10","董三容","pick",28],["10","郭苏花","pick",32],["10","黄小江","pick",3],["11","吴锦英","pick",40],["11","周华冰","pick",26],["11","宦惜文","pick",38],["11","戴政雄","pick",4],["11","李海琼","pick",47],["11","杨彭斌","pick",30],["11","杨爱旭","pick",12],["11","董三容","pick",29],["11","郭兵","pick",26],["11","郭苏花","pick",27],["11","黄小江","pick",5],["13","吴锦英","pick",44],["13","周华冰","pick",38],["13","唐桂义","pick",58],["13","宦惜文","pick",31],["13","张小红","pick",48],["13","张成凤","pick",55],["13","戴政雄","pick",20],["13","李浩","pick",54],["13","李海琼","pick",34],["13","李润红","pick",51],["13","杨彭斌","pick",47],["13","杨爱旭","pick",30],["13","江丽珊","pick",1],["13","江汉林","pick",18],["13","潘协辉","pick",18],["13","王继康","pick",49],["13","盘三明","pick",55],["13","罗良送","pick",1],["13","郭苏花","pick",60],["13","陆爱葵","pick",2],["13","陈晓君","pick",4],["13","黄嘉怡","pick",10],["13","黄小江","pick",14],["14","吴锦英","pick",52],["14","周华冰","pick",42],["14","唐桂义","pick",46],["14","宦惜文","pick",42],["14","戴政雄","pick",15],["14","李海琼","pick",31],["14","李润红","pick",49],["14","杨彭斌","pick",28],["14","杨爱旭","pick",50],["14","江汉林","pick",11],["14","潘协辉","pick",28],["14","王继康","pick",44],["14","盘三明","pick",63],["14","郭苏花","pick",58],["14","陈晓君","pick",2],["14","黄小江","pick",3],["15","吴锦英","pick",45],["15","周华冰","pick",27],["15","唐桂义","pick",36],["15","宦惜文","pick",22],["15","张成凤","pick",16],["15","李浩","pick",11],["15","李海琼","pick",18],["15","李润红","pick",32],["15","杨彭斌","pick",52],["15","杨爱旭","pick",33],["15","潘协辉","pick",39],["15","王继康","pick",63],["15","盘三明","pick",34],["15","董三容","pick",11],["15","郭苏花","pick",44],["15","黄小江","pick",2],["16","吴锦英","pick",36],["16","周华冰","pick",29],["16","唐桂义","pick",34],["16","宦惜文","pick",50],["16","张小红","pick",5],["16","李海琼","pick",34],["16","李润红","pick",30],["16","杨彭斌","pick",11],["16","杨爱旭","pick",33],["16","江汉林","pick",2],["16","潘协辉","pick",37],["16","王继康","pick",36],["16","盘三明","pick",38],["16","罗良送","pick",64],["16","郭苏花","pick",38],["16","陆爱葵","pick",1],["16","黄小江","pick",3],["17","周华冰","pick",12],["17","宦惜文","pick",12],["17","李海琼","pick",6],["17","李润红","pick",7],["17","杨彭斌","pick",5],["17","王继康","pick",10],["17","盘三明","pick",12],["17","郭苏花","pick",4],["17","黄小江","pick",1],["18","江汉林","pick",1],["08","江丽珊","check",1],["09","吴奕飞","check",23],["09","周华冰","check",33],["09","周玉巧","check",14],["09","文艳林","check",38],["09","董三容","check",28],["09","郭兵","check",36],["09","钟立新","check",25],["09","黄小江","check",8],["10","吴奕飞","check",64],["10","周华冰","check",30],["10","周玉巧","check",66],["10","张小红","check",86],["10","戴政雄","check",18],["10","文艳林","check",75],["10","江汉林","check",14],["10","董三容","check",52],["10","郭兵","check",50],["10","钟立新","check",41],["10","黄小江","check",5],["11","吴奕飞","check",20],["11","周华冰","check",25],["11","周玉巧","check",33],["11","张小红","check",15],["11","戴政雄","check",4],["11","文艳林","check",25],["11","董三容","check",15],["11","郭兵","check",3],["11","钟立新","check",32],["11","黄小江","check",9],["13","吴奕飞","check",53],["13","周华冰","check",38],["13","周玉巧","check",54],["13","张小红","check",18],["13","戴政雄","check",20],["13","文艳林","check",60],["13","江汉林","check",18],["13","潘协辉","check",19],["13","罗良送","check",1],["13","董三容","check",66],["13","郭兵","check",54],["13","钟立新","check",28],["13","陆爱葵","check",2],["13","黄嘉怡","check",24],["13","黄小江","check",18],["14","吴奕飞","check",47],["14","周华冰","check",42],["14","周玉巧","check",86],["14","张小红","check",85],["14","张成凤","check",73],["14","张玉枚","check",1],["14","戴政雄","check",15],["14","文艳林","check",54],["14","李浩","check",73],["14","江汉林","check",11],["14","潘协辉","check",10],["14","董三容","check",50],["14","郭兵","check",57],["14","钟立新","check",32],["14","黄嘉怡","check",66],["14","黄小江","check",4],["15","吴奕飞","check",54],["15","周华冰","check",27],["15","周玉巧","check",34],["15","张小红","check",71],["15","张成凤","check",33],["15","文艳林","check",58],["15","李浩","check",21],["15","董三容","check",57],["15","郭兵","check",28],["15","钟立新","check",27],["15","黄嘉怡","check",35],["15","黄小江","check",12],["16","吴奕飞","check",61],["16","周华冰","check",29],["16","周玉巧","check",32],["16","张小红","check",50],["16","张成凤","check",110],["16","文艳林","check",49],["16","李浩","check",26],["16","江汉林","check",2],["16","董三容","check",123],["16","郭兵","check",36],["16","钟立新","check",44],["16","陆爱葵","check",1],["16","黄嘉怡","check",79],["16","黄小江","check",5],["17","吴奕飞","check",22],["17","周华冰","check",12],["17","周玉巧","check",19],["17","张小红","check",1],["17","张成凤","check",16],["17","文艳林","check",35],["17","董三容","check",59],["17","郭兵","check",25],["17","钟立新","check",13],["17","黄嘉怡","check",33],["17","黄小江","check",6],["18","吴奕飞","check",9],["18","江汉林","check",1]],"candidates":[["董三容",1036,6513,"2026-11-15",0],["周华冰",3005,3005,"2026-11-14",0],["张小红",1285,4018,"2026-11-14",0],["文艳林",0,5049,"2026-11-14",0],["周玉巧",322,4103,"2026-11-14",0],["郭兵",411,3866,"2026-11-14",0],["吴奕飞",0,4095,"2026-11-15",0],["赵再娟",3926,0,"2026-11-13",0],["郭苏花",3868,0,"2026-11-14",0],["吴锦英",3376,0,"2026-11-15",0],["黄嘉怡",185,3045,"2026-11-14",0],["杨彭斌",3053,30,"2026-11-15",0],["张成凤",602,2419,"2026-11-14",0],["杨爱旭",2986,0,"2026-11-15",0],["钟立新",0,2956,"2026-11-14",0],["李海琼",2857,0,"2026-11-14",0],["王继康",2824,0,"2026-11-14",0],["宦惜文",2695,0,"2026-11-14",0],["盘三明",2467,0,"2026-11-14",0],["李润红",2433,0,"2026-11-15",0],["唐桂义",2405,0,"2026-11-14",0],["莫显锋",83,1888,"2026-11-13",0],["潘协辉",1407,446,"2026-11-14",0],["陈元生",538,798,"2026-11-13",0],["戴政雄",629,629,"2026-11-15",0],["罗良送",1222,4,"2026-11-14",1],["江汉林",528,528,"2026-11-15",0],["李浩",464,538,"2026-11-14",0],["莫秋月",424,0,"2026-11-09",1],["冯胜波",22,308,"2026-11-15",0],["李隆平",324,0,"2026-11-03",0],["陆爱葵",160,160,"2026-11-14",0],["黄小江",174,81,"2026-11-15",0],["梁淑芳",254,0,"2026-11-03",0],["戴优煌",236,0,"2026-11-09",0],["雷志强",69,27,"2026-11-08",0],["江丽珊",83,2,"2026-11-15",1],["张玉枚",14,30,"2026-11-15",0],["陈晓君",43,0,"2026-11-14",1],["邓丽宜",40,0,"2026-11-12",1],["蓝婉瑜",21,3,"2026-11-14",1],["韩菊青",2,0,"2026-11-09",0],["张文豪",1,1,"2026-11-15",0],["陈胜东",1,0,"2026-11-04",1],["罗亮亮",0,1,"2026-11-04",0],["张观婷",1,0,"2026-11-11",1],["卢赟",1,0,"2026-11-05",0]],"demo":{"pick":["吴锦英","唐桂义","宦惜文","戴优煌","李海琼","李润红","李隆平","杨彭斌","杨爱旭","梁淑芳","王继康","盘三明","罗良送","莫秋月","赵再娟","郭苏花"],"check":["冯胜波","吴奕飞","周华冰","周玉巧","张小红","张成凤","戴政雄","文艳林","李浩","江汉林","潘协辉","莫显锋","董三容","郭兵","钟立新","陈元生","黄嘉怡"]}}</script>
+<script>
+const DATA = JSON.parse(document.getElementById('raw-data').textContent);
+const RECORDS = DATA.records;      // [date, person, role, rows, hours, amount]
+const HOURLY = DATA.hourly;        // [hour, person, role, rows]（示例日 11-14）
+const CANDS = DATA.candidates;     // [person, pick_rows, check_rows, last_work, wave_flag]
+const DEMO = DATA.demo;
+const ANCHOR = '2026-11-15';
+const DEMO_DAY = '2026-11-14';
+const PREV_DAY = '2026-11-13';
+
+const ROSTER = new Map();
+DEMO.pick.forEach((p) => ROSTER.set(p, 'pick'));
+DEMO.check.forEach((p) => ROSTER.set(p, 'check'));
+
+const state = { page: 'labor', tab: 'summary', period: 'week', offset: 0, selected: new Set() };
+
+/* ---------- 日期 ---------- */
+function parseDate(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+function fmtDate(d) { const m = String(d.getMonth() + 1).padStart(2, '0'); const dd = String(d.getDate()).padStart(2, '0'); return d.getFullYear() + '-' + m + '-' + dd; }
+function addDays(d, n) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() + n); return x; }
+function daysBetween(a, b) { return Math.round((parseDate(b) - parseDate(a)) / 86400000) + 1; }
+function startOfWeek(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); return addDays(x, -((x.getDay() + 6) % 7)); }
+function isoWeek(d) {
+  const t = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  t.setDate(t.getDate() + 3 - ((t.getDay() + 6) % 7));
+  const first = new Date(t.getFullYear(), 0, 4);
+  return 1 + Math.round(((t - first) / 86400000 - 3 + ((first.getDay() + 6) % 7)) / 7);
+}
+function shiftPeriod(d, period, offset) {
+  if (period === 'week') return addDays(d, 7 * offset);
+  if (period === 'month') return new Date(d.getFullYear(), d.getMonth() + offset, Math.min(d.getDate(), 28));
+  const total = d.getFullYear() * 12 + d.getMonth() + offset * 3;
+  return new Date(Math.floor(total / 12), total % 12, Math.min(d.getDate(), 28));
+}
+function periodRange(anchorStr, period, offset) {
+  const base = parseDate(anchorStr);
+  const d = shiftPeriod(base, period, offset);
+  if (period === 'week') { const s = startOfWeek(d); return { start: fmtDate(s), end: fmtDate(addDays(s, 6)) }; }
+  if (period === 'month') {
+    const s = new Date(d.getFullYear(), d.getMonth(), 1);
+    return { start: fmtDate(s), end: fmtDate(new Date(d.getFullYear(), d.getMonth() + 1, 0)) };
+  }
+  const q = Math.floor(d.getMonth() / 3);
+  return { start: fmtDate(new Date(d.getFullYear(), q * 3, 1)), end: fmtDate(new Date(d.getFullYear(), q * 3 + 3, 0)) };
+}
+function periodLabel(start, end, period) {
+  if (period === 'month') { const d = parseDate(start); return d.getFullYear() + '年' + (d.getMonth() + 1) + '月'; }
+  if (period === 'quarter') { const d = parseDate(start); return d.getFullYear() + '年 Q' + (Math.floor(d.getMonth() / 3) + 1); }
+  return start + ' ~ ' + (start.slice(0, 4) === end.slice(0, 4) ? end.slice(5) : end) + ' · 第' + isoWeek(parseDate(start)) + '周';
+}
+function rangeData(period, offset) {
+  const r = periodRange(ANCHOR, period, offset);
+  const clampedEnd = r.end > ANCHOR ? ANCHOR : r.end;
+  const elapsed = daysBetween(r.start, clampedEnd);
+  const prev = periodRange(ANCHOR, period, offset - 1);
+  const prevEnd = fmtDate(addDays(parseDate(prev.start), Math.max(elapsed, 1) - 1));
+  return { start: r.start, end: r.end, clampedEnd, prev: { start: prev.start, end: prevEnd < prev.end ? prevEnd : prev.end } };
+}
+
+/* ---------- 数字 ---------- */
+function fmtInt(n) { return (n || 0).toLocaleString('zh-CN'); }
+function fmtNum(n, d) { return (n || 0).toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d }); }
+function fmtWan(yuan) { return ((yuan || 0) / 10000).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function rateText(rows, hours) { return hours > 0 ? fmtNum(rows / hours, 1) : '–'; }
+function personRate(rows, hours) { return hours < 0.1 ? '–' : rateText(rows, hours); }
+function pct(cur, prev) { return prev ? (cur - prev) / prev : null; }
+function deltaHtml(cur, prev) {
+  if (!prev) return '<span class="muted">' + (cur ? '上期无数据' : '—') + '</span>';
+  const p = pct(cur, prev); if (p === null) return '<span class="muted">—</span>';
+  const cls = p >= 0 ? 'up' : 'down';
+  return '较上期同期 <span class="' + cls + '">' + (p >= 0 ? '▲' : '▼') + ' ' + fmtNum(Math.abs(p) * 100, 1) + '%</span>';
+}
+function deltaDayHtml(cur, prev) {
+  if (!prev) return '<span class="muted">较 ' + PREV_DAY.slice(5) + ' —</span>';
+  const p = pct(cur, prev); if (p === null) return '<span class="muted">较 ' + PREV_DAY.slice(5) + ' —</span>';
+  const cls = p >= 0 ? 'up' : 'down';
+  return '较 ' + PREV_DAY.slice(5) + ' <span class="' + cls + '">' + (p >= 0 ? '▲' : '▼') + ' ' + fmtNum(Math.abs(p) * 100, 1) + '%</span>';
+}
+
+/* ---------- 名单 ---------- */
+function configured() { return ROSTER.size > 0; }
+function groupOf(person) { return ROSTER.get(person) || null; }
+function groupName(g) { return g === 'pick' ? '拣货组' : (g === 'check' ? '复核组' : '未分组'); }
+function groupBadge(g) { return '<span class="badge ' + (g === 'pick' ? 'pick' : (g === 'check' ? 'check' : 'muted')) + '">' + groupName(g) + '</span>'; }
+
+/* ---------- 聚合 ---------- */
+function emptyGroup() { return { rows: 0, pickRows: 0, checkRows: 0, hours: 0, pickHours: 0, checkHours: 0, amount: 0, pickAmount: 0, checkAmount: 0, people: new Set(), days: new Set() }; }
+function emptyDaily() { return { rows: 0, pickRows: 0, checkRows: 0, amount: 0 }; }
+function aggregate(start, end) {
+  const groups = { pick: emptyGroup(), check: emptyGroup() };
+  const people = new Map();
+  const daily = new Map();
+  const ungrouped = { people: new Set(), rows: 0, pickRows: 0, checkRows: 0, amount: 0 };
+  for (const [d, p, role, rows, hours, amount] of RECORDS) {
+    if (d < start || d > end) continue;
+    const g = groupOf(p);
+    if (!g) {
+      if (configured()) {
+        ungrouped.people.add(p); ungrouped.rows += rows; ungrouped.amount += amount;
+        if (role === 'pick') ungrouped.pickRows += rows; else ungrouped.checkRows += rows;
+      }
+      continue;
+    }
+    const G = groups[g];
+    G.rows += rows; G.hours += hours; G.amount += amount; G.people.add(p); G.days.add(d);
+    if (role === 'pick') { G.pickRows += rows; G.pickHours += hours; G.pickAmount += amount; }
+    else { G.checkRows += rows; G.checkHours += hours; G.checkAmount += amount; }
+    let P = people.get(p);
+    if (!P) { P = { person: p, group: g, rows: 0, hours: 0, amount: 0, pickRows: 0, pickHours: 0, pickAmount: 0, checkRows: 0, checkHours: 0, checkAmount: 0, days: new Set() }; people.set(p, P); }
+    P.rows += rows; P.hours += hours; P.amount += amount; P.days.add(d);
+    if (role === 'pick') { P.pickRows += rows; P.pickHours += hours; P.pickAmount += amount; }
+    else { P.checkRows += rows; P.checkHours += hours; P.checkAmount += amount; }
+    let D = daily.get(d);
+    if (!D) { D = { date: d, pick: emptyDaily(), check: emptyDaily() }; daily.set(d, D); }
+    const S = D[g]; S.rows += rows; S.amount += amount;
+    if (role === 'pick') S.pickRows += rows; else S.checkRows += rows;
+  }
+  return {
+    groups, people: [...people.values()],
+    daily: [...daily.values()].sort((a, b) => (a.date < b.date ? -1 : 1)),
+    ungrouped,
+  };
+}
+function roleStats(start, end) {
+  const useRoster = configured();
+  const st = { pick: { people: new Set(), rows: 0, hours: 0 }, check: { people: new Set(), rows: 0, hours: 0 } };
+  for (const [d, p, role, rows, hours] of RECORDS) {
+    if (d < start || d > end) continue;
+    if (useRoster && !groupOf(p)) continue;
+    const s = st[role]; s.rows += rows; s.hours += hours; s.people.add(p);
+  }
+  return st;
+}
+function currentRange() { return rangeData(state.period, state.offset); }
+
+/* ---------- 图表 ---------- */
+const C = { pick: '#1d5fbf', check: '#0f766e' };
+function niceMax(v) {
+  const n = Math.max(1, v); const pow = Math.pow(10, Math.floor(Math.log10(n)));
+  const base = n / pow;
+  const steps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+  const step = steps.find((s) => base <= s) || 10;
+  return step * pow;
+}
+function smoothPath(points) {
+  if (!points.length) return '';
+  if (points.length === 1) return 'M' + points[0].x + ',' + points[0].y;
+  let d = 'M' + points[0].x + ',' + points[0].y;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i - 1] || points[i], p1 = points[i], p2 = points[i + 1], p3 = points[i + 2] || p2;
+    const c1x = p1.x + (p2.x - p0.x) / 6, c1y = p1.y + (p2.y - p0.y) / 6;
+    const c2x = p2.x - (p3.x - p1.x) / 6, c2y = p2.y - (p3.y - p1.y) / 6;
+    d += ' C' + c1x.toFixed(1) + ',' + c1y.toFixed(1) + ' ' + c2x.toFixed(1) + ',' + c2y.toFixed(1) + ' ' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1);
+  }
+  return d;
+}
+function lineSvg(labels, series, opts) {
+  opts = opts || {};
+  const W = opts.width || 620, H = opts.height || 230, L = 48, R = 16, T = 16, B = 30;
+  if (!labels.length) return '<div class="empty">本期没有数据</div>';
+  const vals = series.flatMap((s) => s.values);
+  const top = niceMax(Math.max.apply(null, vals.concat([1])));
+  const x = (i) => L + (labels.length === 1 ? (W - L - R) / 2 : i * (W - L - R) / (labels.length - 1));
+  const y = (v) => T + (H - T - B) * (1 - v / top);
+  let out = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = top * i / 4, yy = y(v);
+    out += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + yy + '" y2="' + yy + '" stroke="#eef1f4"/>' +
+      '<text x="' + (L - 8) + '" y="' + (yy + 4) + '" text-anchor="end" font-size="11" fill="#8a8a8a">' + fmtInt(Math.round(v)) + '</text>';
+  }
+  const every = labels.length > 16 ? Math.ceil(labels.length / 12) : 1;
+  labels.forEach((lb, i) => {
+    if (i % every === 0) out += '<text x="' + x(i) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="11" fill="#8a8a8a">' + lb + '</text>';
+  });
+  series.forEach((s) => {
+    const pts = s.values.map((v, i) => ({ x: x(i), y: y(v) }));
+    const color = s.color || C.pick;
+    if (opts.area !== false) {
+      out += '<path d="' + smoothPath(pts) + ' L' + x(labels.length - 1) + ',' + y(0) + ' L' + x(0) + ',' + y(0) + ' Z" fill="' + color + '" opacity="0.08"/>';
+    }
+    out += '<path d="' + smoothPath(pts) + '" fill="none" stroke="' + color + '" stroke-width="2"/>';
+    out += pts.map((p) => '<circle cx="' + p.x + '" cy="' + p.y + '" r="2.4" fill="' + color + '"/>').join('');
+    const valueFmt = opts.valueFmt || fmtInt;
+    const showEvery = labels.length > 12 ? 2 : 1;
+    out += pts.map((p, i) => (i % showEvery === 0
+      ? '<text x="' + p.x + '" y="' + (p.y - 7) + '" text-anchor="middle" font-size="9.5" fill="' + color + '">' + valueFmt(s.values[i]) + '</text>'
+      : '')).join('');
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:' + H + 'px" role="img">' + out + '</svg>';
+}
+function barSvg(labels, series, opts) {
+  opts = opts || {};
+  const W = 620, H = 230, L = 48, R = 36, T = 16, B = 32;
+  if (!labels.length) return '<div class="empty">没有数据</div>';
+  const vals = series.flatMap((s) => s.values);
+  const top = niceMax(Math.max.apply(null, vals.concat([1])));
+  const gw = (W - L - R) / labels.length;
+  const bw = Math.min(34, gw / (series.length + 0.8));
+  let out = '';
+  for (let i = 0; i <= 4; i++) {
+    const v = top * i / 4, yy = T + (H - T - B) * (1 - i / 4);
+    out += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + yy + '" y2="' + yy + '" stroke="#eef1f4"/>' +
+      '<text x="' + (L - 8) + '" y="' + (yy + 4) + '" text-anchor="end" font-size="11" fill="#8a8a8a">' + fmtInt(Math.round(v)) + '</text>';
+  }
+  labels.forEach((lb, i) => {
+    const cx = L + gw * i + gw / 2;
+    const start = cx - (series.length * bw) / 2;
+    out += '<text x="' + cx + '" y="' + (H - 9) + '" text-anchor="middle" font-size="11.5" fill="#6b6b6b">' + lb + '</text>';
+    series.forEach((s, si) => {
+      const v = s.values[i] || 0;
+      const h = (H - T - B) * (v / top);
+      out += '<rect x="' + (start + si * bw + 2) + '" y="' + (H - B - h) + '" width="' + Math.max(4, bw - 4) + '" height="' + h + '" rx="2" fill="' + (s.color || C.pick) + '"/>';
+      const valueFmt = opts.valueFmt || fmtInt;
+      out += '<text x="' + (start + si * bw + bw / 2) + '" y="' + (H - B - h - 5) + '" text-anchor="middle" font-size="9.5" fill="#6b6b6b">' + valueFmt(v) + '</text>';
+    });
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:' + H + 'px" role="img">' + out + '</svg>';
+}
+function stackedBarSvg(rows, checkFirst) {
+  const W = 700, rowH = 27, T = 6, L = 84, R = 64;
+  if (!rows.length) return '<div class="empty">没有数据</div>';
+  const top = Math.max(1, ...rows.map((r) => r.total));
+  const H = T * 2 + rows.length * rowH;
+  let out = '';
+  for (let i = 1; i <= 3; i++) {
+    const xx = L + (W - L - R) * i / 4;
+    out += '<line x1="' + xx + '" x2="' + xx + '" y1="' + T + '" y2="' + (H - T) + '" stroke="#f2f4f7"/>';
+  }
+  rows.forEach((r, i) => {
+    const y = T + i * rowH + 6;
+    const scale = (v) => (v / top) * (W - L - R);
+    let x = L;
+    out += '<text x="' + (L - 8) + '" y="' + (y + 12) + '" text-anchor="end" font-size="11.5" fill="#3d3d3d">' + r.label + '</text>';
+    const segs = checkFirst
+      ? [{ v: r.check, color: C.check }, { v: r.pick, color: C.pick }]
+      : [{ v: r.pick, color: C.pick }, { v: r.check, color: C.check }];
+    segs.forEach((s) => {
+      if (!s.v) return;
+      const w = scale(s.v);
+      out += '<rect x="' + x + '" y="' + y + '" width="' + w + '" height="13" rx="2" fill="' + s.color + '"/>';
+      if (w > 30) out += '<text x="' + (x + w / 2) + '" y="' + (y + 10.5) + '" text-anchor="middle" font-size="10.5" fill="#fff">' + fmtInt(s.v) + '</text>';
+      x += w;
+    });
+    out += '<text x="' + (L + scale(r.total) + 8) + '" y="' + (y + 11) + '" font-size="11.5" fill="#6b6b6b">' + fmtInt(r.total) + '</text>';
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:' + H + 'px" role="img">' + out + '</svg>';
+}
+
+/* ---------- 页面切换 ---------- */
+function switchPage(page) {
+  state.page = page;
+  document.querySelectorAll('.nav a').forEach((a) => {
+    const target = a.getAttribute('data-page');
+    if (target) a.classList.toggle('active', target === page);
+  });
+  document.getElementById('page-labor').hidden = page !== 'labor';
+  document.getElementById('page-overview').hidden = page !== 'overview';
+  if (page === 'overview') renderOverview();
+  else renderAll();
+}
+function switchTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll('#tabSeg button').forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
+  document.getElementById('view-summary').hidden = tab !== 'summary';
+  document.getElementById('view-live').hidden = tab !== 'live';
+  document.getElementById('btnExport').style.visibility = tab === 'summary' ? 'visible' : 'hidden';
+  renderAll();
+}
+function switchPeriod(period) {
+  state.period = period; state.offset = 0;
+  document.querySelectorAll('#periodSeg button').forEach((b) => b.classList.toggle('on', b.dataset.period === period));
+  renderSummary();
+}
+
+/* ---------- 汇总 ---------- */
+function renderSummary() {
+  if (!configured()) {
+    document.getElementById('summaryKpis').innerHTML = '';
+    document.getElementById('rangeLabel').textContent = '—';
+    document.getElementById('rangeMeta').textContent = '';
+    const html = '<div class="empty-state"><div class="t">人员分组未配置</div>' +
+      '<div class="d">汇总需要按拣货组 / 复核组拆分。请先在「人员分组」里配置名单（一人只能归一个组），再看周 / 月 / 季度汇总。</div>' +
+      '<button class="btn btn-primary" onclick="openGroups()">去配置人员分组</button></div>';
+    document.getElementById('stripRowsChart').innerHTML = html;
+    document.getElementById('stripAmountChart').innerHTML = '';
+    document.getElementById('pickGroupLine').innerHTML = '';
+    document.getElementById('checkGroupLine').innerHTML = '';
+    document.getElementById('personChart').innerHTML = '';
+    document.querySelector('#peopleTable tbody').innerHTML = '';
+    document.querySelector('#peopleTable tfoot').innerHTML = '';
+    renderBanner();
+    return;
+  }
+  const d = currentRange();
+  const cur = aggregate(d.start, d.clampedEnd);
+  const prev = aggregate(d.prev.start, d.prev.end);
+  renderSummaryKpis(cur, prev);
+  renderStrip();
+  renderGroupLines(cur);
+  renderPersonPanel(cur, 'personChart', 'peopleTable', true);
+  document.getElementById('rangeLabel').textContent = periodLabel(d.start, d.end, state.period);
+  document.getElementById('rangeMeta').textContent = '统计 ' + d.start + ' ~ ' + d.clampedEnd + ' · 有作业 ' + cur.daily.length + ' 天 · 实时汇总 · 数据截至 ' + ANCHOR;
+  document.getElementById('nextPeriod').disabled = state.offset >= 0;
+  document.getElementById('laborSub').textContent = '按作业日期统计 · 一人一组（双角色两种作业都计入） · 人效 = 行数 ÷ 有效作业工时';
+  renderBanner();
+}
+function kpiCard(label, value, unit, sub) {
+  return '<div class="kpi"><div class="kpi-label">' + label + '</div><div class="kpi-value">' + value +
+    '<span class="kpi-unit">' + unit + '</span></div><div class="kpi-sub">' + sub + '</div></div>';
+}
+function renderSummaryKpis(cur, prev) {
+  const cards = [];
+  ['pick', 'check'].forEach((g) => {
+    const G = cur.groups[g], P = prev.groups[g];
+    cards.push(kpiCard(groupName(g) + ' 作业行数', fmtInt(G.rows), '行',
+      '拣 ' + fmtInt(G.pickRows) + ' · 复 ' + fmtInt(G.checkRows) + '<br>' + G.people.size + ' 人 · ' + G.days.size + ' 天<br>' + deltaHtml(G.rows, P.rows)));
+    cards.push(kpiCard(groupName(g) + ' 有效工时', fmtNum(G.hours, 1), 'h', deltaHtml(G.hours, P.hours)));
+    cards.push(kpiCard(groupName(g) + ' 人效', rateText(G.rows, G.hours), '行/小时', deltaHtml(G.rows / (G.hours || 1), P.rows / (P.hours || 1))));
+    cards.push(kpiCard(groupName(g) + ' 金额', fmtWan(G.amount), '万元', deltaHtml(G.amount, P.amount)));
+  });
+  document.getElementById('summaryKpis').innerHTML = cards.join('');
+}
+function renderStrip() {
+  const strips = ['week', 'month', 'quarter'].map((p) => {
+    const r = periodRange(ANCHOR, p, 0);
+    const end = r.end > ANCHOR ? ANCHOR : r.end;
+    return { label: p === 'week' ? '本周' : (p === 'month' ? '本月' : '本季度'), agg: aggregate(r.start, end) };
+  });
+  const labels = strips.map((s) => s.label);
+  document.getElementById('stripRowsChart').innerHTML = barSvg(labels, [
+    { name: '拣货组', values: strips.map((s) => s.agg.groups.pick.rows), color: C.pick },
+    { name: '复核组', values: strips.map((s) => s.agg.groups.check.rows), color: C.check },
+  ]);
+  document.getElementById('stripAmountChart').innerHTML = barSvg(labels, [
+    { name: '拣货组', values: strips.map((s) => s.agg.groups.pick.amount / 10000), color: C.pick },
+    { name: '复核组', values: strips.map((s) => s.agg.groups.check.amount / 10000), color: C.check },
+  ], { valueFmt: (v) => fmtNum(v, 2) });
+}
+function renderGroupLines(cur) {
+  const labels = cur.daily.map((x) => x.date.slice(5));
+  document.getElementById('pickGroupLine').innerHTML = lineSvg(labels, [
+    { name: '拣货组', values: cur.daily.map((x) => x.pick.rows), color: C.pick },
+  ]);
+  document.getElementById('checkGroupLine').innerHTML = lineSvg(labels, [
+    { name: '复核组', values: cur.daily.map((x) => x.check.rows), color: C.check },
+  ]);
+}
+function personRows(agg, topN) {
+  const rows = agg.people.slice().sort((a, b) => {
+    if (a.group !== b.group) return a.group === 'pick' ? -1 : 1;
+    return b.rows - a.rows;
+  });
+  return topN ? rows.slice(0, topN) : rows;
+}
+function renderPersonPanel(agg, chartId, tableId, withAmounts) {
+  const pick = agg.people.filter((p) => p.group === 'pick').sort((a, b) => b.pickRows - a.pickRows).slice(0, 15);
+  const check = agg.people.filter((p) => p.group === 'check').sort((a, b) => b.checkRows - a.checkRows).slice(0, 15);
+  document.getElementById(chartId).innerHTML = '<div class="grid cols-2">' +
+    '<div><div class="panel-sub" style="margin-bottom:4px">拣货组人员作业量（拣货在左 / 复核在右）</div>' +
+    stackedBarSvg(pick.map((p) => ({ label: p.person, pick: p.pickRows, check: p.checkRows, total: p.rows })), false) + '</div>' +
+    '<div><div class="panel-sub" style="margin-bottom:4px">复核组人员作业量（复核在左 / 拣货在右）</div>' +
+    stackedBarSvg(check.map((p) => ({ label: p.person, pick: p.pickRows, check: p.checkRows, total: p.rows })), true) + '</div>' +
+    '</div>';
+  const all = personRows(agg);
+  const tbody = document.querySelector('#' + tableId + ' tbody');
+  tbody.innerHTML = all.length === 0
+    ? '<tr><td colspan="' + (withAmounts ? 12 : 10) + '" class="empty-cell">本期没有名单内人员的作业数据</td></tr>'
+    : all.map((p) => '<tr>' +
+      '<td>' + groupBadge(p.group) + '</td><td>' + p.person + '</td>' +
+      '<td class="num">' + fmtInt(p.pickRows) + '</td><td class="num">' + fmtNum(p.pickHours, 2) + '</td><td class="num">' + personRate(p.pickRows, p.pickHours) + '</td>' +
+      (withAmounts ? '<td class="num">' + fmtWan(p.pickAmount) + '</td>' : '') +
+      '<td class="num">' + fmtInt(p.checkRows) + '</td><td class="num">' + fmtNum(p.checkHours, 2) + '</td><td class="num">' + personRate(p.checkRows, p.checkHours) + '</td>' +
+      (withAmounts ? '<td class="num">' + fmtWan(p.checkAmount) + '</td>' : '') +
+      (withAmounts ? '<td class="num">' + p.days.size + '</td>' : '') +
+      (!withAmounts ? '<td class="nowrap"><input class="input" style="width:58px;height:24px" placeholder="拣货h"><input class="input" style="width:58px;height:24px;margin-left:4px" placeholder="复核h"><button class="btn btn-sm btn-primary" style="margin-left:4px" onclick="toast(\'模板演示：正式版会保存工时校正\')">保存</button></td>' : '') +
+      (withAmounts ? '<td class="num">' + fmtInt(p.rows) + '</td>' : '') +
+      '</tr>').join('');
+  const g = agg.groups;
+  const footEl = document.querySelector('#' + tableId + ' tfoot');
+  if (!footEl) return;
+  if (withAmounts) {
+    footEl.innerHTML = '<tr><td>合计</td><td>' + all.length + ' 人（拣 ' + g.pick.people.size + ' / 复 ' + g.check.people.size + '）</td>' +
+      '<td class="num">' + fmtInt(g.pick.pickRows + g.check.pickRows) + '</td><td class="num">' + fmtNum(g.pick.pickHours + g.check.pickHours, 2) + '</td><td class="num">' + rateText(g.pick.pickRows + g.check.pickRows, g.pick.pickHours + g.check.pickHours) + '</td>' +
+      '<td class="num">' + fmtWan(g.pick.pickAmount + g.check.pickAmount) + '</td>' +
+      '<td class="num">' + fmtInt(g.pick.checkRows + g.check.checkRows) + '</td><td class="num">' + fmtNum(g.pick.checkHours + g.check.checkHours, 2) + '</td><td class="num">' + rateText(g.pick.checkRows + g.check.checkRows, g.pick.checkHours + g.check.checkHours) + '</td>' +
+      '<td class="num">' + fmtWan(g.pick.checkAmount + g.check.checkAmount) + '</td><td class="num">—</td><td class="num">' + fmtInt(g.pick.rows + g.check.rows) + '</td></tr>';
+  } else {
+    footEl.innerHTML = '';
+  }
+}
+
+/* ---------- 实时 ---------- */
+function renderLive() {
+  const cur = roleStats(DEMO_DAY, DEMO_DAY);
+  const prev = roleStats(PREV_DAY, PREV_DAY);
+  const cards = [
+    kpiCard('拣货人数', cur.pick.people.size, '人', '有效工时 ' + fmtNum(cur.pick.hours, 1) + ' 小时<br>' + deltaDayHtml(cur.pick.people.size, prev.pick.people.size)),
+    kpiCard('拣货行数', fmtInt(cur.pick.rows), '行', '名单内人员<br>' + deltaDayHtml(cur.pick.rows, prev.pick.rows)),
+    kpiCard('拣货人效', rateText(cur.pick.rows, cur.pick.hours), '行/小时', deltaDayHtml(cur.pick.rows / (cur.pick.hours || 1), prev.pick.rows / (prev.pick.hours || 1))),
+    kpiCard('复核人数', cur.check.people.size, '人', '有效工时 ' + fmtNum(cur.check.hours, 1) + ' 小时<br>' + deltaDayHtml(cur.check.people.size, prev.check.people.size)),
+    kpiCard('复核行数', fmtInt(cur.check.rows), '行', '名单内人员<br>' + deltaDayHtml(cur.check.rows, prev.check.rows)),
+    kpiCard('复核人效', rateText(cur.check.rows, cur.check.hours), '行/小时', deltaDayHtml(cur.check.rows / (cur.check.hours || 1), prev.check.rows / (prev.check.hours || 1))),
+  ];
+  document.getElementById('liveKpis').innerHTML = cards.join('');
+
+  const dayAgg = aggregate(DEMO_DAY, DEMO_DAY);
+  const hours = [...new Set(HOURLY.map((r) => r[0]))].sort();
+  const groupHour = { pick: new Map(), check: new Map() };
+  for (const [h, p, role, rows] of HOURLY) {
+    const g = groupOf(p); if (!g) continue;
+    groupHour[g].set(h, (groupHour[g].get(h) || 0) + rows);
+  }
+  const labels = hours.map((h) => h + '点');
+  document.getElementById('livePickLine').innerHTML = lineSvg(labels, [
+    { name: '拣货组', values: hours.map((h) => groupHour.pick.get(h) || 0), color: C.pick },
+  ], { height: 210 });
+  document.getElementById('liveCheckLine').innerHTML = lineSvg(labels, [
+    { name: '复核组', values: hours.map((h) => groupHour.check.get(h) || 0), color: C.check },
+  ], { height: 210 });
+
+  renderPersonPanel(dayAgg, 'livePersonChart', 'liveTable', false);
+  document.getElementById('laborSub').textContent = '实时口径 · 示例日 ' + DEMO_DAY + ' · 只统计名单内人员（一人一组，两种作业都计入）';
+
+  const excluded = new Map();
+  for (const [d, p, role, rows] of RECORDS) {
+    if (d !== DEMO_DAY || groupOf(p)) continue;
+    const item = excluded.get(p) || { person: p, pick: 0, check: 0 };
+    if (role === 'pick') item.pick += rows; else item.check += rows;
+    excluded.set(p, item);
+  }
+  const exRows = [...excluded.values()].sort((a, b) => (b.pick + b.check) - (a.pick + a.check));
+  document.querySelector('#liveExcluded tbody').innerHTML = exRows.length === 0
+    ? '<tr><td colspan="4" class="empty-cell">当天没有被排除的人员</td></tr>'
+    : exRows.map((r) => {
+      const cand = CANDS.find((c) => c[0] === r.person);
+      return '<tr><td>' + r.person + '</td><td class="num">' + fmtInt(r.pick) + '</td><td class="num">' + fmtInt(r.check) +
+        '</td><td>' + (cand && cand[4] ? '<span class="badge muted">组波</span>' : '') + '</td></tr>';
+    }).join('');
+  renderBanner();
+}
+function renderBanner() {
+  const el = document.getElementById('rosterBanner');
+  if (!configured()) {
+    el.className = 'banner warn';
+    el.innerHTML = '人员名单未配置：暂按全部人员统计。<button class="btn btn-sm" onclick="openGroups()">去配置</button>';
+    return;
+  }
+  const pick = [...ROSTER.values()].filter((g) => g === 'pick').length;
+  const check = [...ROSTER.values()].filter((g) => g === 'check').length;
+  const range = state.tab === 'live'
+    ? { start: DEMO_DAY, end: DEMO_DAY, label: '当天' }
+    : { start: currentRange().start, end: currentRange().clampedEnd, label: '本期' };
+  const names = new Set(); let pickRows = 0, checkRows = 0;
+  for (const [d, p, role, rows] of RECORDS) {
+    if (d < range.start || d > range.end || groupOf(p)) continue;
+    names.add(p);
+    if (role === 'pick') pickRows += rows; else checkRows += rows;
+  }
+  let html = '仅统计 <b>拣货组 ' + pick + ' 人</b> / <b>复核组 ' + check + ' 人</b>（一人一组，双角色两种作业都计入）';
+  if (names.size || pickRows || checkRows) {
+    html += ' · ' + range.label + '已排除 ' + names.size + ' 人（拣货 ' + fmtInt(pickRows) + ' 行 / 复核 ' + fmtInt(checkRows) + ' 行）';
+  }
+  html += '<button class="btn btn-sm" onclick="openGroups()">查看名单</button>';
+  el.className = 'banner';
+  el.innerHTML = html;
+}
+
+/* ---------- 今日总览 ---------- */
+function renderOverview() {
+  const hours = [...new Set(HOURLY.map((r) => r[0]))].sort();
+  const pick = new Map(), check = new Map();
+  for (const [h, p, role, rows] of HOURLY) {
+    if (configured() && !groupOf(p)) continue;
+    const m = role === 'pick' ? pick : check;
+    m.set(h, (m.get(h) || 0) + rows);
+  }
+  const labels = hours.map((h) => h + '点');
+  document.getElementById('overviewHourly').innerHTML = lineSvg(labels, [
+    { name: '拣货行数', values: hours.map((h) => pick.get(h) || 0), color: C.pick },
+    { name: '复核行数', values: hours.map((h) => check.get(h) || 0), color: C.check },
+  ], { height: 260 });
+}
+
+/* ---------- 名单弹窗 ---------- */
+function renderGroups() {
+  const pickSearch = (document.getElementById('pickSearch').value || '').trim();
+  const checkSearch = (document.getElementById('checkSearch').value || '').trim();
+  const pickNames = [...ROSTER.entries()].filter(([, g]) => g === 'pick').map(([p]) => p).sort((a, b) => a.localeCompare(b, 'zh'));
+  const checkNames = [...ROSTER.entries()].filter(([, g]) => g === 'check').map(([p]) => p).sort((a, b) => a.localeCompare(b, 'zh'));
+  const chip = (p) => '<span class="chip">' + p + '<button title="移出" onclick="moveTo(\'' + p + '\',null)">&times;</button></span>';
+  document.getElementById('pickChips').innerHTML = pickNames.filter((p) => !pickSearch || p.includes(pickSearch)).map(chip).join('') ||
+    '<div class="small muted" style="padding:8px 0">还没有成员，可从下方候选人员加入，或手动添加</div>';
+  document.getElementById('checkChips').innerHTML = checkNames.filter((p) => !checkSearch || p.includes(checkSearch)).map(chip).join('') ||
+    '<div class="small muted" style="padding:8px 0">还没有成员，可从下方候选人员加入，或手动添加</div>';
+  document.getElementById('pickCount').textContent = pickNames.length + ' 人';
+  document.getElementById('checkCount').textContent = checkNames.length + ' 人';
+  renderCandidates();
+}
+function renderCandidates() {
+  const q = (document.getElementById('candSearch').value || '').trim();
+  const rows = CANDS.filter((c) => !q || c[0].includes(q));
+  const ungrouped = rows.filter((c) => !groupOf(c[0]));
+  document.getElementById('candCount').textContent = rows.length + ' 人 · 未入组 ' + ungrouped.length + ' 人';
+  document.querySelector('#candTable tbody').innerHTML = rows.map((c) => {
+    const [person, pickRows, checkRows, lastWork, waveFlag] = c;
+    const g = groupOf(person);
+    const dual = pickRows > 0 && checkRows > 0;
+    const checked = state.selected.has(person) ? ' checked' : '';
+    return '<tr><td class="select-col"><input type="checkbox" data-person="' + person + '"' + checked +
+      ' onchange="toggleSelect(\'' + person + '\')"></td>' +
+      '<td>' + person + (dual ? ' <span class="badge dual">拣+复</span>' : '') + (waveFlag ? ' <span class="badge muted">组波</span>' : '') + '</td>' +
+      '<td class="num">' + fmtInt(pickRows) + '</td><td class="num">' + fmtInt(checkRows) + '</td>' +
+      '<td class="small muted">' + (lastWork || '—') + '</td>' +
+      '<td>' + (g ? groupBadge(g) : '<span class="badge">未加入</span>') + '</td>' +
+      '<td><div class="group-actions">' +
+      '<button class="btn btn-sm ' + (g === 'pick' ? 'btn-primary' : '') + '" onclick="moveTo(\'' + person + '\',\'pick\')">拣货组</button>' +
+      '<button class="btn btn-sm ' + (g === 'check' ? 'btn-primary' : '') + '" onclick="moveTo(\'' + person + '\',\'check\')">复核组</button>' +
+      (g ? '<button class="btn btn-sm" onclick="moveTo(\'' + person + '\',null)">移出</button>' : '') +
+      '</div></td></tr>';
+  }).join('') || '<tr><td colspan="7" class="empty-cell">没有匹配的人员</td></tr>';
+  document.getElementById('selectedCount').textContent = '已选 ' + state.selected.size + ' 人';
+}
+function toggleSelect(person) {
+  if (state.selected.has(person)) state.selected.delete(person); else state.selected.add(person);
+  renderCandidates();
+}
+function moveTo(person, group) {
+  if (group) ROSTER.set(person, group); else ROSTER.delete(person);
+  state.selected.delete(person);
+  renderGroups();
+  renderAll();
+  if (state.page === 'overview') renderOverview();
+  toast(person + ' → ' + (group ? groupName(group) : '移出名单'));
+}
+function batchAssign(group) {
+  if (!state.selected.size) { toast('请先勾选人员'); return; }
+  for (const p of [...state.selected]) {
+    if (group) ROSTER.set(p, group); else ROSTER.delete(p);
+  }
+  state.selected.clear();
+  renderGroups();
+  renderAll();
+  if (state.page === 'overview') renderOverview();
+  toast('已更新 ' + (group ? groupName(group) : '移出名单') + '（模板演示，保存后才生效）');
+}
+function manualAdd(group) {
+  const input = document.getElementById(group === 'pick' ? 'pickManual' : 'checkManual');
+  const name = (input.value || '').trim();
+  if (!name) { toast('请输入姓名'); return; }
+  if (ROSTER.get(name) === group) { toast('该姓名已在此组'); return; }
+  ROSTER.set(name, group);
+  input.value = '';
+  renderGroups(); renderAll(); if (state.page === 'overview') renderOverview();
+  toast(name + ' → ' + groupName(group));
+}
+function openGroups() { document.getElementById('groupModal').hidden = false; renderGroups(); }
+function closeGroups() { document.getElementById('groupModal').hidden = true; }
+function saveGroups() {
+  closeGroups();
+  toast('名单已保存（模板演示，不会写入系统） · 拣货组 ' + [...ROSTER.values()].filter((g) => g === 'pick').length +
+    ' 人 / 复核组 ' + [...ROSTER.values()].filter((g) => g === 'check').length + ' 人');
+  renderAll(); if (state.page === 'overview') renderOverview();
+}
+
+/* ---------- 渲染总入口 ---------- */
+function renderAll() {
+  if (state.page !== 'labor') return;
+  if (state.tab === 'summary') renderSummary();
+  else renderLive();
+}
+
+/* ---------- 绑定 ---------- */
+document.querySelectorAll('.nav a[data-page]').forEach((a) => a.addEventListener('click', () => switchPage(a.dataset.page)));
+document.querySelectorAll('#tabSeg button').forEach((b) => b.addEventListener('click', () => switchTab(b.dataset.tab)));
+document.querySelectorAll('#periodSeg button').forEach((b) => b.addEventListener('click', () => switchPeriod(b.dataset.period)));
+document.getElementById('prevPeriod').addEventListener('click', () => { state.offset -= 1; renderSummary(); });
+document.getElementById('nextPeriod').addEventListener('click', () => { if (state.offset < 0) { state.offset += 1; renderSummary(); } });
+document.getElementById('btnGroups').addEventListener('click', openGroups);
+document.getElementById('btnExport').addEventListener('click', () => toast('模板演示：正式版将导出 XLSX（周期汇总 / 每人明细 / 每日明细 三个工作表）'));
+document.getElementById('groupModal').addEventListener('click', (e) => { if (e.target.id === 'groupModal') closeGroups(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeGroups(); });
+
+renderAll();
+</script>
+</body>
+</html>

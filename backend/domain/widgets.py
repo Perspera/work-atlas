@@ -22,9 +22,9 @@ _CACHE_TTL = 30.0
 _CACHE_MAX = 512
 
 
-def _cache_key(kind, biz_date, user_id, spec, with_amount, archive, version):
+def _cache_key(kind, biz_date, user_id, spec, with_amount, archive, version, context=None):
     return json.dumps(
-        [kind, version, biz_date, user_id, bool(with_amount), bool(archive), spec],
+        [kind, version, biz_date, user_id, bool(with_amount), bool(archive), spec, context or {}],
         sort_keys=True,
         ensure_ascii=False,
         default=str,
@@ -52,6 +52,14 @@ def _cache_put(key, value):
             _CACHE.pop(oldest, None)
         _CACHE[key] = (time.time(), value)
 
+
+def _zone_names(conn):
+    return rules.zone_name_map(conn)
+
+
+def _zone_value(value, mapping):
+    return rules.zone_display(value, mapping)
+
 # ---------------------------------------------------------------- 数据集
 DATASETS = {
     "orders": {
@@ -76,6 +84,10 @@ DATASETS = {
     },
     "labor": {"title": "人工作业量（按人）", "dims": ["person"]},
     "labor_hour": {"title": "人工作业量（按小时）", "dims": ["hour"]},
+    "labor_summary": {"title": "人工作业量（周/月/季度组汇总）", "dims": []},
+    "labor_summary_period": {"title": "人工作业量（本周/本月/本季度）", "dims": ["period"]},
+    "labor_summary_daily": {"title": "人工作业量（汇总每日）", "dims": ["date"]},
+    "labor_summary_person": {"title": "人工作业量（汇总按人）", "dims": ["person"]},
     "erp_detail": {"title": "ERP回传明细（按订单组）", "dims": []},
     "battery": {"title": "动力电池登记（当天已登记）", "dims": []},
     "alerts": {"title": "预警清单", "dims": []},
@@ -120,6 +132,9 @@ METRIC_META = {
     "workers": {"label": "作业人数", "unit": "人", "kind": "int"},
     "labor_hours": {"label": "工时", "unit": "h", "kind": "hours"},
     "labor_rate": {"label": "人效(行/小时)", "unit": "行/小时", "kind": "num"},
+    "days": {"label": "出勤天数", "unit": "天", "kind": "int"},
+    "hours": {"label": "有效工时", "unit": "h", "kind": "hours"},
+    "rate": {"label": "人效", "unit": "行/小时", "kind": "num"},
     "pick_people": {"label": "拣货人数", "unit": "人", "kind": "int"},
     "check_people": {"label": "复核人数", "unit": "人", "kind": "int"},
     "pick_rows": {"label": "拣货行数", "unit": "行", "kind": "int"},
@@ -128,6 +143,27 @@ METRIC_META = {
     "check_hours": {"label": "复核有效小时", "unit": "h", "kind": "hours"},
     "pick_rate": {"label": "拣货人效(行/小时)", "unit": "行/小时", "kind": "num"},
     "check_rate": {"label": "复核人效(行/小时)", "unit": "行/小时", "kind": "num"},
+    "pick_amount": {"label": "拣货金额", "unit": "万元", "kind": "money"},
+    "check_amount": {"label": "复核金额", "unit": "万元", "kind": "money"},
+    "group_pick_rows": {"label": "拣货组作业量(行)", "unit": "行", "kind": "int"},
+    "group_check_rows": {"label": "复核组作业量(行)", "unit": "行", "kind": "int"},
+    # 周 / 月 / 季度汇总（组级）
+    "pick_group_people": {"label": "拣货组人数", "unit": "人", "kind": "int"},
+    "pick_group_days": {"label": "拣货组作业天数", "unit": "天", "kind": "int"},
+    "pick_group_rows": {"label": "拣货组作业行数", "unit": "行", "kind": "int"},
+    "pick_group_pick_rows": {"label": "拣货组拣货行", "unit": "行", "kind": "int"},
+    "pick_group_check_rows": {"label": "拣货组复核行", "unit": "行", "kind": "int"},
+    "pick_group_hours": {"label": "拣货组有效工时", "unit": "h", "kind": "hours"},
+    "pick_group_rate": {"label": "拣货组人效", "unit": "行/小时", "kind": "num"},
+    "pick_group_amount": {"label": "拣货组金额", "unit": "万元", "kind": "money"},
+    "check_group_people": {"label": "复核组人数", "unit": "人", "kind": "int"},
+    "check_group_days": {"label": "复核组作业天数", "unit": "天", "kind": "int"},
+    "check_group_rows": {"label": "复核组作业行数", "unit": "行", "kind": "int"},
+    "check_group_pick_rows": {"label": "复核组拣货行", "unit": "行", "kind": "int"},
+    "check_group_check_rows": {"label": "复核组复核行", "unit": "行", "kind": "int"},
+    "check_group_hours": {"label": "复核组有效工时", "unit": "h", "kind": "hours"},
+    "check_group_rate": {"label": "复核组人效", "unit": "行/小时", "kind": "num"},
+    "check_group_amount": {"label": "复核组金额", "unit": "万元", "kind": "money"},
     # 趋势
     "ship_rate": {"label": "发运完成率", "unit": "", "kind": "pct"},
 }
@@ -151,8 +187,31 @@ COVERAGE_METRICS = [
 LABOR_METRICS = [
     "pick_people", "check_people", "pick_rows", "check_rows",
     "pick_hours", "check_hours", "pick_rate", "check_rate", "rows",
+    "pick_amount", "check_amount", "amount",
 ]
-LABOR_HOUR_METRICS = ["pick_rows", "check_rows", "pick_people", "check_people"]
+LABOR_HOUR_METRICS = [
+    "pick_rows", "check_rows", "pick_people", "check_people",
+    "group_pick_rows", "group_check_rows",
+]
+LABOR_SUMMARY_METRICS = [
+    "pick_group_people", "pick_group_days", "pick_group_rows",
+    "pick_group_pick_rows", "pick_group_check_rows",
+    "pick_group_hours", "pick_group_rate", "pick_group_amount",
+    "check_group_people", "check_group_days", "check_group_rows",
+    "check_group_pick_rows", "check_group_check_rows",
+    "check_group_hours", "check_group_rate", "check_group_amount",
+]
+LABOR_SUMMARY_VALUE_METRICS = ["pick_rows", "check_rows", "pick_amount", "check_amount"]
+LABOR_SUMMARY_DAILY_METRICS = [
+    "pick_group_rows", "check_group_rows", "pick_group_amount", "check_group_amount",
+    "pick_group_pick_rows", "pick_group_check_rows",
+    "check_group_pick_rows", "check_group_check_rows",
+]
+LABOR_SUMMARY_PERSON_METRICS = [
+    "pick_rows", "pick_hours", "pick_rate", "pick_amount",
+    "check_rows", "check_hours", "check_rate", "check_amount",
+    "days", "rows", "hours", "rate", "amount",
+]
 
 DATASET_METRICS = {
     "orders": ORDER_METRICS,
@@ -162,6 +221,10 @@ DATASET_METRICS = {
     "coverage": COVERAGE_METRICS,
     "labor": LABOR_METRICS,
     "labor_hour": LABOR_HOUR_METRICS,
+    "labor_summary": LABOR_SUMMARY_METRICS,
+    "labor_summary_period": LABOR_SUMMARY_VALUE_METRICS,
+    "labor_summary_daily": LABOR_SUMMARY_DAILY_METRICS,
+    "labor_summary_person": LABOR_SUMMARY_PERSON_METRICS,
     "erp_detail": ["rows"],
     "battery": ["rows", "qty", "amount", "picked", "checked"],
     "alerts": ["rows"],
@@ -246,13 +309,45 @@ DATASET_UI = {
         "group": "作业与人效", "desc": "按作业人员汇总的拣货/复核人数、行数、有效工时与人效",
         "supports": ["kpi", "bar", "line", "table", "detail"],
         "default_dimension": "person", "default_metrics": ["pick_rate"],
-        "filters": [],
+        "filters": [{"key": "group", "label": "人员分组", "type": "radio",
+                     "options": [{"value": "all", "label": "全部"},
+                                 {"value": "pick", "label": "拣货组"},
+                                 {"value": "check", "label": "复核组"}],
+                     "default": "all"}],
     },
     "labor_hour": {
         "group": "作业与人效", "desc": "按小时汇总的拣货/复核作业量；适合曲线看作业节奏",
         "supports": ["line", "bar"],
         "default_dimension": "hour", "default_metrics": ["pick_rows"],
         "filters": [],
+    },
+    "labor_summary": {
+        "group": "作业与人效", "desc": "周/月/季度名单内两组的行数、人数、工时、人效与金额（KPI）",
+        "supports": ["kpi"],
+        "default_dimension": "", "default_metrics": ["pick_group_rows"],
+        "filters": [],
+    },
+    "labor_summary_period": {
+        "group": "作业与人效", "desc": "本周 / 本月 / 本季度的两组行数与金额对比",
+        "supports": ["bar", "line", "table", "pie"],
+        "default_dimension": "period", "default_metrics": ["pick_rows", "check_rows"],
+        "filters": [],
+    },
+    "labor_summary_daily": {
+        "group": "作业与人效", "desc": "汇总周期内两组的每日工作量趋势",
+        "supports": ["line", "bar", "table"],
+        "default_dimension": "date", "default_metrics": ["pick_group_rows", "check_group_rows"],
+        "filters": [],
+    },
+    "labor_summary_person": {
+        "group": "作业与人效", "desc": "汇总周期内名单人员的拣货/复核行、工时、人效与金额",
+        "supports": ["bar", "table", "detail"],
+        "default_dimension": "person", "default_metrics": ["pick_rows", "check_rows"],
+        "filters": [{"key": "group", "label": "人员分组", "type": "radio",
+                     "options": [{"value": "all", "label": "全部"},
+                                 {"value": "pick", "label": "拣货组"},
+                                 {"value": "check", "label": "复核组"}],
+                     "default": "all"}],
     },
     "erp_detail": {
         "group": "ERP 回传", "desc": "按订单组列出回传失败或未回传的明细；只能做表格",
@@ -308,6 +403,53 @@ PRESETS = [
      "type": "table", "spec": {"dataset": "waves", "dimension": "wave", "metrics": ["rows", "picked", "checked", "checked_rate"], "limit": 20}, "w": 6, "h": 8},
     {"key": "bar-labor-rank", "group": "作业与人效", "title": "拣货人效排行", "desc": "按人看每小时拣货行数",
      "type": "bar", "spec": {"dataset": "labor", "dimension": "person", "metrics": ["pick_rate"], "limit": 12}, "w": 6, "h": 6},
+    {"key": "bar-labor-person-stack", "group": "作业与人效", "title": "人员作业量（拣货/复核堆叠）",
+     "desc": "一人一根横向柱，拣货段 + 复核段堆叠；同一人两种作业用不同颜色",
+     "type": "bar", "spec": {"dataset": "labor", "dimension": "person",
+                             "metrics": ["pick_rows", "check_rows"], "limit": 15,
+                             "orientation": "horizontal", "stacked": True}, "w": 12, "h": 6},
+    {"key": "bar-labor-person-pick", "group": "作业与人效", "title": "拣货组人员作业量",
+     "desc": "只取拣货组人员；拣货段在左/底，复核段在上/右",
+     "type": "bar", "spec": {"dataset": "labor", "dimension": "person",
+                             "filter": {"group": "pick"}, "metrics": ["pick_rows", "check_rows"],
+                             "limit": 15, "orientation": "horizontal", "stacked": True,
+                             "show_values": True}, "w": 6, "h": 6},
+    {"key": "bar-labor-person-check", "group": "作业与人效", "title": "复核组人员作业量",
+     "desc": "只取复核组人员；复核段在左/底，拣货段在上/右",
+     "type": "bar", "spec": {"dataset": "labor", "dimension": "person",
+                             "filter": {"group": "check"}, "metrics": ["check_rows", "pick_rows"],
+                             "limit": 15, "orientation": "horizontal", "stacked": True,
+                             "show_values": True}, "w": 6, "h": 6},
+    {"key": "kpi-labor-summary-pick", "group": "人工作业量汇总", "title": "拣货组作业行数",
+     "desc": "所选周/月/季度内拣货组名单人员的拣货+复核行",
+     "type": "kpi", "spec": {"dataset": "labor_summary", "metrics": ["pick_group_rows"],
+                             "compare": True}, "w": 2, "h": 3},
+    {"key": "kpi-labor-summary-check", "group": "人工作业量汇总", "title": "复核组作业行数",
+     "desc": "所选周/月/季度内复核组名单人员的拣货+复核行",
+     "type": "kpi", "spec": {"dataset": "labor_summary", "metrics": ["check_group_rows"],
+                             "compare": True}, "w": 2, "h": 3},
+    {"key": "bar-labor-summary-period", "group": "人工作业量汇总", "title": "本周/本月/本季度作业行数",
+     "desc": "两组在周/月/季度的作业行对比",
+     "type": "bar", "spec": {"dataset": "labor_summary_period", "dimension": "period",
+                             "metrics": ["pick_rows", "check_rows"], "limit": 3,
+                             "orientation": "horizontal", "show_values": True}, "w": 6, "h": 5},
+    {"key": "line-labor-summary-daily", "group": "人工作业量汇总", "title": "每日工作量",
+     "desc": "所选周期内两组的每日作业行",
+     "type": "line", "spec": {"dataset": "labor_summary_daily", "dimension": "date",
+                              "metrics": ["pick_group_rows", "check_group_rows"], "limit": 31,
+                              "show_values": True}, "w": 12, "h": 5},
+    {"key": "line-labor-group-pick", "group": "作业与人效", "title": "拣货组每小时作业量",
+     "desc": "拣货组人员的拣货 + 复核行数，按小时",
+     "type": "line", "spec": {"dataset": "labor_hour", "dimension": "hour",
+                              "metrics": ["group_pick_rows"], "limit": 24}, "w": 6, "h": 5},
+    {"key": "line-labor-group-check", "group": "作业与人效", "title": "复核组每小时作业量",
+     "desc": "复核组人员的拣货 + 复核行数，按小时",
+     "type": "line", "spec": {"dataset": "labor_hour", "dimension": "hour",
+                              "metrics": ["group_check_rows"], "limit": 24}, "w": 6, "h": 5},
+    {"key": "line-labor-hour", "group": "作业与人效", "title": "每小时拣货 / 复核（人工作业量）",
+     "desc": "按小时看人工作业量的拣货行与复核行",
+     "type": "line", "spec": {"dataset": "labor_hour", "dimension": "hour",
+                              "metrics": ["pick_rows", "check_rows"], "limit": 24}, "w": 12, "h": 5},
     {"key": "bar-erp-status", "group": "ERP 回传", "title": "ERP 回传状态", "desc": "成功/未回传/失败的行数与金额",
      "type": "bar", "spec": {"dataset": "lines", "dimension": "erp_status", "metrics": ["rows", "amount"], "limit": 8}, "w": 6, "h": 5},
     {"key": "table-erp-failed", "group": "ERP 回传", "title": "回传失败明细", "desc": "回传 ERP 失败的订单组明细",
@@ -355,6 +497,10 @@ def normalize_spec(spec):
     for key, value in (spec.get("filter") or {}).items():
         if key in rules.FILTERABLE:
             filters[key] = value
+    if dataset in ("labor", "labor_summary_person"):
+        group = str((spec.get("filter") or {}).get("group") or "").strip().lower()
+        if group in ("pick", "check"):
+            filters["group"] = group
     if dataset == "erp_detail":
         dimension = ""
         metrics = ["rows"]
@@ -392,6 +538,8 @@ def normalize_spec(spec):
         result["color"] = color
     if spec.get("compare") is True:
         result["compare"] = True
+    if spec.get("stacked") is True:
+        result["stacked"] = True
     widths = spec.get("column_widths")
     if isinstance(widths, dict):
         clean_widths = {}
@@ -633,9 +781,12 @@ def _labor_payload(conn, biz_date, user_id, archive=False):
     return rules.labor_stats(conn, biz_date, user_id)
 
 
-def _labor_series(conn, biz_date, user_id, spec, archive=False):
+def _labor_series(conn, biz_date, user_id, spec, archive=False, with_amount=True):
     data = _labor_payload(conn, biz_date, user_id, archive)
     rows = data["rows"]
+    group = (spec.get("filter") or {}).get("group")
+    if group in ("pick", "check"):
+        rows = [row for row in rows if row.get("group") == group]
     order_col = "rows" if spec["sort"]["by"] == "label" else spec["sort"]["by"]
     reverse = spec["sort"]["dir"] != "asc"
     if order_col == "person":
@@ -648,6 +799,8 @@ def _labor_series(conn, biz_date, user_id, spec, archive=False):
         values = []
         for row in rows:
             v = row.get(m)
+            if not with_amount and METRIC_META.get(m, {}).get("kind") == "money":
+                v = None
             values.append(0 if v is None else (round(v, 2) if isinstance(v, float) else v))
         series.append({"name": METRIC_META[m]["label"], "values": values, "metric": m})
     return {
@@ -671,10 +824,212 @@ def _labor_hour_series(conn, biz_date, user_id, spec, archive=False):
     }
 
 
+# ---------------------------------------------------------------- 周/月/季度汇总组件
+_SUMMARY_CACHE = {}
+_SUMMARY_CACHE_TTL = 30.0
+_SUMMARY_CACHE_MAX = 64
+_SUMMARY_CACHE_LOCK = threading.Lock()
+
+_SUMMARY_GROUP_FIELDS = {
+    "pick_group_people": ("pick", "people"),
+    "pick_group_days": ("pick", "days"),
+    "pick_group_rows": ("pick", "rows"),
+    "pick_group_pick_rows": ("pick", "pick_rows"),
+    "pick_group_check_rows": ("pick", "check_rows"),
+    "pick_group_hours": ("pick", "hours"),
+    "pick_group_rate": ("pick", "rate"),
+    "pick_group_amount": ("pick", "amount"),
+    "check_group_people": ("check", "people"),
+    "check_group_days": ("check", "days"),
+    "check_group_rows": ("check", "rows"),
+    "check_group_pick_rows": ("check", "pick_rows"),
+    "check_group_check_rows": ("check", "check_rows"),
+    "check_group_hours": ("check", "hours"),
+    "check_group_rate": ("check", "rate"),
+    "check_group_amount": ("check", "amount"),
+}
+
+
+def _summary_context(context):
+    context = context or {}
+    period = str(context.get("period") or "week").strip().lower()
+    if period not in ("week", "month", "quarter"):
+        period = "week"
+    try:
+        offset = int(context.get("offset") or 0)
+    except (TypeError, ValueError):
+        offset = 0
+    return period, max(-520, min(0, offset))
+
+
+def _summary_payload(conn, biz_date, user_id, context, with_amount):
+    period, offset = _summary_context(context)
+    key = (db.get_version(conn), biz_date, user_id, bool(with_amount), period, offset)
+    now = time.time()
+    item = _SUMMARY_CACHE.get(key)
+    if item and now - item[0] <= _SUMMARY_CACHE_TTL:
+        return item[1]
+    # 汇总页同时发十几个组件请求；只允许一个线程重算，其余等锁后直接命中缓存。
+    with _SUMMARY_CACHE_LOCK:
+        item = _SUMMARY_CACHE.get(key)
+        if item and time.time() - item[0] <= _SUMMARY_CACHE_TTL:
+            return item[1]
+        data = rules.labor_summary(
+            conn, biz_date, period, offset, user_id, bool(with_amount)
+        )
+        if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_MAX and key not in _SUMMARY_CACHE:
+            oldest = min(_SUMMARY_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _SUMMARY_CACHE.pop(oldest, None)
+        _SUMMARY_CACHE[key] = (time.time(), data)
+        return data
+
+
+def prime_summary_cache(conn, biz_date, user_id, context, with_amount, data):
+    """把 /api/labor/summary 已算好的结果塞进组件缓存，避免汇总页重复计算。"""
+    period, offset = _summary_context(context)
+    key = (db.get_version(conn), biz_date, user_id, bool(with_amount), period, offset)
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE[key] = (time.time(), data)
+
+
+def _summary_group_value(data, metric, with_amount=True):
+    groups = data.get("groups") or {}
+    return _summary_group_field(groups, metric, with_amount)
+
+
+def _summary_prev_group_value(data, metric, with_amount=True):
+    groups = (data.get("prev") or {}).get("groups") or {}
+    return _summary_group_field(groups, metric, with_amount)
+
+
+def _summary_group_field(groups, metric, with_amount=True):
+    group, field = _SUMMARY_GROUP_FIELDS[metric]
+    payload = groups.get(group) or {}
+    value = payload.get(field)
+    if field == "amount":
+        if not with_amount:
+            return None
+        return round(float(value or 0) / 10000.0, 2)
+    return value
+
+
+def _summary_period_series(conn, biz_date, user_id, spec, context, with_amount):
+    data = _summary_payload(conn, biz_date, user_id, context, with_amount)
+    if not data.get("configured"):
+        return {
+            "kind": "series", "dataset": "labor_summary_period", "dimension": "period",
+            "categories": [], "series": [], "spec": spec, "with_amount": bool(with_amount),
+        }
+    labels = {"week": "本周", "month": "本月", "quarter": "本季度"}
+    strips = data.get("strip") or []
+    categories = [labels.get(item.get("period"), item.get("period") or "") for item in strips]
+    series = []
+    for metric in spec["metrics"]:
+        group, field = _SUMMARY_GROUP_FIELDS.get(
+            "pick_group_amount" if metric == "pick_amount" else
+            "check_group_amount" if metric == "check_amount" else
+            "pick_group_rows" if metric == "pick_rows" else
+            "check_group_rows" if metric == "check_rows" else metric,
+            (None, None),
+        )
+        if not group:
+            continue
+        values = []
+        for item in strips:
+            group_payload = (item.get("groups") or {}).get(group) or {}
+            value = group_payload.get(field)
+            if field == "amount":
+                value = round(float(value or 0) / 10000.0, 2) if with_amount else None
+            values.append(value)
+        series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
+    return {
+        "kind": "series", "dataset": "labor_summary_period", "dimension": "period",
+        "categories": categories, "series": series, "spec": spec,
+        "with_amount": bool(with_amount),
+    }
+
+
+def _summary_daily_series(conn, biz_date, user_id, spec, context, with_amount):
+    data = _summary_payload(conn, biz_date, user_id, context, with_amount)
+    daily = data.get("daily") or [] if data.get("configured") else []
+    metric_map = {}
+    for group in ("pick", "check"):
+        for suffix, field in (
+            ("rows", "rows"), ("pick_rows", "pick_rows"), ("check_rows", "check_rows"),
+            ("amount", "amount"),
+        ):
+            metric_map["%s_group_%s" % (group, suffix)] = (group, field)
+    series = []
+    for metric in spec["metrics"]:
+        group, field = metric_map.get(metric, (None, None))
+        if not group:
+            continue
+        values = []
+        for item in daily:
+            payload = (item.get(group) or {})
+            value = payload.get(field)
+            if field == "amount":
+                value = round(float(value or 0) / 10000.0, 2) if with_amount else None
+            values.append(value)
+        series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
+    return {
+        "kind": "series", "dataset": "labor_summary_daily", "dimension": "date",
+        "categories": [str(item.get("date"))[5:] for item in daily],
+        "series": series, "spec": spec, "with_amount": bool(with_amount),
+    }
+
+
+def _summary_person_series(conn, biz_date, user_id, spec, context, with_amount):
+    data = _summary_payload(conn, biz_date, user_id, context, with_amount)
+    people = list(data.get("people") or []) if data.get("configured") else []
+    group = (spec.get("filter") or {}).get("group")
+    if group in ("pick", "check"):
+        people = [item for item in people if item.get("group") == group]
+    order_col = "rows" if spec["sort"]["by"] == "label" else spec["sort"]["by"]
+    reverse = spec["sort"]["dir"] != "asc"
+    people.sort(key=lambda item: item.get(order_col) if item.get(order_col) is not None else -1,
+                reverse=reverse)
+    people = people[: spec["limit"]]
+    label = {"pick": "拣货组", "check": "复核组"}
+    series = []
+    for metric in spec["metrics"]:
+        values = []
+        for item in people:
+            value = item.get(metric)
+            if METRIC_META.get(metric, {}).get("kind") == "money":
+                value = round(float(value or 0) / 10000.0, 2) if with_amount else None
+            values.append(value)
+        series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
+    return {
+        "kind": "series", "dataset": "labor_summary_person", "dimension": "person",
+        "categories": ["%s · %s" % (label.get(item.get("group"), item.get("group")), item.get("person"))
+                       for item in people],
+        "series": series, "spec": spec, "with_amount": bool(with_amount),
+    }
+
+
+def _summary_series(conn, biz_date, user_id, spec, context, with_amount):
+    dataset = spec["dataset"]
+    if dataset == "labor_summary_period":
+        return _summary_period_series(conn, biz_date, user_id, spec, context, with_amount)
+    if dataset == "labor_summary_daily":
+        return _summary_daily_series(conn, biz_date, user_id, spec, context, with_amount)
+    if dataset == "labor_summary_person":
+        return _summary_person_series(conn, biz_date, user_id, spec, context, with_amount)
+    return {
+        "kind": "series", "dataset": dataset, "dimension": None,
+        "categories": [], "series": [], "spec": spec, "with_amount": bool(with_amount),
+    }
+
+
 def _erp_detail_payload(conn, biz_date, user_id, spec):
     status = (spec.get("filter") or {}).get("erp_status") or "failed"
     status = "missing" if status == "missing" else "failed"
     data = rules.erp_detail(conn, biz_date, user_id, status, True, limit=spec.get("limit") or 300)
+    zmap = _zone_names(conn)
+    for row in data.get("rows") or []:
+        if isinstance(row, dict):
+            row["zone"] = _zone_value(row.get("zone"), zmap)
     registered = conn.execute(
         "SELECT COUNT(*) AS c FROM wave_registry WHERE biz_date=? AND deleted_at IS NULL", (biz_date,)
     ).fetchone()["c"]
@@ -844,19 +1199,20 @@ def _battery_payload(conn, biz_date, with_amount=True):
 
 
 # ---------------------------------------------------------------- 对外入口
-def run(conn, biz_date, user_id, spec, with_amount=True, archive=False):
+def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
     """执行组件取数，返回统一结构（带缓存，按数据版本失效）。"""
     spec = normalize_spec(spec)
-    key = _cache_key("run", biz_date, user_id, spec, with_amount, archive, db.get_version(conn))
+    key = _cache_key("run", biz_date, user_id, spec, with_amount, archive,
+                     db.get_version(conn), context)
     cached = _cache_get(key)
     if cached is not None:
         return cached
-    data = _run_uncached(conn, biz_date, user_id, spec, with_amount, archive)
+    data = _run_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
     _cache_put(key, data)
     return data
 
 
-def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False):
+def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
     dataset = spec["dataset"]
 
     if dataset == "trend":
@@ -872,11 +1228,16 @@ def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False
         data["spec"] = spec
         return data
     if dataset == "labor":
-        data = _labor_series(conn, biz_date, user_id, spec, archive)
+        data = _labor_series(conn, biz_date, user_id, spec, archive, with_amount)
         data["spec"] = spec
         return data
     if dataset == "labor_hour":
         data = _labor_hour_series(conn, biz_date, user_id, spec, archive)
+        data["spec"] = spec
+        return data
+    if dataset in ("labor_summary", "labor_summary_period", "labor_summary_daily",
+                   "labor_summary_person"):
+        data = _summary_series(conn, biz_date, user_id, spec, context, with_amount)
         data["spec"] = spec
         return data
     if dataset == "erp_detail":
@@ -912,26 +1273,28 @@ def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False
     }
 
 
-def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False):
+def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
     """KPI 组件：单一聚合值（带缓存，按数据版本失效）。"""
     spec = normalize_spec(spec)
-    key = _cache_key("kpi", biz_date, user_id, spec, with_amount, archive, db.get_version(conn))
+    key = _cache_key("kpi", biz_date, user_id, spec, with_amount, archive,
+                     db.get_version(conn), context)
     cached = _cache_get(key)
     if cached is not None:
         return cached
-    data = _single_value_uncached(conn, biz_date, user_id, spec, with_amount, archive)
+    data = _single_value_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
     _cache_put(key, data)
     return data
 
 
-def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False):
+def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False,
+                           context=None):
     dataset = spec["dataset"]
     metric = spec["metrics"][0]
     unit = METRIC_META.get(metric, {}).get("unit", "")
     if with_amount:
         pass
-    elif metric == "amount":
-        allowed = [m for m in spec["metrics"] if m != "amount"]
+    elif METRIC_META.get(metric, {}).get("kind") == "money":
+        allowed = [m for m in spec["metrics"] if METRIC_META.get(m, {}).get("kind") != "money"]
         metric = allowed[0] if allowed else "rows"
 
     if dataset == "alerts":
@@ -974,9 +1337,22 @@ def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, arch
             "check_hours": totals.get("check_hours"),
             "pick_rate": totals.get("pick_rate"),
             "check_rate": totals.get("check_rate"),
+            "pick_amount": totals.get("pick_amount"),
+            "check_amount": totals.get("check_amount"),
+            "amount": totals.get("amount"),
         }
         return {"value": values.get(metric), "metric": metric,
                 "label": METRIC_META[metric]["label"], "unit": METRIC_META[metric].get("unit", "")}
+    if dataset == "labor_summary":
+        data = _summary_payload(conn, biz_date, user_id, context, with_amount)
+        value = _summary_group_value(data, metric, with_amount) if data.get("configured") else None
+        prev_value = (
+            _summary_prev_group_value(data, metric, with_amount)
+            if data.get("configured") else None
+        )
+        return {"value": value, "prev_value": prev_value, "metric": metric,
+                "label": METRIC_META[metric]["label"],
+                "unit": METRIC_META[metric].get("unit", "")}
     if dataset == "labor_hour":
         rows = _labor_payload(conn, biz_date, user_id, archive).get("hourly") or []
         total = sum(int(row.get(metric) or 0) for row in rows)

@@ -5,6 +5,7 @@ from backend.core import db
 from backend.archives import labor_archive
 import re
 from backend.domain import rules
+from backend.domain import widgets
 
 from api.runtime import HUB, ApiError
 
@@ -46,12 +47,63 @@ class LaborMixin:
                 "can_adjust": "action.labor.adjust" in self.perms,
                 "can_archive": "action.labor.archive" in self.perms,
                 "can_settings": "action.labor.settings" in self.perms,
+                "can_groups": "action.labor.groups" in self.perms,
                 "gap_minutes": rules.labor_gap_minutes(self.conn),
                 "break_count": self.conn.execute(
                     "SELECT COUNT(*) AS c FROM work_breaks WHERE enabled=1"
                 ).fetchone()["c"],
             }
         )
+
+    def api_labor_summary(self, _match, query):
+        self.require("page.labor")
+        date = (query.get("date") or [""])[0].strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            date = rules.default_biz_date(self.conn)
+        period = (query.get("period") or ["week"])[0].strip()
+        try:
+            offset = int((query.get("offset") or ["0"])[0])
+        except (TypeError, ValueError):
+            offset = 0
+        data = rules.labor_summary(
+            self.conn, date, period, offset, self.user["id"], self.with_amount()
+        )
+        widgets.prime_summary_cache(
+            self.conn, date, self.user["id"],
+            {"period": period, "offset": offset}, self.with_amount(), data,
+        )
+        self.json_out(data)
+
+    def api_labor_groups(self, _match, _query):
+        self.require("page.labor")
+        mapping, configured = rules.labor_roster_map(self.conn)
+        added = {
+            row["person"]: row["created_at"]
+            for row in self.conn.execute(
+                "SELECT person, created_at FROM labor_group_members"
+            )
+        }
+        payload = {"pick": [], "check": [], "candidates": rules.labor_person_candidates(self.conn)}
+        for person, group in mapping.items():
+            payload[group].append({"person": person, "added_at": added.get(person) or ""})
+        payload["configured"] = configured
+        payload["can_edit"] = "action.labor.groups" in self.perms
+        self.json_out(payload)
+
+    def api_labor_groups_save(self, _match, _query):
+        self.require("action.labor.groups")
+        body = self.read_json()
+        try:
+            counts = rules.labor_roster_update(self.conn, body, self.user["id"])
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        db.audit(
+            self.conn, self.user, self.client_ip(), "labor.groups", "",
+            "pick=%s check=%s" % (counts["pick"], counts["check"]),
+        )
+        db.bump_version(self.conn)
+        HUB.broadcast(db.get_version(self.conn))
+        self.json_out({"ok": True, **counts})
 
     def api_labor_archive(self, _match, _query):
         self.require("action.labor.archive")

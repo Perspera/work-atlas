@@ -55,6 +55,8 @@ from api.startup import (
     ensure_page_layouts_v7,
     ensure_page_layouts_v8,
     ensure_page_layouts_v9,
+    ensure_page_layouts_v10,
+    ensure_page_layouts_v11,
     ensure_personal_erp_widgets,
     ensure_personal_page_layouts,
     ensure_zone_progress_widgets,
@@ -278,11 +280,21 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
         return "field.amount" in self.perms
 
     def form_amount_guard(self, spec):
-        """无金额权限时，主动把 amount 指标剔除。"""
+        """无金额权限时，主动把金额类指标剔除（含 *_amount）。"""
         if self.with_amount():
             return spec
+        from backend.domain import widgets
+
         spec = dict(spec or {})
-        metrics = [m for m in (spec.get("metrics") or []) if m != "amount"]
+        metrics = [
+            m for m in (spec.get("metrics") or [])
+            if m != "amount" and not str(m).endswith("_amount")
+            and widgets.METRIC_META.get(m, {}).get("kind") != "money"
+        ]
+        if not metrics:
+            dataset = spec.get("dataset") or "orders"
+            allowed = widgets.DATASET_METRICS.get(dataset) or []
+            metrics = [m for m in allowed if widgets.METRIC_META.get(m, {}).get("kind") != "money"]
         spec["metrics"] = metrics or ["rows"]
         return spec
 
@@ -652,6 +664,14 @@ def main(argv):
     ensure_page_layouts_v9(conn)
     ensure_personal_erp_widgets(conn)
     ensure_personal_page_layouts(conn)
+    try:
+        ensure_page_layouts_v10(conn)
+    except Exception:  # noqa: BLE001
+        log_line("人工作业量/总览布局升级失败\n%s" % traceback.format_exc())
+    try:
+        ensure_page_layouts_v11(conn)
+    except Exception:  # noqa: BLE001
+        log_line("人工作业量汇总布局升级失败\n%s" % traceback.format_exc())
     ensure_chart_colors(conn)
     try:
         ensure_zone_progress_widgets(conn)

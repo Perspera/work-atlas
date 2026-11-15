@@ -232,6 +232,9 @@ PAGE_OVERVIEW = [
         "limit": 8}, 6, 25, 6, 5),
     _w("pg-ov-battery", "table", "今日动力电池登记",
        {"dataset": "battery", "limit": 200}, 0, 30, 12, 7),
+    _w("pg-ov-labor-hour", "line", "每小时拣货 / 复核（人工作业量）",
+       {"dataset": "labor_hour", "dimension": "hour", "metrics": ["pick_rows", "check_rows"], "limit": 24},
+       0, 37, 12, 5),
 ]
 
 PAGE_PROGRESS = [
@@ -272,23 +275,77 @@ PAGE_VOLUME = [
 ]
 
 PAGE_LABOR = [
-    _w("pg-lb-pick-people", "kpi", "拣货人数", {"dataset": "labor", "metrics": ["pick_people"]}, 0, 0, 2, 3),
-    _w("pg-lb-pick-rows", "kpi", "拣货行数", {"dataset": "labor", "metrics": ["pick_rows"]}, 2, 0, 2, 3),
-    _w("pg-lb-pick-rate", "kpi", "拣货人效(行/小时)", {"dataset": "labor", "metrics": ["pick_rate"]}, 4, 0, 2, 3),
-    _w("pg-lb-check-people", "kpi", "复核人数", {"dataset": "labor", "metrics": ["check_people"]}, 6, 0, 2, 3),
-    _w("pg-lb-check-rows", "kpi", "复核行数", {"dataset": "labor", "metrics": ["check_rows"]}, 8, 0, 2, 3),
-    _w("pg-lb-check-rate", "kpi", "复核人效(行/小时)", {"dataset": "labor", "metrics": ["check_rate"]}, 10, 0, 2, 3),
-    _w("pg-lb-pick", "bar", "拣货人作业量（行）",
-       {"dataset": "labor", "dimension": "person", "metrics": ["pick_rows"], "limit": 15}, 0, 3, 6, 6),
-    _w("pg-lb-check", "bar", "复核人作业量（行）",
-       {"dataset": "labor", "dimension": "person", "metrics": ["check_rows"], "limit": 15}, 6, 3, 6, 6),
-    _w("pg-lb-hour", "line", "每小时拣货 / 复核行数",
-       {"dataset": "labor_hour", "dimension": "hour", "metrics": ["pick_rows", "check_rows"], "limit": 24}, 0, 9, 12, 5),
+    _w("pg-lb-pick-people", "kpi", "拣货人数", {"dataset": "labor", "metrics": ["pick_people"], "compare": True}, 0, 0, 2, 3),
+    _w("pg-lb-pick-rows", "kpi", "拣货行数", {"dataset": "labor", "metrics": ["pick_rows"], "compare": True}, 2, 0, 2, 3),
+    _w("pg-lb-pick-rate", "kpi", "拣货人效(行/小时)", {"dataset": "labor", "metrics": ["pick_rate"], "compare": True}, 4, 0, 2, 3),
+    _w("pg-lb-check-people", "kpi", "复核人数", {"dataset": "labor", "metrics": ["check_people"], "compare": True}, 6, 0, 2, 3),
+    _w("pg-lb-check-rows", "kpi", "复核行数", {"dataset": "labor", "metrics": ["check_rows"], "compare": True}, 8, 0, 2, 3),
+    _w("pg-lb-check-rate", "kpi", "复核人效(行/小时)", {"dataset": "labor", "metrics": ["check_rate"], "compare": True}, 10, 0, 2, 3),
+    _w("pg-lb-person-pick", "bar", "拣货组人员作业量（拣货 / 复核堆叠）",
+       {"dataset": "labor", "dimension": "person", "filter": {"group": "pick"},
+        "metrics": ["pick_rows", "check_rows"],
+        "limit": 15, "orientation": "horizontal", "stacked": True, "show_values": True}, 0, 3, 6, 6),
+    _w("pg-lb-person-check", "bar", "复核组人员作业量（复核 / 拣货堆叠）",
+       {"dataset": "labor", "dimension": "person", "filter": {"group": "check"},
+        "metrics": ["check_rows", "pick_rows"],
+        "limit": 15, "orientation": "horizontal", "stacked": True, "show_values": True}, 6, 3, 6, 6),
+    _w("pg-lb-hour-pick", "line", "拣货组每小时作业量",
+       {"dataset": "labor_hour", "dimension": "hour", "metrics": ["group_pick_rows"], "limit": 24}, 0, 9, 6, 5),
+    _w("pg-lb-hour-check", "line", "复核组每小时作业量",
+       {"dataset": "labor_hour", "dimension": "hour", "metrics": ["group_check_rows"], "limit": 24}, 6, 9, 6, 5),
     _w("pg-lb-table", "table", "人员明细（拣货 / 复核分开）",
        {"dataset": "labor", "dimension": "person",
         "metrics": ["pick_rows", "pick_hours", "pick_rate", "check_rows", "check_hours", "check_rate"],
         "limit": 100}, 0, 14, 12, 8),
 ]
+
+PAGE_LABOR_SUMMARY = [
+    _w("pg-ls-pick-rows", "kpi", "拣货组作业行数",
+       {"dataset": "labor_summary", "metrics": ["pick_group_rows"], "compare": True}, 0, 0, 3, 3),
+    _w("pg-ls-pick-hours", "kpi", "拣货组有效工时",
+       {"dataset": "labor_summary", "metrics": ["pick_group_hours"], "compare": True}, 3, 0, 3, 3),
+    _w("pg-ls-pick-rate", "kpi", "拣货组人效(行/小时)",
+       {"dataset": "labor_summary", "metrics": ["pick_group_rate"], "compare": True}, 6, 0, 3, 3),
+    _w("pg-ls-pick-amount", "kpi", "拣货组金额",
+       {"dataset": "labor_summary", "metrics": ["pick_group_amount"], "compare": True}, 9, 0, 3, 3),
+    _w("pg-ls-check-rows", "kpi", "复核组作业行数",
+       {"dataset": "labor_summary", "metrics": ["check_group_rows"], "compare": True}, 0, 3, 3, 3),
+    _w("pg-ls-check-hours", "kpi", "复核组有效工时",
+       {"dataset": "labor_summary", "metrics": ["check_group_hours"], "compare": True}, 3, 3, 3, 3),
+    _w("pg-ls-check-rate", "kpi", "复核组人效(行/小时)",
+       {"dataset": "labor_summary", "metrics": ["check_group_rate"], "compare": True}, 6, 3, 3, 3),
+    _w("pg-ls-check-amount", "kpi", "复核组金额",
+       {"dataset": "labor_summary", "metrics": ["check_group_amount"], "compare": True}, 9, 3, 3, 3),
+    _w("pg-ls-period-rows", "bar", "本周 / 本月 / 本季度 · 作业行数",
+       {"dataset": "labor_summary_period", "dimension": "period",
+        "metrics": ["pick_rows", "check_rows"], "limit": 3,
+        "orientation": "horizontal", "show_values": True}, 0, 6, 6, 5),
+    _w("pg-ls-period-amount", "bar", "本周 / 本月 / 本季度 · 金额",
+       {"dataset": "labor_summary_period", "dimension": "period",
+        "metrics": ["pick_amount", "check_amount"], "limit": 3,
+        "orientation": "horizontal", "show_values": True}, 6, 6, 6, 5),
+    _w("pg-ls-daily-pick", "line", "拣货组每日工作量（拣+复）",
+       {"dataset": "labor_summary_daily", "dimension": "date",
+        "metrics": ["pick_group_rows"], "limit": 31, "show_values": True}, 0, 11, 6, 5),
+    _w("pg-ls-daily-check", "line", "复核组每日工作量（拣+复）",
+       {"dataset": "labor_summary_daily", "dimension": "date",
+        "metrics": ["check_group_rows"], "limit": 31, "show_values": True}, 6, 11, 6, 5),
+    _w("pg-ls-person-pick", "bar", "拣货组人员作业量（拣货 / 复核堆叠）",
+       {"dataset": "labor_summary_person", "dimension": "person",
+        "filter": {"group": "pick"}, "metrics": ["pick_rows", "check_rows"],
+        "limit": 15, "orientation": "horizontal", "stacked": True, "show_values": True}, 0, 16, 6, 6),
+    _w("pg-ls-person-check", "bar", "复核组人员作业量（复核 / 拣货堆叠）",
+       {"dataset": "labor_summary_person", "dimension": "person",
+        "filter": {"group": "check"}, "metrics": ["check_rows", "pick_rows"],
+        "limit": 15, "orientation": "horizontal", "stacked": True, "show_values": True}, 6, 16, 6, 6),
+    _w("pg-ls-table", "table", "人员汇总明细（拣货 / 复核分开）",
+       {"dataset": "labor_summary_person", "dimension": "person",
+        "metrics": ["pick_rows", "pick_hours", "pick_rate", "pick_amount",
+                    "check_rows", "check_hours", "check_rate", "check_amount",
+                    "days", "rows"],
+        "limit": 100}, 0, 22, 12, 8),
+]
+
 
 PAGE_TREND = [
     _w("pg-tr-rows", "line", "每日行数", {"dataset": "trend", "metrics": ["rows"], "limit": 30}, 0, 0, 6, 5),
@@ -300,4 +357,12 @@ PAGE_TREND = [
 PAGE_TEMPLATES = [
     {"key": "overview", "name": "今日总览", "widgets": PAGE_OVERVIEW},
     {"key": "labor", "name": "人工作业量", "widgets": PAGE_LABOR},
+    {"key": "labor_summary", "name": "人工作业量 · 汇总", "widgets": PAGE_LABOR_SUMMARY},
 ]
+
+# 没有独立导航项的子页面复用所属导航页的权限。
+PAGE_PERM_ALIASES = {"labor_summary": "page.labor"}
+
+
+def page_perm(key):
+    return PAGE_PERM_ALIASES.get(key, "page." + str(key))

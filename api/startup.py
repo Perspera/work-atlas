@@ -17,6 +17,7 @@ from backend.core import db
 from backend.collect import ingest
 from backend.archives import source_archive
 from backend.core import templates
+from api.boards_init import ensure_page_dashboards
 
 from api.runtime import BASE_DIR, CONFIG, HUB, log_line
 
@@ -230,6 +231,107 @@ def ensure_page_layouts_v9(conn):
                 (layout, db.now_str(), row["id"]),
             )
     db.set_meta(conn, "page_layout_version", "9")
+
+
+def ensure_page_layouts_v10(conn):
+    """v10：总览补人工作业量每小时组件；人工作业量页组件改成可编辑的堆叠柱 + 组折线并开启较上一作业日。"""
+    if _page_layout_version(conn) >= 10:
+        return
+    overview_widget = next(
+        (w for w in templates.PAGE_OVERVIEW if w.get("id") == "pg-ov-labor-hour"), None
+    )
+    if overview_widget:
+        for row in conn.execute(
+            "SELECT id, layout_json FROM dashboards WHERE page_key='overview'"
+        ).fetchall():
+            try:
+                layout = json.loads(row["layout_json"] or "{}")
+            except ValueError:
+                continue
+            widgets = layout.get("widgets") or []
+            if any((w.get("id") == "pg-ov-labor-hour") for w in widgets):
+                continue
+            max_y = max([(w.get("y") or 0) + (w.get("h") or 0) for w in widgets] or [0])
+            widget = dict(overview_widget)
+            widget.update({"x": 0, "y": max_y + 1, "w": 12, "h": 5})
+            widgets.append(widget)
+            layout["widgets"] = widgets
+            conn.execute(
+                "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+                (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+            )
+
+    old_ids = {"pg-lb-pick", "pg-lb-check", "pg-lb-hour"}
+    template_by_id = {w.get("id"): w for w in templates.PAGE_LABOR}
+    for row in conn.execute(
+        "SELECT id, layout_json FROM dashboards WHERE page_key='labor'"
+    ).fetchall():
+        try:
+            layout = json.loads(row["layout_json"] or "{}")
+        except ValueError:
+            continue
+        widgets = layout.get("widgets") or []
+        changed = False
+        for widget in widgets:
+            spec = widget.get("spec") or {}
+            if (
+                widget.get("type") == "kpi"
+                and spec.get("dataset") == "labor"
+                and spec.get("compare") is not True
+            ):
+                spec["compare"] = True
+                widget["spec"] = spec
+                changed = True
+        ids = {w.get("id") for w in widgets}
+        if ids & old_ids:
+            widgets = [w for w in widgets if w.get("id") not in old_ids]
+            existing = {w.get("id") for w in widgets}
+            for widget_id in ("pg-lb-person", "pg-lb-hour-pick", "pg-lb-hour-check"):
+                source = template_by_id.get(widget_id)
+                if source and widget_id not in existing:
+                    widgets.append(dict(source))
+            changed = True
+        if changed:
+            layout["widgets"] = widgets
+            conn.execute(
+                "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+                (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+            )
+    db.set_meta(conn, "page_layout_version", "10")
+
+
+def ensure_page_layouts_v11(conn):
+    """v11：人工作业量人员堆叠按组拆成两个组件；新增「人工作业量·汇总」页面看板。"""
+    if _page_layout_version(conn) >= 11:
+        return
+    ensure_page_dashboards(conn)
+    template_by_id = {w.get("id"): w for w in templates.PAGE_LABOR}
+    for row in conn.execute(
+        "SELECT id, layout_json FROM dashboards WHERE page_key='labor'"
+    ).fetchall():
+        try:
+            layout = json.loads(row["layout_json"] or "{}")
+        except ValueError:
+            continue
+        widgets = layout.get("widgets") or []
+        ids = {w.get("id") for w in widgets}
+        if "pg-lb-person" not in ids:
+            if {"pg-lb-person-pick", "pg-lb-person-check"} & ids:
+                continue
+            continue
+        widgets = [w for w in widgets if w.get("id") != "pg-lb-person"]
+        existing = {w.get("id") for w in widgets}
+        for widget_id in ("pg-lb-person-pick", "pg-lb-person-check"):
+            source = template_by_id.get(widget_id)
+            if source and widget_id not in existing:
+                widgets.append(dict(source))
+        layout["widgets"] = widgets
+        conn.execute(
+            "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+            (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+        )
+    db.set_meta(conn, "page_layout_version", "11")
+
 
 def _page_layout_version(conn):
     try:

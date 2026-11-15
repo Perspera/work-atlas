@@ -262,3 +262,204 @@ class ExportMixin:
             200, body, "text/csv; charset=utf-8",
             {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
         )
+
+    def api_export_labor_summary(self, _match, query):
+        """人工作业量汇总导出 XLSX：周期汇总 / 每人明细 / 每日明细。"""
+        import io as _io
+
+        self.require("page.labor")
+        self.require("action.export")
+        date = (query.get("date") or [""])[0].strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            date = rules.default_biz_date(self.conn)
+        period = (query.get("period") or ["week"])[0].strip()
+        try:
+            offset = int((query.get("offset") or ["0"])[0])
+        except (TypeError, ValueError):
+            offset = 0
+        data = rules.labor_summary(
+            self.conn, date, period, offset, self.user["id"], self.with_amount()
+        )
+        if not data.get("configured"):
+            raise ApiError(400, "请先在「人员分组」里配置拣货组/复核组名单")
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Alignment, Font, PatternFill
+        except ImportError as exc:  # noqa: BLE001
+            raise ApiError(500, "缺少 openpyxl，无法导出 XLSX：%s" % exc)
+
+        with_amount = bool(data.get("with_amount"))
+        wb = Workbook()
+        head_fill = PatternFill("solid", fgColor="EEF1F4")
+        head_font = Font(bold=True)
+        title_font = Font(bold=True, size=14)
+        money_fmt = "#,##0.00"
+        int_fmt = "#,##0"
+        pct_fmt = "0.0%"
+
+        def header(ws, row, values):
+            for col, value in enumerate(values, 1):
+                cell = ws.cell(row=row, column=col, value=value)
+                cell.fill = head_fill
+                cell.font = head_font
+                cell.alignment = Alignment(vertical="center")
+
+        def widths(ws, mapping):
+            for col, width in mapping.items():
+                ws.column_dimensions[col].width = width
+
+        ws = wb.active
+        ws.title = "周期汇总"
+        ws["A1"] = "人工作业量汇总"
+        ws["A1"].font = title_font
+        ws["A2"] = "统计区间"
+        ws["B2"] = data["range"]["label"]
+        ws["A3"] = "对比区间"
+        ws["B3"] = data["range"]["prev_label"]
+        ws["A4"] = "名单"
+        ws["B4"] = "拣货组 %s 人 / 复核组 %s 人" % (
+            data["roster"]["pick"], data["roster"]["check"]
+        )
+        head = ["分组", "作业行数", "拣货行", "复核行", "有效工时(h)", "人效(行/小时)", "人数", "作业天数"]
+        if with_amount:
+            head.append("金额(元)")
+        head.append("上期行数")
+        if with_amount:
+            head.append("上期金额(元)")
+        head.append("环比")
+        header(ws, 6, head)
+        groups = data["groups"]
+        prev_groups = data["prev"]["groups"]
+        prev_total_rows = (prev_groups.get("pick", {}).get("rows") or 0) + (
+            prev_groups.get("check", {}).get("rows") or 0
+        )
+        prev_total_amount = (prev_groups.get("pick", {}).get("amount") or 0) + (
+            prev_groups.get("check", {}).get("amount") or 0
+        )
+        rows_data = [
+            ("拣货组", groups["pick"], prev_groups.get("pick") or {}),
+            ("复核组", groups["check"], prev_groups.get("check") or {}),
+            ("合计", {
+                "rows": data["totals"]["rows"],
+                "pick_rows": data["totals"]["pick_rows"],
+                "check_rows": data["totals"]["check_rows"],
+                "hours": data["totals"]["hours"],
+                "rate": data["totals"]["rate"],
+                "people": data["totals"]["people"],
+                "days": data["coverage"]["days"],
+                "amount": data["totals"]["amount"],
+            }, {"rows": prev_total_rows, "amount": prev_total_amount}),
+        ]
+        current_row = 7
+        for label, group, prev in rows_data:
+            values = [
+                label, group["rows"], group["pick_rows"], group["check_rows"],
+                group["hours"], group["rate"], group["people"], group["days"],
+            ]
+            if with_amount:
+                values.append(group["amount"])
+            prev_rows = prev.get("rows") or 0
+            values.append(prev_rows)
+            if with_amount:
+                values.append(prev.get("amount") if prev.get("amount") is not None else None)
+            values.append(((group["rows"] - prev_rows) / prev_rows) if prev_rows else None)
+            amount_col = 9 if with_amount else None
+            prev_amount_col = 10 if with_amount else None
+            delta_col = len(values)
+            for col, value in enumerate(values, 1):
+                cell = ws.cell(row=current_row, column=col, value=value)
+                if col in (2, 3, 4, 7, 8):
+                    cell.number_format = int_fmt
+                elif col == 5:
+                    cell.number_format = "0.00"
+                elif col == 6:
+                    cell.number_format = "0.0"
+                elif amount_col and col == amount_col:
+                    cell.number_format = money_fmt
+                elif prev_amount_col and col == prev_amount_col:
+                    cell.number_format = money_fmt
+                elif col == delta_col:
+                    cell.number_format = pct_fmt
+            current_row += 1
+        widths(ws, {"A": 12, "B": 12, "C": 12, "D": 12, "E": 13, "F": 16,
+                    "G": 10, "H": 10, "I": 16, "J": 13, "K": 13, "L": 10})
+        ws.freeze_panes = "A7"
+
+        ws2 = wb.create_sheet("每人明细")
+        head2 = ["分组", "人员", "拣货行", "拣货工时", "拣货人效", "拣货金额(元)",
+                 "复核行", "复核工时", "复核人效", "复核金额(元)", "出勤天数", "合计行", "合计金额(元)"]
+        if not with_amount:
+            head2 = [h for h in head2 if "金额" not in h]
+        header(ws2, 1, head2)
+        row_no = 2
+        for person in data["people"]:
+            values = [
+                "拣货组" if person["group"] == "pick" else "复核组",
+                person["person"], person["pick_rows"], person["pick_hours"], person["pick_rate"],
+                person["pick_amount"], person["check_rows"], person["check_hours"], person["check_rate"],
+                person["check_amount"], person["days"], person["rows"], person["amount"],
+            ]
+            values = [
+                value for idx, value in enumerate(values)
+                if with_amount or idx not in (5, 9, 12)
+            ]
+            for col, value in enumerate(values, 1):
+                cell = ws2.cell(row=row_no, column=col, value=value)
+                if "金额" in head2[col - 1]:
+                    cell.number_format = money_fmt
+                elif "人效" in head2[col - 1]:
+                    cell.number_format = "0.0"
+                elif "工时" in head2[col - 1]:
+                    cell.number_format = "0.00"
+                elif col in (3, 7, 11, 12):
+                    cell.number_format = int_fmt
+            row_no += 1
+        widths(ws2, {"A": 10, "B": 12, "C": 10, "D": 11, "E": 11, "F": 15,
+                     "G": 10, "H": 11, "I": 11, "J": 15, "K": 10, "L": 10, "M": 15})
+        ws2.freeze_panes = "A2"
+
+        ws3 = wb.create_sheet("每日明细")
+        head3 = ["日期", "拣货组行数", "其中拣货", "其中复核"]
+        if with_amount:
+            head3.append("拣货组金额(元)")
+        head3.extend(["复核组行数", "其中拣货", "其中复核"])
+        if with_amount:
+            head3.append("复核组金额(元)")
+        header(ws3, 1, head3)
+        row_no = 2
+        for day in data["daily"]:
+            values = [day["date"], day["pick"]["rows"], day["pick"]["pick_rows"], day["pick"]["check_rows"]]
+            if with_amount:
+                values.append(day["pick"]["amount"])
+            values.extend([
+                day["check"]["rows"], day["check"]["pick_rows"], day["check"]["check_rows"],
+            ])
+            if with_amount:
+                values.append(day["check"]["amount"])
+            for col, value in enumerate(values, 1):
+                cell = ws3.cell(row=row_no, column=col, value=value)
+                if "金额" in head3[col - 1]:
+                    cell.number_format = money_fmt
+                elif col > 1:
+                    cell.number_format = int_fmt
+            row_no += 1
+        widths(ws3, {"A": 12, "B": 12, "C": 10, "D": 10, "E": 15,
+                     "F": 12, "G": 10, "H": 10, "I": 15})
+        ws3.freeze_panes = "A2"
+
+        buffer = _io.BytesIO()
+        wb.save(buffer)
+        body = buffer.getvalue()
+        filename = "人工作业量汇总_%s_%s.xlsx" % (
+            data["range"]["start"], data["range"]["clipped_end"]
+        )
+        db.audit(
+            self.conn, self.user, self.client_ip(), "labor.export", data["range"]["label"],
+            "period=%s offset=%s" % (period, offset),
+        )
+        self._send(
+            200, body,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
+        )
+

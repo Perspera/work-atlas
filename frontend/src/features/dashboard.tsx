@@ -73,11 +73,17 @@ export function paletteFor(spec?: Record<string, unknown>): string[] | null {
 }
 
 /** 人效类指标：值是「行/小时」，按 1 位小数展示，不能套百分比。与旧版 web/app.js:2806-2826 一致。 */
-const PER_HOUR_METRICS = new Set(["pick_rate", "check_rate", "labor_rate"]);
+const PER_HOUR_METRICS = new Set([
+  "pick_rate", "check_rate", "labor_rate",
+  "pick_group_rate", "check_group_rate", "rate",
+]);
 
 /** 工时类指标：1 位小数 + h。 */
 const HOURS_METRICS = new Set([
   "labor_hours",
+  "hours",
+  "pick_group_hours",
+  "check_group_hours",
   "pick_hours",
   "check_hours",
   "cycle_avg",
@@ -168,6 +174,7 @@ function TableBody({ data }: { data: Extract<WidgetData, { kind: "series" }> }) 
 function SeriesBody({
   data,
   type,
+  stacked,
   palette,
   showValues,
   fontSize,
@@ -176,6 +183,7 @@ function SeriesBody({
 }: {
   data: Extract<WidgetData, { kind: "series" }>;
   type: string;
+  stacked?: boolean;
   palette?: string[] | null;
   showValues?: boolean;
   fontSize?: number;
@@ -260,6 +268,7 @@ function SeriesBody({
       series={data.series}
       height="100%"
       horizontal={horizontal}
+      stacked={stacked}
       palette={palette || undefined}
       showValues={showValues}
       fontSize={fontSize}
@@ -306,6 +315,7 @@ function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
 export function WidgetBody({
   type,
   data,
+  stacked,
   palette,
   showValues,
   title,
@@ -316,6 +326,7 @@ export function WidgetBody({
 }: {
   type: LayoutWidget["type"];
   data: WidgetData;
+  stacked?: boolean;
   palette?: string[] | null;
   showValues?: boolean;
   title?: string;
@@ -339,7 +350,9 @@ export function WidgetBody({
         <div className="kpi-sub">
           {trend !== null && data.prev_date && (
             <span className={trend >= 0 ? "kpi-up" : "kpi-down"}>
-              较 {String(data.prev_date).slice(5)} {trend >= 0 ? "▲" : "▼"} {pct(Math.abs(trend))}
+              较 {/^\d{4}-\d{2}-\d{2}$/.test(String(data.prev_date))
+                ? String(data.prev_date).slice(5)
+                : String(data.prev_date)} {trend >= 0 ? "▲" : "▼"} {pct(Math.abs(trend))}
             </span>
           )}
         </div>
@@ -365,6 +378,7 @@ export function WidgetBody({
       <SeriesBody
         data={data}
         type={type}
+        stacked={stacked}
         palette={palette}
         showValues={showValues}
         fontSize={fontSize}
@@ -376,6 +390,11 @@ export function WidgetBody({
   return null;
 }
 
+export interface WidgetContext {
+  period?: "week" | "month" | "quarter";
+  offset?: number;
+}
+
 export function WidgetCard({
   widget,
   date,
@@ -384,6 +403,7 @@ export function WidgetCard({
   fontSize,
   rowHeight,
   editable = false,
+  context,
 }: {
   widget: LayoutWidget;
   date: string;
@@ -394,13 +414,23 @@ export function WidgetCard({
   rowHeight?: number;
   /** 编辑器内：渲染拖拽手柄与操作按钮；只读页面不渲染任何编辑元素。 */
   editable?: boolean;
+  /** 汇总页的周期上下文；其他页面为空。 */
+  context?: WidgetContext;
 }) {
   const { data, isLoading, error } = useQuery({
-    queryKey: ["widget", widget.type, widget.id, date, mode, widget.spec],
+    queryKey: ["widget", widget.type, widget.id, date, mode, widget.spec, context],
     queryFn: () =>
       api<WidgetData>("/api/widget", {
         method: "POST",
-        body: { widget_type: widget.type, date, spec: widget.spec, text: widget.text, mode },
+        body: {
+          widget_type: widget.type,
+          date,
+          spec: widget.spec,
+          text: widget.text,
+          mode,
+          ...(context?.period ? { period: context.period } : {}),
+          ...(typeof context?.offset === "number" ? { offset: context.offset } : {}),
+        },
       }),
   });
   const appearance = sanitizeAppearance(widget.appearance);
@@ -422,6 +452,7 @@ export function WidgetCard({
     <WidgetBody
       type={widget.type}
       data={data}
+      stacked={widget.spec?.stacked === true}
       palette={palette}
       showValues={showValues}
       title={widget.title}
@@ -485,6 +516,7 @@ export function WidgetGrid({
   mode = "live",
   rowHeight = GRID_ROW_HEIGHT,
   fontSize,
+  context,
 }: {
   layout: Layout;
   date: string;
@@ -492,6 +524,7 @@ export function WidgetGrid({
   rowHeight?: number;
   /** 图表内文字字号（ECharts 画布渲染，需显式传入才能放大）；组件外观字号优先。 */
   fontSize?: number;
+  context?: WidgetContext;
 }) {
   const widgets = layout.widgets || [];
   if (!widgets.length) return <Empty text="这个页面还没有组件" />;
@@ -501,7 +534,8 @@ export function WidgetGrid({
     <div className="widget-grid" style={{ position: "relative", height: gridCanvasHeight(rows, rowHeight) }}>
       {widgets.map((widget) => (
         <div key={widget.id} className="widget-slot" style={gridItemStyle(widget, rowHeight)}>
-          <WidgetCard widget={widget} date={date} mode={mode} fontSize={fontSize} rowHeight={rowHeight} />
+          <WidgetCard widget={widget} date={date} mode={mode} fontSize={fontSize}
+            rowHeight={rowHeight} context={context} />
         </div>
       ))}
     </div>

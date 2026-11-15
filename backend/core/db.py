@@ -425,6 +425,23 @@ CREATE TABLE IF NOT EXISTS work_breaks (
   updated_at TEXT
 );
 
+-- 人工作业量人员分组：一人只能归一个组（pick=拣货组 / check=复核组）
+CREATE TABLE IF NOT EXISTS labor_group_members (
+  person TEXT PRIMARY KEY,           -- 与 ship_lines 的拣货人/复核人一致
+  group_key TEXT NOT NULL,           -- pick | check
+  note TEXT,
+  created_by INTEGER,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_labor_group_members_group ON labor_group_members(group_key);
+
+-- 库区显示名：只影响展示，不参与分组/筛选口径
+CREATE TABLE IF NOT EXISTS zone_names (
+  zone TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL,
+  updated_at TEXT
+);
+
 -- 扫描文件归档：每个源文件路径只保留最新一版（原文件副本 + 行数据快照）
 CREATE TABLE IF NOT EXISTS source_archive (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
