@@ -15,7 +15,24 @@ const { deliverNameForDate } = require('./download_wms');
 
 function serveFixture() {
   return new Promise((resolve) => {
+    const uploads = [];
     const server = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/ingest/upload') {
+        const chunks = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => {
+          const name = decodeURIComponent(req.headers['x-file-name'] || '');
+          const size = Buffer.concat(chunks).length;
+          uploads.push({ name, size });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            ok: true, queued: false, name, size,
+            report: { imported: 1, updated: 0, skipped: 0, errors: [] },
+            source_file: { name, rows: 1, status: 'ok', error: null }
+          }));
+        });
+        return;
+      }
       if (req.url === '/' || req.url.startsWith('/test_fixture')) {
         const html = fs.readFileSync(path.join(ROOT, 'test_fixture.html'));
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -25,7 +42,7 @@ function serveFixture() {
         res.end('not found');
       }
     });
-    server.listen(0, '127.0.0.1', () => resolve(server));
+    server.listen(0, '127.0.0.1', () => resolve({ server, uploads }));
   });
 }
 
@@ -46,7 +63,7 @@ function runDownload(configPath, date) {
 
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wms-download-test-'));
-  const server = await serveFixture();
+  const { server, uploads } = await serveFixture();
   const port = server.address().port;
   const config = {
     url: `http://127.0.0.1:${port}/test_fixture.html`,
@@ -59,9 +76,16 @@ function runDownload(configPath, date) {
     archiveDir: path.join(tmp, 'downloads'),
     logDir: path.join(tmp, 'logs'),
     profileDir: path.join(tmp, 'profile'),
+    secretsFile: path.join(tmp, 'secrets.local.json'),
     keepDownloadCopy: true,
     retries: 0,
     timeoutMs: 30000,
+    serverSync: {
+      transport: 'http',
+      url: `http://127.0.0.1:${port}`,
+      required: true,
+      timeoutMs: 10000
+    },
     login: {
       username: '#username',
       password: '#password',
@@ -86,7 +110,8 @@ function runDownload(configPath, date) {
   };
   const configPath = path.join(tmp, 'wms.config.json');
   fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
-  fs.writeFileSync(path.join(tmp, 'secrets.local.json'), JSON.stringify({ username: 'demo', password: 'Demo12345' }), 'utf8');
+  fs.writeFileSync(path.join(tmp, 'secrets.local.json'),
+    JSON.stringify({ username: 'demo', password: 'Demo12345', dashboardToken: 'test-token' }), 'utf8');
 
   const deliverDir = path.join(tmp, 'deliver');
   const archiveDir = path.join(tmp, 'downloads');
@@ -128,6 +153,8 @@ function runDownload(configPath, date) {
     check('留档目录按查询日期归档',
       fs.existsSync(path.join(archiveDir, '2026-11-05', '出库测试-2026-11-05.csv')),
       fs.existsSync(archiveDir) ? fs.readdirSync(archiveDir).join(',') : 'missing');
+    check('正常交付后上传服务器',
+      uploads.some((item) => item.name === '出库测试-2026-11-05.csv'), JSON.stringify(uploads));
 
     // 第二轮：查询 2026-11-03；不能覆盖 11-05 的文件
     const other = await runDownload(configPath, '2026-11-03');
@@ -148,6 +175,26 @@ function runDownload(configPath, date) {
       check('11-05 文件内容仍是 11-05', fs.readFileSync(first, 'utf8').includes('2026-11-05'));
     }
     check('没有出现带导出日期的交付名', !after.some((x) => x.includes('2026-11-04')), after.join(','));
+
+    // 交付目录目标被占用/不可写（Excel 打开时 Windows 会返回 EBUSY）：
+    // 本地交付可降级（跳过、留档照做、服务器照传），不能让整轮任务失败
+    const blockedDay = '2026-11-02';
+    const blockedTarget = path.join(deliverDir, `出库测试-${blockedDay}.csv`);
+    fs.mkdirSync(blockedTarget); // 用同名目录模拟“目标文件不可覆盖”
+    try {
+      const blocked = await runDownload(configPath, blockedDay);
+      console.log(blocked.stdout.split('\n').filter((x) => x.includes('警告') || x.includes('提示')).join('\n'));
+      check('交付失败不判整轮失败', blocked.code === 0, 'code=' + blocked.code);
+      check('交付失败给出可读警告', /本地交付失败/.test(blocked.stdout), (blocked.stdout || '').slice(-600));
+      check('交付失败仍上传服务器', uploads.some((item) => item.name === `出库测试-${blockedDay}.csv`),
+        JSON.stringify(uploads));
+      check('交付失败不影响本地留档',
+        fs.existsSync(path.join(archiveDir, blockedDay, `出库测试-${blockedDay}.csv`)),
+        fs.existsSync(archiveDir) ? fs.readdirSync(archiveDir).join(',') : 'missing');
+      check('被占用的目标未被破坏', fs.statSync(blockedTarget).isDirectory());
+    } finally {
+      fs.rmdirSync(blockedTarget);
+    }
 
     // 空数据页：不交付、非 0 退出
     const emptyResult = await runDownload(configPath, '1900-01-01');

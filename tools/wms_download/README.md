@@ -126,6 +126,7 @@ run_wms_download.bat --yesterday
 - `keepDownloadCopy`：在 `downloads/<查询日期>/` 按查询日期命名的文件留一份副本（留档根目录可用 `archiveDir` 改，默认 `downloads`）。
 - `validation.requiredHeaders`：校验 Excel/CSV 必需表头；不通过不会交付。
 - 同一查询日期文件已存在：`overwriteDeliver: true`（默认）就地覆盖更新；`false` 时追加 `-HHMMSS` 另存，不覆盖。
+- **交付目录里的同名文件被占用时（例如同事正用 Excel/WPS 打开）**：Windows 不允许覆盖，脚本会重试几次；仍被占用则**跳过本地交付、照常上传服务器入库**，并在 `run.log` 留一行「警告：本地交付失败…」，不会让整轮任务失败。关闭占用后下一轮（默认 10 分钟）自动覆盖。
 
 ## 5.1 把文件送到服务器（serverSync）
 
@@ -261,3 +262,4 @@ node test_local.js
 - 本脚本面向**已授权的内部系统**；账号密码只放本机受限文件。
 - 页面改版导致选择器失效时，重跑 `setup_capture.js` 并更新配置，不改主脚本。
 - 下载失败不会把半截文件放入看板数据目录；失败现场会留截图/HTML 供排查。
+- 交付目录里有文件被 Excel/WPS 打开时，本地那份本轮不会更新（日志有「警告：本地交付失败」），但服务器入库不受影响；关掉文件后下一轮自动补上。交付目录只是本地留档，看板数据以服务器上传为准。

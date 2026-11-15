@@ -156,6 +156,24 @@ function singleInstanceLock() {
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
+// 交付目录里的同名文件可能正被 Excel/WPS 打开（Windows 对已打开文件返回 EBUSY/EPERM）。
+// 这类占用通常是暂时的：先重试几次；仍失败时由调用方降级为「跳过本地交付、继续上传服务器」。
+const COPY_LOCK_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
+
+async function copyFileWithRetry(src, dst, attempts = 3) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      fs.copyFileSync(src, dst);
+      return;
+    } catch (error) {
+      if (!COPY_LOCK_CODES.has(error.code) || attempt >= attempts) throw error;
+      const waitMs = 500 * attempt;
+      log(`目标文件被占用，${waitMs}ms 后重试（${attempt}/${attempts - 1}）：${path.basename(dst)}`);
+      await sleep(waitMs);
+    }
+  }
+}
+
 async function waitForAny(page, selectors, timeout) {
   const list = (selectors || []).filter(Boolean);
   const deadline = Date.now() + timeout;
@@ -898,18 +916,54 @@ async function downloadFlow(config, args, secrets) {
       const stamp = nowText().slice(11, 19).replace(/:/g, '');
       target = path.join(deliverDir, `${path.parse(targetName).name}-${stamp}${path.extname(targetName)}`);
     }
-    fs.copyFileSync(downloaded, target);
-    log(`交付文件名：${path.basename(target)}（WMS 原名：${wmsName}）`);
-    log(`已交付：${target}`);
+    let delivered = false;
+    let deliveryError = null;
+    try {
+      await copyFileWithRetry(downloaded, target);
+      delivered = true;
+      log(`交付文件名：${path.basename(target)}（WMS 原名：${wmsName}）`);
+      log(`已交付：${target}`);
+    } catch (error) {
+      // 交付目录只是本地留档：被 Excel/WPS 占用的文件不该拖垮整轮（进看板靠的是服务器上传）。
+      deliveryError = error;
+      log(`警告：本地交付失败，目标文件可能正被 Excel/WPS 打开：${target}`);
+      log(`警告：${error.message}`);
+      log('警告：本轮跳过本地交付，仍继续上传服务器；关闭占用文件后下一轮会自动覆盖。');
+    }
     if (keepCopy) {
       const archiveRoot = resolvePath(config.archiveDir || 'downloads', ROOT);
       const archiveDir = path.join(archiveRoot, date);
       ensureDir(archiveDir);
-      fs.copyFileSync(downloaded, path.join(archiveDir, path.basename(target)));
+      try {
+        await copyFileWithRetry(downloaded, path.join(archiveDir, path.basename(target)));
+      } catch (error) {
+        log(`警告：本地留档副本写入失败：${error.message}`);
+      }
+    }
+    // 上传用本地暂存副本（文件名与交付名一致）：交付目录被占用或网络盘读不到时也不影响入库
+    let uploadFile = target;
+    try {
+      uploadFile = path.join(downloadDir, path.basename(target));
+      fs.copyFileSync(downloaded, uploadFile);
+    } catch (error) {
+      uploadFile = downloaded;
+      log(`警告：暂存上传副本失败，直接上传下载文件：${error.message}`);
     }
     // 交付目录若是网络盘/本机目录，服务器扫不到，再推一份到服务器数据源目录
-    const sync = await pushToServer(target, config, 'deliver');
-    return { date, file: target, wmsName, size: stat.size, source: downloaded, sync };
+    const sync = await pushToServer(uploadFile, config, 'deliver');
+    if (deliveryError) {
+      if (sync && sync.synced) {
+        log('提示：本轮已上传服务器，看板数据不受影响；仅交付目录里那份没更新。');
+      } else {
+        // 没有服务器通道时本地交付就是唯一出口，交付失败必须算失败
+        fail(`本地交付失败，服务器同步也未完成，本轮数据未送达：${deliveryError.message}`, 4);
+      }
+    }
+    return {
+      date, file: target, delivered,
+      deliveryError: deliveryError ? deliveryError.message : null,
+      wmsName, size: stat.size, source: downloaded, sync
+    };
   } catch (error) {
     await captureFailure(currentPage, error.message);
     throw error;
