@@ -57,6 +57,7 @@ from api.startup import (
     ensure_page_layouts_v9,
     ensure_personal_erp_widgets,
     ensure_personal_page_layouts,
+    ensure_zone_progress_widgets,
     flag_default_passwords,
     scanner_loop,
 )
@@ -630,6 +631,10 @@ def main(argv):
     ensure_personal_erp_widgets(conn)
     ensure_personal_page_layouts(conn)
     ensure_chart_colors(conn)
+    try:
+        ensure_zone_progress_widgets(conn)
+    except Exception:  # noqa: BLE001
+        log_line("库区作业进度升级失败\n%s" % traceback.format_exc())
     try:
         ensure_erp_detail_filters(conn)
     except Exception:  # noqa: BLE001

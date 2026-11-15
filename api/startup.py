@@ -78,6 +78,52 @@ def ensure_chart_colors(conn):
     if updated:
         log_line("单系列图表配色补齐：%d 个看板" % updated)
 
+def ensure_zone_progress_widgets(conn):
+    """一次性把导航页里库存的「库区分布」柱图升级成「库区作业进度」。
+
+    只匹配库存签名：bar + orders + dimension=zone + metrics 恰为 ["rows"]；
+    只处理导航页看板（page_key 非空），自定义专题看板与示例看板不动。
+    升级为「已登记 / 已拣货 / 已复核」三序列，横向分组柱并默认关掉数值标签
+    （窄卡里 15 个标签会糊成一片，数值看 tooltip）。
+    """
+    if db.get_meta(conn, "zone_progress_v1") == "1":
+        return 0
+    updated = []
+    for row in conn.execute(
+        "SELECT id, page_key, layout_json FROM dashboards WHERE page_key IS NOT NULL"
+    ).fetchall():
+        try:
+            layout = json.loads(row["layout_json"] or "{}")
+        except ValueError:
+            continue
+        changed = False
+        for widget in layout.get("widgets") or []:
+            if widget.get("type") != "bar":
+                continue
+            spec = widget.get("spec") or {}
+            if spec.get("dataset") != "orders" or spec.get("dimension") != "zone":
+                continue
+            if spec.get("metrics") != ["rows"]:
+                continue
+            spec["metrics"] = ["rows", "picked", "checked"]
+            spec["orientation"] = "horizontal"
+            spec["show_values"] = False
+            widget["spec"] = spec
+            if (widget.get("title") or "") == "库区分布":
+                widget["title"] = "库区作业进度"
+            changed = True
+            updated.append((row["page_key"] or "dash%d" % row["id"], widget.get("id")))
+        if changed:
+            conn.execute(
+                "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+                (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+            )
+    db.set_meta(conn, "zone_progress_v1", "1")
+    if updated:
+        log_line("库区作业进度升级：%d 个组件" % len(updated))
+        db.audit(conn, None, "", "layout.zone_progress", "layout", json.dumps(updated, ensure_ascii=False))
+    return len(updated)
+
 def ensure_erp_detail_filters(conn):
     """一次性修复历史布局里 erp_detail 组件丢失的 filter.erp_status。"""
     if db.get_meta(conn, "erp_filter_repair_v1") == "1":
