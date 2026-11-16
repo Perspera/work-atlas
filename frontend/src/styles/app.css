@@ -499,6 +499,20 @@ body.screen-mode .kpi-sub { font-size: 12px; }
   white-space: pre-wrap; word-break: break-word; margin: 0;
 }
 
+/* WMS 多任务卡片 */
+.wms-tasks { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }
+.wms-task { border: 1px solid var(--rule); border-radius: 8px; padding: 12px; background: #fbfcfd; }
+.wms-task-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.wms-task-name { max-width: 260px; font-weight: 600; }
+.wms-task .grid { margin-bottom: 8px; }
+.wms-task-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  border-top: 1px dashed var(--rule); padding-top: 8px;
+}
+@media (max-width: 760px) {
+  .wms-task-name { max-width: 100%; width: 100%; }
+}
+
 /* 表格列宽 / 动力电池未完成标红 */
 .tbl.fixed-cols { table-layout: fixed; }
 .tbl.fixed-cols td, .tbl.fixed-cols th { overflow: hidden; text-overflow: ellipsis; }

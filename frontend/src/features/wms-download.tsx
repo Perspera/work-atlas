@@ -6,73 +6,114 @@ import { num } from "../lib/format";
 import { queryClient } from "../lib/query";
 import { hasPerm, useApp } from "../lib/store";
 import { Empty, Loading, Modal, Panel } from "../components/ui";
+import { PageConfigModal, TaskCard } from "./wms-task";
+import { toTaskConfig, WmsConfig, WmsLastRun, WmsState, WmsTaskConfig } from "./wms-types";
 
-interface WmsSchedule {
-  mode?: string;
-  intervalMinutes?: number;
-  startTime?: string;
-  endTime?: string;
-  times?: string[];
+interface WmsForm {
+  url: string;
+  deliverDir: string;
+  tasks: WmsTaskConfig[];
 }
 
-interface WmsServerSync {
-  enabled?: boolean;
-  transport?: string;
-  url?: string;
-  target?: string;
-  remoteDir?: string;
-  required?: boolean;
+const DEFAULT_MENU = "出库流程节点时间跟踪";
+
+function toForm(cfg: WmsConfig): WmsForm {
+  const fallbackMenu = cfg.tasks?.[0]?.page?.menuItemText || DEFAULT_MENU;
+  const rawTasks = cfg.tasks && cfg.tasks.length
+    ? cfg.tasks
+    : [{
+      id: "default",
+      name: "默认任务",
+      enabled: true,
+      page: { menuItemText: fallbackMenu },
+      dateMode: cfg.dateMode || "today",
+      fixedDate: cfg.fixedDate || "",
+      relativeDays: cfg.relativeDays ?? 0,
+      schedule: cfg.schedule || {},
+    }];
+  return {
+    url: cfg.url || "",
+    deliverDir: cfg.deliverDir || "",
+    tasks: rawTasks.map((task, index) => toTaskConfig(task, index, fallbackMenu)),
+  };
 }
 
-interface WmsIngest {
-  configured?: boolean;
-  created_at?: string;
-  last_upload_at?: string;
-  last_upload_name?: string;
+function nextTaskId(tasks: WmsTaskConfig[]): string {
+  let index = tasks.length + 1;
+  const used = new Set(tasks.map((task) => task.id));
+  while (used.has(`task-${index}`)) index += 1;
+  return `task-${index}`;
 }
 
-interface WmsConfig {
-  url?: string;
-  dateMode?: string;
-  fixedDate?: string;
-  relativeDays?: number;
-  deliverDir?: string;
-  loginMode?: string;
-  schedule?: WmsSchedule;
-  serverSync?: WmsServerSync;
+const TASK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+const TIME_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+function minutesOf(value: string): number {
+  const [hour, minute] = value.split(":").map(Number);
+  return hour * 60 + minute;
 }
 
-interface WmsTask {
-  installed?: boolean;
-  enabled?: boolean;
-  nextRun?: string | null;
-  needs_reinstall?: boolean;
-  lastResult?: string | number | null;
+function nextDailyTime(tasks: WmsTaskConfig[]): string {
+  const used = new Set<string>();
+  tasks.forEach((task) => {
+    if (task.schedule?.mode === "daily") {
+      (task.schedule.times || []).forEach((time) => used.add(time));
+    }
+  });
+  let minutes = 21 * 60 + 30;
+  while (used.has(`${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`)) {
+    minutes += 10;
+    if (minutes >= 23 * 60 + 60) {
+      minutes = 21 * 60 + 30;
+      break;
+    }
+  }
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
-interface WmsLastRun {
-  running?: boolean;
-  exitCode?: number | null;
-  startedAt?: string;
+function taskProblem(task: WmsTaskConfig): string | null {
+  const label = `任务「${task.name.trim() || task.id}」`;
+  if (!TASK_ID_RE.test(task.id)) return `${label} 的 id 不合法（只能用小写字母、数字、-、_）`;
+  if (!task.name.trim()) return `${label} 的任务名不能为空`;
+  if (!task.page?.menuItemText?.trim() && !task.page?.queryUrl?.trim()) {
+    return `${label} 需要填写页面菜单或页面地址`;
+  }
+  if (task.dateMode === "fixed" && !/^\d{4}-\d{2}-\d{2}$/.test(task.fixedDate || "")) {
+    return `${label} 的固定日期格式应为 YYYY-MM-DD`;
+  }
+  const schedule = task.schedule || {};
+  if (schedule.mode === "daily") {
+    const times = (schedule.times || []).filter(Boolean);
+    if (!times.length || times.length > 10) return `${label} 需要 1–10 个每天时间点`;
+    const bad = times.find((time) => !TIME_RE.test(time));
+    if (bad) return `${label} 的时间点「${bad}」格式不正确（HH:MM）`;
+  } else {
+    const interval = Number(schedule.intervalMinutes ?? 10);
+    if (!Number.isInteger(interval) || interval < 1 || interval > 1440) {
+      return `${label} 的间隔分钟需为 1–1440`;
+    }
+    const start = schedule.startTime || "08:00";
+    const end = schedule.endTime || "21:00";
+    if (!TIME_RE.test(start) || !TIME_RE.test(end)) return `${label} 的开始/结束时间格式不正确`;
+    if (minutesOf(end) <= minutesOf(start)) return `${label} 的结束时间必须晚于开始时间`;
+  }
+  return null;
 }
 
-interface WmsState {
-  config: WmsConfig;
-  task: WmsTask;
-  host?: { windows?: boolean };
-  ingest?: WmsIngest;
-  lastRun: WmsLastRun;
-  lastSummary?: string | null;
-  latest?: { file?: { name?: string; rows?: number; imported_at?: string } } | null;
-  logs?: { run?: string } | null;
+function validateForm(form: WmsForm): string | null {
+  if (!form.url.trim()) return "请填写 WMS 地址";
+  if (!/^https?:\/\//i.test(form.url.trim())) return "WMS 地址必须以 http:// 或 https:// 开头";
+  if (!form.deliverDir.trim()) return "请填写下载目录";
+  if (!form.tasks.length) return "至少需要一个下载任务";
+  const ids = new Set<string>();
+  for (const task of form.tasks) {
+    const problem = taskProblem(task);
+    if (problem) return problem;
+    if (ids.has(task.id)) return `任务 id「${task.id}」重复`;
+    ids.add(task.id);
+  }
+  return null;
 }
-
-const DATE_MODES: [string, string][] = [
-  ["today", "今天"],
-  ["yesterday", "昨天"],
-  ["fixed", "固定日期"],
-  ["relative", "相对今天"],
-];
 
 function statusText(data: WmsState): string {
   if (data.host && data.host.windows === false) {
@@ -81,9 +122,12 @@ function statusText(data: WmsState): string {
     return parts.join(" · ");
   }
   const task = data.task || {};
+  const tasks = task.tasks || [];
   const last = data.lastRun || {};
-  const parts: string[] = [];
-  parts.push(task.installed ? (task.enabled ? "定时：已启用" : "定时：已暂停") : "定时：未安装");
+  const parts: string[] = [`${tasks.length} 个任务`];
+  if (task.legacy) parts.push("旧任务待清理");
+  const installed = tasks.filter((item) => item.installed).length;
+  parts.push(`已安装 ${installed}`);
   if (task.nextRun) parts.push("下次 " + task.nextRun);
   if (last.running) parts.push("当前运行中");
   else if (last.exitCode === 0) parts.push("最近：成功");
@@ -93,52 +137,6 @@ function statusText(data: WmsState): string {
   if (task.needs_reinstall) parts.push("启动器缺失，请重新应用定时任务");
   if (data.latest && data.latest.file) parts.push("最近文件 " + (data.latest.file.imported_at || ""));
   return parts.join(" · ");
-}
-
-interface WmsForm {
-  url: string;
-  deliverDir: string;
-  dateMode: string;
-  fixedDate: string;
-  relativeDays: string;
-  scheduleMode: string;
-  times: string;
-  intervalMinutes: string;
-  startTime: string;
-  endTime: string;
-}
-
-function toForm(cfg: WmsConfig): WmsForm {
-  const schedule = cfg.schedule || {};
-  return {
-    url: cfg.url || "",
-    deliverDir: cfg.deliverDir || "",
-    dateMode: cfg.dateMode || "today",
-    fixedDate: cfg.fixedDate || "",
-    relativeDays: String(cfg.relativeDays ?? 0),
-    scheduleMode: schedule.mode === "daily" ? "daily" : "interval",
-    times: (schedule.times && schedule.times.length ? schedule.times : ["08:30"]).join(","),
-    intervalMinutes: String(schedule.intervalMinutes ?? 10),
-    startTime: schedule.startTime || "08:00",
-    endTime: schedule.endTime || "21:00",
-  };
-}
-
-function collect(form: WmsForm) {
-  return {
-    url: form.url.trim(),
-    dateMode: form.dateMode,
-    fixedDate: form.fixedDate,
-    relativeDays: Number(form.relativeDays) || 0,
-    deliverDir: form.deliverDir.trim(),
-    schedule: {
-      mode: form.scheduleMode,
-      intervalMinutes: Number(form.intervalMinutes) || 10,
-      startTime: form.startTime || "08:00",
-      endTime: form.endTime || "21:00",
-      times: (form.times || "08:30").split(",").map((item) => item.trim()).filter(Boolean),
-    },
-  };
 }
 
 export default function WmsPanel() {
@@ -165,6 +163,7 @@ export default function WmsPanel() {
   const [logsOpen, setLogsOpen] = useState(false);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [token, setToken] = useState("");
+  const [pageIndex, setPageIndex] = useState<number | null>(null);
 
   const logs = useQuery({
     queryKey: ["wms-logs"],
@@ -175,11 +174,82 @@ export default function WmsPanel() {
   const setField = (patch: Partial<WmsForm>) =>
     setForm((prev) => (prev ? { ...prev, ...patch } : prev));
 
-  const saveConfig = async (silent: boolean) => {
+  const updateTask = (index: number, patch: Partial<WmsTaskConfig>) => {
+    setForm((prev) => prev
+      ? { ...prev, tasks: prev.tasks.map((task, i) => (i === index ? { ...task, ...patch } : task)) }
+      : prev);
+  };
+
+  const updateSchedule = (index: number, patch: Partial<WmsTaskConfig["schedule"]>) => {
+    setForm((prev) => prev
+      ? {
+        ...prev,
+        tasks: prev.tasks.map((task, i) => (i === index ? { ...task, schedule: { ...task.schedule, ...patch } } : task)),
+      }
+      : prev);
+  };
+
+  const addTask = () => {
     if (!form) return;
-    await api<WmsState>("/api/wms-download/config", { method: "PUT", body: collect(form) });
+    const fallbackMenu = form.tasks[0]?.page?.menuItemText || DEFAULT_MENU;
+    const id = nextTaskId(form.tasks);
+    const task = toTaskConfig({
+      id,
+      name: `任务 ${form.tasks.length + 1}`,
+      enabled: true,
+      page: { menuItemText: fallbackMenu },
+      dateMode: "today",
+      fixedDate: "",
+      relativeDays: 0,
+      schedule: {
+        mode: "daily",
+        times: [nextDailyTime(form.tasks)],
+        intervalMinutes: 10,
+        startTime: "08:00",
+        endTime: "21:00",
+      },
+    }, form.tasks.length, fallbackMenu);
+    setField({ tasks: [...form.tasks, task] });
+  };
+
+  const removeTask = (index: number) => {
+    if (!form) return;
+    if (form.tasks.length <= 1) {
+      toast("至少保留一个下载任务", "warn");
+      return;
+    }
+    const task = form.tasks[index];
+    if (!window.confirm(`确定删除任务「${task.name || task.id}」？保存配置后生效。`)) return;
+    setField({ tasks: form.tasks.filter((_, i) => i !== index) });
+  };
+
+  const saveConfig = async (silent: boolean): Promise<WmsState> => {
+    if (!form) throw new Error("表单尚未加载");
+    const problem = validateForm(form);
+    if (problem) throw new Error(problem);
+    const formIds = form.tasks.map((task) => task.id).sort().join(",");
+    const saved = await api<WmsState>("/api/wms-download/config", {
+      method: "PUT",
+      body: {
+        url: form.url.trim(),
+        deliverDir: form.deliverDir.trim(),
+        tasks: form.tasks.map((task) => ({
+          ...task,
+          name: task.name.trim() || task.id,
+          page: {
+            ...(task.page || {}),
+            menuItemText: (task.page?.menuItemText || "").trim(),
+          },
+        })),
+      },
+    });
+    const savedIds = (saved.config?.tasks || []).map((task) => task.id).sort().join(",");
+    if (saved.config?.schema !== 2 || savedIds !== formIds) {
+      throw new Error("看板后端未加载多任务版本（配置未保存），请重启看板服务后再试");
+    }
     if (!silent) toast("WMS 配置已保存", "ok");
     void state.refetch();
+    return saved;
   };
 
   const onSave = async () => {
@@ -193,15 +263,17 @@ export default function WmsPanel() {
     }
   };
 
-  const applySchedule = async (action: "install" | "disable" | "remove") => {
+  const applySchedule = async (action: "install" | "remove") => {
     setBusy(true);
     try {
-      if (action === "install") await saveConfig(true);
+      if (action === "install") {
+        const saved = await saveConfig(true);
+        if (saved.config?.schema !== 2) {
+          throw new Error("看板后端未加载多任务版本（配置未保存），请重启看板服务后再试");
+        }
+      }
       await api<{ state?: WmsState }>("/api/wms-download/schedule", { method: "POST", body: { action } });
-      toast(
-        action === "install" ? "定时任务已启用" : action === "disable" ? "定时任务已暂停" : "定时任务已移除",
-        "ok",
-      );
+      toast(action === "install" ? "全部定时任务已应用" : "全部定时任务已移除", "ok");
       void state.refetch();
     } catch (error) {
       toast((error as Error).message, "err");
@@ -210,18 +282,31 @@ export default function WmsPanel() {
     }
   };
 
-  const onRemove = async () => {
-    if (!window.confirm("确定删除 WMS 定时任务？配置和已下载文件不受影响。")) return;
+  const onRemoveAll = async () => {
+    if (!window.confirm("确定移除全部 WMS 定时任务？配置和已下载文件不受影响。")) return;
     await applySchedule("remove");
   };
 
-  const runDownload = async () => {
+  const stopRun = async () => {
+    setBusy(true);
+    try {
+      await api("/api/wms-download/run/stop", { method: "POST" });
+      toast("已停止当前下载", "ok");
+      void state.refetch();
+    } catch (error) {
+      toast((error as Error).message, "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runDownload = async (task: WmsTaskConfig) => {
     if (!form) return;
     setBusy(true);
-    setHint("正在下载，请稍候…");
+    setHint(`正在下载「${task.name || task.id}」，请稍候…`);
     try {
       await saveConfig(true);
-      await api("/api/wms-download/run", { method: "POST", body: { date: "" } });
+      await api("/api/wms-download/run", { method: "POST", body: { date: "", taskId: task.id } });
       const deadline = Date.now() + 180000;
       let status: WmsLastRun | null = null;
       while (Date.now() < deadline) {
@@ -230,16 +315,22 @@ export default function WmsPanel() {
         status = run.run || {};
         if (!status.running) break;
         const started = Date.parse(status.startedAt || new Date().toISOString());
-        setHint(`正在下载（${Math.round((Date.now() - started) / 1000)}s）…`);
+        setHint(`正在下载「${task.name || task.id}」（${Math.round((Date.now() - started) / 1000)}s）…`);
       }
       if (status && status.running) {
         setHint("仍在运行，请稍后在日志查看");
         toast("下载仍在运行", "warn");
       } else if (status && status.exitCode === 0) {
-        setHint("已完成，正在扫描导入…");
-        await api("/api/scan", { method: "POST" }).catch(() => {});
+        const sync = state.data?.config?.serverSync;
+        const uploaded = Boolean(sync?.enabled && sync.transport === "http");
+        if (uploaded) {
+          setHint("已完成；文件已由下载机上传并即时入库，无需重复扫描");
+        } else {
+          setHint("已完成，正在扫描导入…");
+          await api("/api/scan", { method: "POST" }).catch(() => {});
+        }
         void queryClient.invalidateQueries();
-        toast("WMS 下载完成", "ok");
+        toast(`「${task.name || task.id}」下载完成`, "ok");
         void state.refetch();
       } else {
         setHint("失败，请查看日志");
@@ -293,9 +384,10 @@ export default function WmsPanel() {
   const task = data?.task || {};
   const latestFile = data?.latest?.file;
   const lastText = (data?.lastSummary || "").replace(/^\[[^\]]+\]\s*/, "");
-  const enabled = task.enabled;
-  // 下载/定时任务/同步都依赖本机 Windows 环境；线上 Linux 只能看状态
+  const taskStates = new Map((task.tasks || []).map((item) => [item.id, item]));
   const localHost = data?.host?.windows !== false;
+  const editable = canScan && localHost;
+  const installedAny = Boolean(task.installed || task.legacy);
 
   return (
     <>
@@ -345,89 +437,50 @@ export default function WmsPanel() {
             <div className="grid cols-2">
               <div className="field">
                 <label>WMS 地址</label>
-                <input className="input" value={form.url} disabled={!canScan}
+                <input className="input" value={form.url} disabled={!editable}
                   onChange={(event) => setField({ url: event.target.value })} />
               </div>
               <div className="field">
                 <label>下载目录</label>
-                <input className="input" value={form.deliverDir} disabled={!canScan}
+                <input className="input" value={form.deliverDir} disabled={!editable}
                   onChange={(event) => setField({ deliverDir: event.target.value })} />
               </div>
             </div>
-            <div className="grid cols-3">
-              <div className="field">
-                <label>查询日期</label>
-                <select className="select" value={form.dateMode} disabled={!canScan}
-                  onChange={(event) => setField({ dateMode: event.target.value })}>
-                  {DATE_MODES.map(([value, label]) => (
-                    <option key={value} value={value}>{label}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="field" style={{ display: form.dateMode === "fixed" ? "flex" : "none" }}>
-                <label>固定日期</label>
-                <input className="input" type="date" value={form.fixedDate} disabled={!canScan}
-                  onChange={(event) => setField({ fixedDate: event.target.value })} />
-              </div>
-              <div className="field" style={{ display: form.dateMode === "relative" ? "flex" : "none" }}>
-                <label>相对今天（天）</label>
-                <input className="input" type="number" min={-365} max={365} value={form.relativeDays}
-                  disabled={!canScan} onChange={(event) => setField({ relativeDays: event.target.value })} />
-              </div>
+
+            <div className="wms-tasks">
+              {form.tasks.map((item, index) => (
+                <TaskCard
+                  key={`${item.id}-${index}`}
+                  task={item}
+                  state={taskStates.get(item.id)}
+                  editable={editable}
+                  busy={busy}
+                  onChange={(patch) => updateTask(index, patch)}
+                  onScheduleChange={(patch) => updateSchedule(index, patch)}
+                  onRemove={() => removeTask(index)}
+                  onRun={() => void runDownload(item)}
+                  onEditPage={() => setPageIndex(index)}
+                />
+              ))}
             </div>
-            <div className="grid cols-2">
-              <div className="field">
-                <label>执行方式</label>
-                <select className="select" value={form.scheduleMode} disabled={!canScan}
-                  onChange={(event) => setField({ scheduleMode: event.target.value })}>
-                  <option value="interval">间隔执行</option>
-                  <option value="daily">每天固定时间</option>
-                </select>
-              </div>
-              <div className="field" style={{ display: form.scheduleMode === "daily" ? "flex" : "none" }}>
-                <label>每天时间点（逗号分隔）</label>
-                <input className="input" value={form.times} disabled={!canScan}
-                  onChange={(event) => setField({ times: event.target.value })} />
-              </div>
-            </div>
-            <div className="grid cols-3" style={{ display: form.scheduleMode === "interval" ? undefined : "none" }}>
-              <div className="field">
-                <label>间隔分钟</label>
-                <input className="input" type="number" min={1} max={1440} value={form.intervalMinutes}
-                  disabled={!canScan} onChange={(event) => setField({ intervalMinutes: event.target.value })} />
-              </div>
-              <div className="field">
-                <label>开始时间</label>
-                <input className="input" type="time" value={form.startTime} disabled={!canScan}
-                  onChange={(event) => setField({ startTime: event.target.value })} />
-              </div>
-              <div className="field">
-                <label>结束时间</label>
-                <input className="input" type="time" value={form.endTime} disabled={!canScan}
-                  onChange={(event) => setField({ endTime: event.target.value })} />
-              </div>
-            </div>
+
             <div className="toolbar" style={{ marginTop: 2 }}>
-              <button className="btn btn-primary" disabled={!canScan || !localHost || busy} onClick={() => void onSave()}>
+              <button className="btn" disabled={!editable || busy} onClick={addTask}>新增任务</button>
+              <button className="btn btn-primary" disabled={!editable || busy} onClick={() => void onSave()}>
                 保存配置
               </button>
-              <button className="btn" disabled={!canScan || !localHost || busy} onClick={() => void runDownload()}>
-                立即下载
+              <button className="btn" disabled={!editable || busy} onClick={() => void applySchedule("install")}>
+                应用全部任务
               </button>
-              <button className="btn" disabled={!canScan || !localHost || !cfg.serverSync?.enabled || busy}
+              <button className="btn btn-ghost" disabled={!editable || busy || !installedAny} onClick={() => void onRemoveAll()}>
+                移除全部任务
+              </button>
+              <button className="btn" disabled={!editable || !cfg.serverSync?.enabled || busy}
                 onClick={() => void syncNow()}>
                 补传服务器
               </button>
-              <button className="btn" disabled={!canScan || !localHost || busy} onClick={() => void applySchedule("install")}>
-                {enabled ? "更新定时任务" : "启用定时任务"}
-              </button>
-              <button className="btn" disabled={!canScan || !localHost || !task.installed || busy}
-                onClick={() => void applySchedule("disable")}>
-                暂停
-              </button>
-              <button className="btn btn-ghost" disabled={!canScan || !localHost || !task.installed || busy}
-                onClick={() => void onRemove()}>
-                移除任务
+              <button className="btn" disabled={!editable || !data.lastRun?.running || busy} onClick={() => void stopRun()}>
+                停止下载
               </button>
               <button className="btn btn-ghost" onClick={() => setLogsOpen(true)}>查看日志</button>
               <button className="btn btn-ghost" disabled={!canScan || busy}
@@ -439,6 +492,17 @@ export default function WmsPanel() {
           </>
         )}
       </Panel>
+
+      {pageIndex !== null && form?.tasks[pageIndex] && (
+        <PageConfigModal
+          task={form.tasks[pageIndex]}
+          onClose={() => setPageIndex(null)}
+          onSave={(page) => {
+            updateTask(pageIndex, { page });
+            setPageIndex(null);
+          }}
+        />
+      )}
 
       {tokenOpen && (
         <Modal

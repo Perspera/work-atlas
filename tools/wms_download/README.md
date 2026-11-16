@@ -32,7 +32,7 @@ copy wms.config.example.json wms.config.json
 copy secrets.local.example.json secrets.local.json
 ```
 
-编辑 `wms.config.json`：至少填写 `url`、`queryUrl`（可选）、`login.*`、`query.*`、`deliverDir`。
+编辑 `wms.config.json`：至少填写 `url`、`deliverDir`、`tasks[]`（每个任务的 `page.menuItemText` 或 `page.queryUrl`、`query.*`、`schedule`）。
 编辑 `secrets.local.json`：填写 WMS 账号密码。**不要把 secrets.local.json 发到聊天或提交到代码库。**
 
 ### 在一台新机器上部署（换机 / 加机器）
@@ -55,17 +55,18 @@ copy secrets.local.example.json secrets.local.json
      不需要在新机器上再生成；只有点“重置”才会换）。同一文件里也填 WMS 门户账号密码（`login.skip=true` 时可留空）。
 4. **跑一次可见模式**，让 profile 建立会话并确认选择器可用：
    ```bat
-   node download_wms.js --config wms.config.json --headed --today
+   node download_wms.js --config wms.config.json --headed --task today
    ```
    成功标志：日志出现「表头校验通过 / 已交付 / 已同步到服务器…入库 N 行」。
 5. **装定时任务**：
    ```bat
-   python install_task.py
+   python install_task.py --all
    ```
-   任务名默认 `WMS-Daily-Download`，按 `wms.config.json` 的 `schedule` 生效（当前：每天 08:00–21:00 每 10 分钟）。
-   立刻验证一次：`schtasks /Run /TN "WMS-Daily-Download"`，然后看 `logs\task.log`。
+   任务按 `wms.config.json` 的 `tasks[]` 逐个注册，名称为 `WMS-Download-<任务id>`（当前：`WMS-Download-today`、`WMS-Download-yesterday`）。
+   旧的单任务 `WMS-Daily-Download` 会在全部任务安装成功后自动清理。
+   立刻验证一次：`schtasks /Run /TN "WMS-Download-today"`，然后看 `logs\task.log`。
 6. **多台机器并存注意**
-   - 任务名相同会互相覆盖，第二台起请用 `python install_task.py --task WMS-Daily-Download-2` 换个名字。
+   - 任务名相同会互相覆盖；第二台机器请复制一份配置，把 `tasks[].id` 改成该机专属（如 `pc2-today`），再执行 `python install_task.py --all`。
    - 上传令牌是全公司一个，多台机器可以共用；但**同一台机器**不要并发跑两个实例（脚本有 `.wms_download.lock` 单实例锁）。
    - 多台机器都会往同一个 `/opt/work-atlas/share` 上传同名文件时，后到的覆盖先到的；服务器侧按内容 sha 判断，
      内容相同会直接跳过，不会重复入库。
@@ -118,6 +119,45 @@ run_wms_download.bat --yesterday
 
 > 交付文件名按查询日期落盘：默认 `yesterday` 时，每天更新的都是“昨天日期”那个文件；查询今天/固定日期时各日期文件独立，互不覆盖。
 
+## 4.1 多任务与多页面
+
+`wms.config.json` 的 `tasks[]` 可以配置多个下载任务，每个任务独立选择页面、日期方式和执行时间：
+
+```json
+"tasks": [
+  {
+    "id": "today",
+    "name": "今日出库节点",
+    "enabled": true,
+    "namePrefix": "",
+    "page": {
+      "menuItemText": "出库流程节点时间跟踪"
+    },
+    "dateMode": "today",
+    "schedule": { "mode": "interval", "intervalMinutes": 10, "startTime": "08:00", "endTime": "21:00" }
+  },
+  {
+    "id": "yesterday",
+    "name": "昨日出库节点",
+    "enabled": true,
+    "page": {
+      "menuItemText": "出库流程节点时间跟踪"
+    },
+    "dateMode": "yesterday",
+    "schedule": { "mode": "daily", "times": ["21:10"] }
+  }
+]
+```
+
+- 任务 `id` 只能用小写字母、数字、`_`、`-`，最长 32；Windows 任务名为 `WMS-Download-<id>`。
+- 全局的 `url`、`deliverDir`、`headless`、`query`、`validation`、`menuItemText` 作为默认值；
+  任务级 `page.query` / `page.validation` 会覆盖全局，`page.menuItemText` 决定进哪个查询页。
+- 如果页面可以直接用 URL 打开，给任务加 `"page": { "queryUrl": "https://...", "menuItemText": "任意说明" }`，脚本会跳过菜单点击。
+- 同一台机器同一时刻只允许一个下载进程（`.wms_download.lock`）。多个任务的执行时间应错开；撞上时后启动的任务会报“已有下载在运行”。
+- 多个任务写同一个 `deliverDir` 时，文件名默认按“页面标题 + 查询日期”生成；同页面同日期会互相覆盖，可给任务加 `namePrefix` 区分。
+- 看板「数据源 → WMS 自动下载」里可以新增/删除任务、单独启停、点「立即下载」、编辑页面选择器；
+  「应用全部任务」等价于 `python install_task.py --all`，「移除全部任务」等价于 `--remove-all`。
+
 ## 5. 下载与交付
 
 - `downloadDir`：临时下载目录（每轮清空，避免把旧文件当新文件）。
@@ -144,8 +184,7 @@ run_wms_download.bat --yesterday
   "sshPath": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
   "timeoutMs": 120000,
   "required": true,
-  "namePattern": "出库流程节点时间跟踪",
-  "maxFiles": 5
+  "maxFiles": 20
 }
 ```
 
@@ -154,6 +193,8 @@ run_wms_download.bat --yesterday
   不需要免密 SSH，只需要能访问 `url`；请求头 `X-WMS-Token` 是看板「WMS 自动下载」面板生成的上传令牌。
 - **`transport: "scp"`**：旧通道，`scp` 上传到 `target:remoteDir` + `ssh stat -c %s` 校验字节数，
   靠看板每 60 秒自动扫描导入；需要本机能免密 `ssh root@8.163.57.96`。
+- 交付目录里可能有多个页面的文件。`serverSync.namePattern` 为空（默认）时补传**全部**匹配扩展名的文件；
+  只有显式配置 `namePattern` 时才按文件名正则过滤，`maxFiles` 默认 20。
 - 也可以不用本工具：手工把文件 `scp` 到 `/opt/work-atlas/share`，看板 60 秒内自动扫描（不需要上传令牌）；急用就在「数据源」页点「立即扫描」。
 - 上传令牌填在 `secrets.local.json` 的 `dashboardToken`（该文件被 `.gitignore` 忽略，不要提交）：
 
@@ -172,7 +213,7 @@ run_wms_download.bat --yesterday
 - `sync_to_server.js` 单独用法：
 
 ```bat
-node sync_to_server.js --config wms.config.json            # 同步最新 5 个
+node sync_to_server.js --config wms.config.json            # 同步最新 20 个
 node sync_to_server.js --config wms.config.json --all      # 忽略状态文件，全部重传
 node sync_to_server.js --config wms.config.json --dry-run  # 只看要传哪些
 node download_wms.js --config wms.config.json --sync-file "Z:\单据登记\测试\xxx.xlsx"   # 只补传指定文件
@@ -182,49 +223,69 @@ node download_wms.js --config wms.config.json --sync-file "Z:\单据登记\测�
 - 上传/同步失败的详细日志在 `logs/sync.log`；`required: true` 时同步失败会让整轮任务返回非 0。
 - 服务器侧落盘用「先写 `.part-*` 再 `os.replace`」，扫描器不会读到半截文件；内容与已有文件完全一致时直接跳过，不重扫。
 
-## 6. 定时执行（频次/间隔可自定义）
+## 6. 定时执行（多任务 / 频次可自定义）
 
-配置在 `wms.config.json` 的 `schedule` 中，也可以安装时用参数覆盖：
+每个任务的执行时间写在 `tasks[].schedule` 中，支持两种模式：
 
 ```json
 "schedule": {
   "mode": "daily",
-  "times": ["08:30", "14:00"],
-  "intervalMinutes": 60,
-  "startTime": "08:30"
+  "times": ["08:30", "14:00"]
+}
+```
+
+```json
+"schedule": {
+  "mode": "interval",
+  "intervalMinutes": 10,
+  "startTime": "08:00",
+  "endTime": "21:00"
 }
 ```
 
 - 每天固定时间（可多个）：`"mode": "daily", "times": ["08:30", "14:00"]`
-- 每天 08:00–21:00 每 10 分钟（当前已使用）：
+- 每天 08:00–21:00 每 10 分钟：
   `"mode": "interval", "intervalMinutes": 10, "startTime": "08:00", "endTime": "21:00"`
-- 每隔 N 分钟（全天）：`"mode": "interval", "intervalMinutes": 60, "startTime": "08:30", "endTime": "23:00"`
-- 安装脚本默认读取配置；也可直接指定：
+- 每隔 N 分钟：`"mode": "interval", "intervalMinutes": 60, "startTime": "08:30", "endTime": "23:00"`
+- 顶层 `schedule` 仅作为旧配置兼容/第一任务的镜像；实际以 `tasks[].schedule` 为准。
 
-```powershell
-# 每天 08:30、14:00
-.\install_task.ps1 -Mode daily -Times "08:30,14:00"
-
-# 每天 08:00–21:00 每 10 分钟（推荐用 Python 安装器，路径/中文目录更稳）
-python install_task.py
-# 或：
-.\install_task.ps1 -Mode interval -IntervalMinutes 10 -StartTime 08:00 -EndTime 21:00
-```
-
-手动触发验证：
+安装/更新全部任务（推荐）：
 
 ```bat
-schtasks /Run /TN "WMS-Daily-Download"
+python install_task.py --all
 ```
 
-删除任务：
+安装或更新单个任务、删除单个任务：
+
+```bat
+python install_task.py --task today
+python install_task.py --remove --task today
+```
+
+删除全部 WMS 下载任务（含旧 `WMS-Daily-Download`）：
+
+```bat
+python install_task.py --remove-all
+```
+
+PowerShell 薄包装等价于上面的 `--all` / `--remove-all`：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File uninstall_task.ps1
+.\install_task.ps1
+.\install_task.ps1 -RemoveAll
 ```
 
-> 每次任务查询的“日期”由 `dateMode` 决定（昨天/今天/固定/相对），与执行频次独立。
+手动触发验证（任务名 = `WMS-Download-` + 任务 id）：
+
+```bat
+schtasks /Run /TN "WMS-Download-today"
+```
+
+> 每次任务查询的“日期”由该任务的 `dateMode`（昨天/今天/固定/相对）决定，与执行频次独立。
+> 同一台机器同时只允许一个下载进程；多任务时间要错开，避免撞锁。
 > 任务只在当前用户登录时运行；电脑注销/未登录不会跑。若需要关机也执行，需要另配服务账号/自动登录，不建议。
+> 看板里「应用全部任务」失败时，先看 `logs/install.log`（含 schtasks 退出码和完整输出）。改完后端代码必须重启看板服务（Python 不热加载），否则会出现“新增任务保存后不见/应用报旧接口错误”。
+> 计划任务 `LastTaskResult=1` 且 `logs/task.log` 没有启动记录时，看 `logs/launcher.log`；隐藏启动器必须用 `cmd.exe /c call "<bat>" ...` 调 bat，直接 `cmd.exe /c "<bat>" ...` 在 `WScript.Shell.Run` 下可能立即返回 1。
 
 ## 7. 验证码 / 企业 SSO
 
@@ -253,8 +314,9 @@ node test_local.js
 | `validate_download.py` | 下载文件表头/行数校验 |
 | `wms.config.example.json` | 配置样例 |
 | `secrets.local.example.json` | 账号样例（实际 secrets 不要提交） |
-| `run_wms_download.bat` | 任务计划入口 |
-| `install_task.ps1` / `uninstall_task.ps1` | 安装/删除计划任务 |
+| `run_wms_download.bat` | 任务计划入口（转发 `--task` 等参数） |
+| `install_task.py` | 按 `tasks[]` 安装/删除计划任务（`--all`/`--remove-all`/`--task`） |
+| `install_task.ps1` / `uninstall_task.ps1` | 上面的 PowerShell 薄包装 |
 | `test_fixture.html` / `test_local.js` | 本地模拟 WMS 测试 |
 
 ## 10. 注意

@@ -52,6 +52,134 @@ def main():
         public = wms_manage.public_config(saved)
         check("公开配置不包含密码/选择器",
               "query" not in public and "login" not in public and "password" not in json.dumps(public))
+        check("公开配置带 schema 2", public.get("schema") == 2)
+        check("公开配置返回多任务",
+              len(public.get("tasks") or []) == 2 and
+              [task["id"] for task in public["tasks"]] == ["today", "yesterday"])
+        check("任务带 Windows 任务名",
+              public["tasks"][0]["taskName"] == "WMS-Download-today")
+        check("任务页面配置已合并全局选择器",
+              public["tasks"][0]["page"]["query"]["dateInput"] == 'input[name="订单日期"]')
+        check("公开配置不回传任务列表外的 query 顶层键", "query" not in public)
+
+        custom = wms_manage.save_config({
+            "url": "https://wms.wanyouauto.com.cn/portal.do",
+            "deliverDir": r"Z:\\单据登记\\测试",
+            "tasks": [
+                {
+                    "id": "today",
+                    "name": "今日出库",
+                    "enabled": True,
+                    "namePrefix": "今日-",
+                    "page": {
+                        "menuItemText": "出库流程节点时间跟踪",
+                        "query": {"search": {"text": "查询"}},
+                        "validation": {"requiredHeaders": ["订单日期", "波次号"]},
+                    },
+                    "dateMode": "today",
+                    "schedule": {"mode": "daily", "times": ["08:30", "12:00"]},
+                },
+                {
+                    "id": "yesterday",
+                    "name": "昨日出库",
+                    "enabled": False,
+                    "page": {"menuItemText": "出库流程节点时间跟踪"},
+                    "dateMode": "yesterday",
+                    "schedule": {"mode": "daily", "times": ["21:10"]},
+                },
+            ],
+        })
+        saved_tasks = custom.get("tasks") or []
+        check("保存多任务", len(saved_tasks) == 2 and saved_tasks[1]["id"] == "yesterday")
+        check("任务停用状态保留", saved_tasks[1]["enabled"] is False)
+        check("文件名前缀保留", saved_tasks[0]["namePrefix"] == "今日-")
+        check("任务级页面查询覆盖保留",
+              saved_tasks[0]["page"]["query"]["search"]["text"] == "查询")
+        check("任务级表头校验覆盖保留",
+              saved_tasks[0]["page"]["validation"]["requiredHeaders"] == ["订单日期", "波次号"])
+        check("顶层日期/时间镜像第一个任务",
+              custom["dateMode"] == "today" and
+              custom["schedule"]["mode"] == "daily" and
+              custom["schedule"]["times"] == ["08:30", "12:00"])
+        check("公开配置仍返回两个任务", len(wms_manage.public_config(custom)["tasks"]) == 2)
+
+        three = wms_manage.save_config({
+            "url": "https://wms.wanyouauto.com.cn/portal.do",
+            "deliverDir": r"Z:\\单据登记\\测试",
+            "tasks": [
+                {
+                    "id": "today",
+                    "name": "今日出库",
+                    "enabled": True,
+                    "page": {"menuItemText": "出库流程节点时间跟踪"},
+                    "dateMode": "today",
+                    "schedule": {"mode": "interval", "intervalMinutes": 10, "startTime": "08:00", "endTime": "21:00"},
+                },
+                {
+                    "id": "yesterday",
+                    "name": "昨日出库",
+                    "enabled": True,
+                    "page": {"menuItemText": "出库流程节点时间跟踪"},
+                    "dateMode": "yesterday",
+                    "schedule": {"mode": "daily", "times": ["21:10"]},
+                },
+                {
+                    "id": "task-3",
+                    "name": "第三任务",
+                    "enabled": True,
+                    "page": {"menuItemText": "出库流程节点时间跟踪"},
+                    "dateMode": "today",
+                    "schedule": {"mode": "daily", "times": ["21:30"]},
+                },
+            ],
+        })
+        three_public = wms_manage.public_config(three)
+        check("保存三个任务",
+              [task["id"] for task in three["tasks"]] == ["today", "yesterday", "task-3"] and
+              [task["id"] for task in three_public["tasks"]] == ["today", "yesterday", "task-3"])
+        check("三任务时顶层镜像第一个任务",
+              three["dateMode"] == "today" and
+              three["schedule"]["mode"] == "interval" and
+              three["schedule"]["intervalMinutes"] == 10)
+
+        url_only = wms_manage.save_config({
+            "url": "https://wms.wanyouauto.com.cn/portal.do",
+            "deliverDir": r"Z:\\单据登记\\测试",
+            "tasks": [{
+                "id": "urlonly",
+                "name": "直接打开报表",
+                "page": {"queryUrl": "https://wms.wanyouauto.com.cn/report/other"},
+                "dateMode": "today",
+                "schedule": {"mode": "daily", "times": ["09:00"]},
+            }],
+        })
+        url_task = wms_manage.public_config(url_only)["tasks"][0]
+        check("允许只配页面地址、不配菜单文字",
+              url_task["page"]["queryUrl"] == "https://wms.wanyouauto.com.cn/report/other" and
+              url_task["id"] == "urlonly")
+
+        for bad_tasks, label in (
+            ([], "空任务列表"),
+            ([{"id": "bad id", "name": "x", "page": {"menuItemText": "菜单"},
+               "schedule": {"mode": "daily", "times": ["08:30"]}}], "非法任务 id"),
+            ([{"id": "a", "name": "x", "page": {"menuItemText": "菜单"},
+               "schedule": {"mode": "daily", "times": ["08:30"]}},
+              {"id": "a", "name": "y", "page": {"menuItemText": "菜单"},
+               "schedule": {"mode": "daily", "times": ["09:30"]}}], "重复任务 id"),
+            ([{"id": "a", "name": "x",
+               "page": {"menuItemText": "菜单", "queryUrl": "ftp://x"},
+               "schedule": {"mode": "daily", "times": ["08:30"]}}], "非法页面地址"),
+        ):
+            try:
+                wms_manage.save_config({
+                    "url": "https://wms.wanyouauto.com.cn/portal.do",
+                    "deliverDir": r"Z:\\单据登记\\测试",
+                    "tasks": bad_tasks,
+                })
+                check("非法任务被拒：%s" % label, False)
+            except wms_manage.WmsError:
+                check("非法任务被拒：%s" % label, True)
+
         for bad in (
             {"url": "not-a-url", "dateMode": "today", "deliverDir": r"Z:\\x"},
             {"url": "https://x", "dateMode": "today", "deliverDir": "relative"},
