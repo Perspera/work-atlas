@@ -243,10 +243,9 @@ export default function DashboardPage() {
       {boards.error && <Empty text={(boards.error as Error).message} />}
       {data && (
         <>
-          <KpiBand cols={4}>
+          <KpiBand cols={3}>
             <Kpi label="页面看板" value={num(data.pages.length)} unit="个"
               sub={data.pages.map((item) => item.name).join(" / ") || "—"} />
-            <Kpi label="固定分析页" value={num(1)} unit="个" sub="单量分析（今日 / 本周 / 本月 / 本季度）" />
             <Kpi label="专题看板" value={num(data.dashboards.length)} unit="个"
               sub={`私有 ${num(data.dashboards.filter((item) => !item.is_public).length)} · 共享 ${num(data.dashboards.filter((item) => item.is_public).length)}`} />
             <Kpi label="孤儿看板" value={num(data.orphans.length)} unit="个"
@@ -257,14 +256,6 @@ export default function DashboardPage() {
           <Panel title="页面看板" sub="编辑后发布，所有人打开该页就是新样式">
             <div className="hub-grid">{data.pages.map(card)}</div>
           </Panel>
-
-          <div style={{ marginTop: 14 }}>
-            <Panel title="固定分析页" sub="已改为固定布局，不在总台编辑">
-              <button className="btn" onClick={() => navigate("/volume")}>
-                打开“单量分析”（今日 / 本周 / 本月 / 本季度）
-              </button>
-            </Panel>
-          </div>
 
           <div style={{ marginTop: 14 }}>
             <Panel title="专题看板" sub="自由画布，可发布成公共看板或设为大屏播放">

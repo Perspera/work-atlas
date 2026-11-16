@@ -45,45 +45,6 @@ export interface Series {
   values: number[];
 }
 
-export interface VolumeBreakdown {
-  label: string;
-  lines: number;
-  groups: number;
-  amount: number;
-  prev_lines: number;
-  prev_amount: number;
-  yoy_lines: number;
-  yoy_amount: number;
-}
-
-export interface VolumePeriodData {
-  range: {
-    period: string;
-    start: string;
-    end: string;
-    prev_start: string;
-    prev_end: string;
-    yoy_start: string;
-    yoy_end: string;
-  };
-  totals: { lines: number; groups: number; amount: number | null };
-  prev: { lines: number; groups: number; amount: number | null };
-  yoy: { lines: number; groups: number; amount: number | null };
-  breakdowns: Record<string, VolumeBreakdown[]>;
-  detail: {
-    group_no: string;
-    wave_no: string | null;
-    dealer: string | null;
-    route: string | null;
-    zone: string | null;
-    region: string | null;
-    doc_type: string | null;
-    lines: number;
-    amount: number | null;
-  }[];
-  with_amount: boolean;
-}
-
 /* ---------------- 人工作业量：人员分组 / 周月季汇总 ---------------- */
 export interface LaborRosterEntry {
   person: string;
