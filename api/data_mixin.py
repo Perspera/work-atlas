@@ -382,6 +382,7 @@ class DataMixin:
                 db.now_str(),
             ),
         )
+        db.refresh_dealer_lookup(self.conn)
         db.bump_version(self.conn)
         db.audit(self.conn, self.user, self.client_ip(), "dealer.save", full, json.dumps(body, ensure_ascii=False))
         HUB.broadcast(db.get_version(self.conn))
@@ -475,6 +476,7 @@ class DataMixin:
                 )
                 created += 1
         count = created + updated
+        db.refresh_dealer_lookup(self.conn)
         db.bump_version(self.conn)
         db.audit(
             self.conn, self.user, self.client_ip(), "dealers.import", "",

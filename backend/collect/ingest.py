@@ -827,6 +827,7 @@ def _import_dealer_rows(conn, rows, header_idx, mapping):
             ),
         )
         count += 1
+    db.refresh_dealer_lookup(conn)
     return [None] * count
 
 

@@ -467,11 +467,22 @@ INSERT OR IGNORE INTO meta(key, value) VALUES ('data_version', '1');
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
 """
 
-# 经销商查找视图：全称优先（prio 0），匹配不到再用简称（prio 1）。
+# 经销商查找表：全称优先（prio 0），匹配不到再用简称（prio 1）。
 # 简称重名时按 full_name 字典序取一条，保证结果确定。
-DEALER_VIEW = """
-DROP VIEW IF EXISTS dealer_lookup;
-CREATE VIEW dealer_lookup AS
+# 物化为表而非视图：未映射查询与订单/看板 JOIN 走 key 主键索引，
+# 避免 9 万行明细逐行重算视图（线上实测 59 秒 -> 76 毫秒）。
+DEALER_LOOKUP_DDL = """
+CREATE TABLE IF NOT EXISTS dealer_lookup (
+  key        TEXT PRIMARY KEY,
+  short_name TEXT,
+  region     TEXT,
+  route      TEXT
+);
+"""
+
+DEALER_LOOKUP_REFRESH = """
+DELETE FROM dealer_lookup;
+INSERT INTO dealer_lookup(key, short_name, region, route)
 SELECT key, short_name, region, route FROM (
   SELECT key, short_name, region, route,
          ROW_NUMBER() OVER (PARTITION BY key ORDER BY prio, full_name) AS rn
@@ -522,12 +533,20 @@ def init_db():
     return conn
 
 
+def refresh_dealer_lookup(conn):
+    """按 dealer_map 重建经销商查找表（361 行，毫秒级）。"""
+    conn.executescript(DEALER_LOOKUP_REFRESH)
+
+
 def ensure_views(conn):
-    """重建依赖视图（dealer_map 变更后口径立即生效）。"""
-    try:
-        conn.executescript(DEALER_VIEW)
-    except sqlite3.Error:
-        pass
+    """幂等迁移并刷新经销商查找表（dealer_map 变更后口径立即生效）。"""
+    row = conn.execute(
+        "SELECT type FROM sqlite_master WHERE name='dealer_lookup'"
+    ).fetchone()
+    if row and row["type"] == "view":
+        conn.execute("DROP VIEW dealer_lookup")
+    conn.executescript(DEALER_LOOKUP_DDL)
+    refresh_dealer_lookup(conn)
 
 
 def _ensure_column(conn, table, column, decl):
