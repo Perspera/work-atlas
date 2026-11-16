@@ -278,7 +278,7 @@ export default function BatteryPage() {
               ? "存档快照（只读）"
               : main.data?.has_parts
                 ? `备件编码表：${main.data.parts_count} 个`
-                : "备件编码表未导入，暂按“动力电池总成”匹配"}
+                : "备件编码表未导入，暂按名称「动力电池总成…」匹配（含 Ⅰ / Ⅱ 等后缀）"}
           </div>
         </div>
         <div className="panel-body">

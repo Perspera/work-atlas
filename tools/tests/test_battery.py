@@ -32,6 +32,19 @@ def main():
     check("显示备件名称", bool(first.get("part_name")), str(first.get("part_name")))
     check("数量/金额为正", (first.get("qty") or 0) > 0 and (first.get("amount") or 0) > 0,
           "%s / %s" % (first.get("qty"), first.get("amount")))
+    # 兜底名称匹配必须是前缀：带罗马数字后缀的总成（动力电池总成Ⅰ/Ⅱ）也要命中，
+    # 但不能把 动力电池冷却器总成 这类非总成件拉进候选（7000118903 就是这么漏的）。
+    pred = battery._battery_filter(False)
+
+    def hits(name):
+        return conn.execute(
+            "SELECT %s AS hit FROM (SELECT ? AS part_name) s" % pred, (name,)).fetchone()[0]
+
+    check("名称兜底命中 动力电池总成", bool(hits("动力电池总成")))
+    check("名称兜底命中 动力电池总成Ⅰ", bool(hits("动力电池总成Ⅰ")))
+    check("名称兜底命中 动力电池总成Ⅱ", bool(hits("动力电池总成Ⅱ")))
+    check("名称兜底不误收 动力电池冷却器总成", not hits("动力电池冷却器总成"))
+    check("名称兜底不误收 动力电池底座", not hits("动力电池底座"))
     item = {k: first[k] for k in ("order_date", "group_no", "part_code")}
     result = battery.confirm(conn, [item], 1)
     check("可人工确认登记", result.get("confirmed") == 1, str(result))

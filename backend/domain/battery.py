@@ -17,7 +17,10 @@ def _has_parts(conn):
 def _battery_filter(has_parts):
     if has_parts:
         return "EXISTS (SELECT 1 FROM battery_parts bp WHERE bp.part_code = s.part_code)"
-    return "s.part_name = '动力电池总成'"
+    # 未导入备件编码表时按名称兜底：动力电池总成 / 动力电池总成Ⅰ / 动力电池总成Ⅱ …
+    # 早期用「= 动力电池总成」完全相等，带罗马数字后缀的总成（如 动力电池总成Ⅰ）
+    # 会被漏掉，订单组就不出现在候选里。这里改成前缀匹配，并去掉全角空格。
+    return "TRIM(REPLACE(COALESCE(s.part_name, ''), char(12288), '')) LIKE '动力电池总成%'"
 
 
 def _candidate_sql(conn):
