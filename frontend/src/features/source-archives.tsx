@@ -159,7 +159,7 @@ function ArchiveBlock({ title, rows, type, onView, canExport }: {
                   <button className="btn btn-sm btn-ghost" onClick={() => onView(type, row.biz_date)}>查看</button>
                   {canExport && (
                     <button className="btn btn-sm btn-ghost"
-                      onClick={() => download("/api/export/archive.csv", { type, from: row.biz_date, to: row.biz_date })}>
+                      onClick={() => download("/api/export/archive", { type, from: row.biz_date, to: row.biz_date })}>
                       导出
                     </button>
                   )}
@@ -197,7 +197,7 @@ export default function SourceArchives({ bare = false }: { bare?: boolean }) {
       toast("请选择开始和结束日期", "err");
       return;
     }
-    download("/api/export/archive.csv", { type: range.type, from: range.from, to: range.to });
+    download("/api/export/archive", { type: range.type, from: range.from, to: range.to });
   };
 
   return (
@@ -232,7 +232,7 @@ export default function SourceArchives({ bare = false }: { bare?: boolean }) {
                 <span>—</span>
                 <input className="input" type="date" style={{ height: 30, width: 150 }} value={range.to}
                   onChange={(event) => setRange((prev) => ({ ...prev, to: event.target.value }))} />
-                <button className="btn btn-sm btn-primary" onClick={onRangeExport}>导出 CSV</button>
+                <button className="btn btn-sm btn-primary" onClick={onRangeExport}>导出 Excel</button>
               </div>
             )}
           </>

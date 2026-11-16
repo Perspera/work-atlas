@@ -1,0 +1,96 @@
+# -*- coding: utf-8 -*-
+"""波次候选单元测试：只列有组波人、未出库、且不含排除库区的波次。
+
+用法：
+    python tools/tests/test_wave_candidates.py
+"""
+import os
+import sqlite3
+import sys
+import tempfile
+
+BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, BASE)
+
+from backend.core import db  # noqa: E402
+from backend.domain import rules  # noqa: E402
+
+FAILS = []
+DAY = "2099-01-02"
+
+
+def check(name, ok, detail=""):
+    print(("  [OK]   " if ok else "  [FAIL] ") + name + (("  " + str(detail)) if detail and not ok else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+def _fresh_db():
+    tmp = tempfile.mkdtemp(prefix="wave_cand_test_")
+    conn = sqlite3.connect(os.path.join(tmp, "dashboard.db"), timeout=20, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db.SCHEMA)
+    db._migrate(conn)
+    db.ensure_views(conn)
+    return conn
+
+
+def _line(conn, wave, group, person="张三", out_time=None, zone="C", amount=100):
+    conn.execute(
+        "INSERT INTO ship_lines(order_date, wave_no, wms_no, line_no, group_no, dealer_full, "
+        "zone, doc_type, qty, amount, status, out_time, wave_person) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (DAY, wave, "WMS-%s-%s" % (wave, group), "1", group, "测试经销商全称",
+         zone, "普通出库", 1, amount, "已发运", out_time, person),
+    )
+
+
+def main():
+    conn = _fresh_db()
+    # 合格波次：两条行都有组波人、都未出库
+    _line(conn, "W-OK", "G-1", person="张三", amount=100)
+    _line(conn, "W-OK", "G-2", person="李四", amount=200)
+    # 有行缺组波人 → 排除（组波时整波写入，缺人=还没组完）
+    _line(conn, "W-NOPERSON", "G-3", person="")
+    _line(conn, "W-NOPERSON", "G-4", person="王五")
+    # 整波全部出库 → 排除
+    _line(conn, "W-OUT", "G-5", person="张三", out_time="2099-01-02 10:00:00")
+    _line(conn, "W-OUT", "G-9", person="张三", out_time="2099-01-02 11:00:00")
+    # 部分出库、仍有未出库行 → 保留（边拣边发的波次当天仍要能登记）
+    _line(conn, "W-PART", "G-10", person="张三", amount=100, out_time="2099-01-02 09:00:00")
+    _line(conn, "W-PART", "G-11", person="张三", amount=200)
+    # 含排除库区 GDZZQ → 排除
+    _line(conn, "W-ZONE", "G-6", person="张三", zone="GDZZQ")
+    _line(conn, "W-ZONE", "G-7", person="张三", zone="C")
+    # 无波次号的行不参与
+    _line(conn, "W-OK", "G-8", person="张三")  # 复用 W-OK，再次确认计数
+    conn.execute("UPDATE ship_lines SET wave_no = NULL WHERE group_no = 'G-8'")
+
+    rows = rules.wave_candidates(conn)
+    waves = [row["wave_no"] for row in rows]
+    check("只保留有组波人且未出库、不含 GDZZQ 的波次", waves == ["W-PART", "W-OK"], waves)
+    ok = next((row for row in rows if row["wave_no"] == "W-OK"), {})
+    check("行数/订单组数/金额按波次汇总",
+          ok.get("lines") == 2 and ok.get("groups") == 2 and abs(float(ok.get("amount") or 0) - 300) < 0.01,
+          dict(ok))
+    check("部分出库波次仍保留整波行数",
+          [row["lines"] for row in rows if row["wave_no"] == "W-PART"] == [2], rows)
+    check("无波次号的行不计入候选", ok.get("lines") == 2 and "G-8" not in [
+          row["group_no"] for row in conn.execute("SELECT group_no FROM ship_lines WHERE wave_no='W-OK'")],
+          dict(ok))
+    check("候选带订单日期与状态字段",
+          ok.get("order_date") == DAY and ok.get("status") == "已发运", dict(ok))
+
+    # 空库不报错
+    empty = _fresh_db()
+    check("空库返回空列表", rules.wave_candidates(empty) == [])
+
+    if FAILS:
+        print("\n失败 %d 项：%s" % (len(FAILS), "；".join(FAILS)))
+        return 1
+    print("\n全部通过。")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

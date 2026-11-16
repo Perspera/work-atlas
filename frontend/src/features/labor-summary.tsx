@@ -88,7 +88,7 @@ export function LaborSummaryPanel({ date, onOpenGroups }: { date: string; onOpen
         <button
           className="btn"
           disabled={!data.configured}
-          onClick={() => download("/api/export/labor-summary.xlsx", { date, period, offset })}
+          onClick={() => download("/api/export/labor-summary", { date, period, offset })}
         >
           导出 XLSX
         </button>

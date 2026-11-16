@@ -44,6 +44,8 @@ interface WidgetColumn {
   key: string;
   label: string;
   align?: string;
+  /** 单元格格式：yuan=按元显示（服务端已是元，勿再按万元换算）。 */
+  format?: string;
 }
 
 export type WidgetData =
@@ -293,14 +295,23 @@ function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
         </thead>
         <tbody>
           {data.rows.map((row, index) => (
-            <tr key={String(row.group_no ?? row.id ?? index)}>
+            <tr
+              key={String(row.group_no ?? row.id ?? index)}
+              className={row.overdue === true ? "danger-row" : ""}
+            >
               {data.columns.map((column) => {
                 const value = row[column.key];
                 const isRate = column.key.endsWith("_rate");
                 const isAmount = column.key === "amount" && typeof value === "number";
                 return (
                   <td key={column.key} className={column.align === "right" ? "num" : ""}>
-                    {isRate ? pct(value as number) : isAmount ? money(value as number) : (value as string) ?? "-"}
+                    {isRate
+                      ? pct(value as number)
+                      : isAmount
+                        ? column.format === "yuan"
+                          ? num(value as number, 2)
+                          : money(value as number)
+                        : (value as string) ?? "-"}
                   </td>
                 );
               })}

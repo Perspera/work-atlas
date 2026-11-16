@@ -229,12 +229,12 @@ export default function BatteryPage() {
         {canManage && <button className="btn" onClick={archive}>存档今日</button>}
         <button className="btn" onClick={refresh}>刷新</button>
         <button className="btn" onClick={() => download(
-          mode === "archive" ? "/api/export/battery-archive.csv" : "/api/export/battery.csv",
+          mode === "archive" ? "/api/export/battery-archive" : "/api/export/battery",
           {
             ...(mode === "archive" ? { from: filters.from, to: filters.to } : { order_from: filters.from, order_to: filters.to }),
-            q: filters.q, status: filters.status, page: filters.page, page_size: 50,
+            q: filters.q, status: filters.status,
           },
-        )}>导出 CSV</button>
+        )}>导出 Excel</button>
       </PageHead>
 
       {main.data && (
@@ -330,20 +330,20 @@ export default function BatteryPage() {
           {todayRows.isLoading && <Loading />}
           {todayRows.data && (
             <div className="table-wrap" style={{ maxHeight: 320 }}>
-              <table className="tbl" style={{ minWidth: 1650 }}>
+              <table className="tbl" style={{ minWidth: 1350 }}>
                 <thead>
                   <tr>
                     <th>订单日期</th><th>登记日期</th><th>订单组号</th><th>经销商</th><th>备件编码</th>
                     <th>备件名称</th><th className="num">行数</th><th className="num">数量</th>
                     <th className="num">金额</th><th className="num">拣货行数</th><th className="num">复核行数</th>
-                    <th>库区</th><th>单据类型</th><th>是否免运费</th><th>区域</th><th>承运商</th>
+                    <th>区域</th>
                     <th>送达城市</th><th>地址</th>
                   </tr>
                 </thead>
                 <tbody>
                   {todayRows.data.rows.length === 0 && (
                     <tr>
-                      <td colSpan={18} className="empty-cell"><Empty text="今天还没有已登记的动力电池明细" /></td>
+                      <td colSpan={14} className="empty-cell"><Empty text="今天还没有已登记的动力电池明细" /></td>
                     </tr>
                   )}
                   {todayRows.data.rows.map((row, index) => (
@@ -359,11 +359,7 @@ export default function BatteryPage() {
                       <td className="num">{num(row.amount, 2)}</td>
                       <td className="num">{num(row.picked)}</td>
                       <td className="num">{num(row.checked)}</td>
-                      <td>{row.zone || "-"}</td>
-                      <td>{row.doc_type || "-"}</td>
-                      <td>{row.freight_free || "-"}</td>
                       <td>{row.region || "-"}</td>
-                      <td>{row.carrier || "-"}</td>
                       <td>{row.dest_city || "-"}</td>
                       <td className="small">{row.address || ""}</td>
                     </tr>
@@ -378,6 +374,7 @@ export default function BatteryPage() {
                       <td className="num"><b>{num(todayRows.data.summary.amount, 2)}</b></td>
                       <td className="num"><b>{num(todayRows.data.summary.picked)}</b></td>
                       <td className="num"><b>{num(todayRows.data.summary.checked)}</b></td>
+                      <td colSpan={3} />
                     </tr>
                   </tfoot>
                 )}
@@ -393,7 +390,7 @@ export default function BatteryPage() {
         {main.data && (
           <>
             <div className="table-wrap" style={{ maxHeight: 560 }}>
-              <table className="tbl" style={{ minWidth: 1800 }}>
+              <table className="tbl" style={{ minWidth: 1500 }}>
                 <thead>
                   <tr>
                     {mode === "live" ? (
@@ -404,19 +401,20 @@ export default function BatteryPage() {
                     ) : (
                       <th>存档日期</th>
                     )}
-                    <th>状态</th><th>订单日期</th><th>登记日期</th><th>订单组号</th><th>经销商</th>
+                    <th>状态</th>
+                    {mode === "live" && <th>操作</th>}
+                    <th>订单日期</th><th>登记日期</th><th>订单组号</th><th>经销商</th>
                     <th>备件编码</th><th>备件名称</th><th className="num">行数</th><th className="num">数量</th>
                     <th className="num">金额</th>
                     {mode === "archive" && <><th className="num">拣货行数</th><th className="num">复核行数</th></>}
-                    <th>库区</th><th>单据类型</th><th>是否免运费</th><th>区域</th><th>承运商</th>
+                    <th>区域</th>
                     <th>送达城市</th><th>地址</th>
-                    {mode === "live" && <th>操作</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.length === 0 && (
                     <tr>
-                      <td colSpan={20} className="empty-cell"><Empty text={mode === "archive" ? "没有电池存档" : "没有动力电池候选"} /></td>
+                      <td colSpan={mode === "live" ? 15 : 16} className="empty-cell"><Empty text={mode === "archive" ? "没有电池存档" : "没有动力电池候选"} /></td>
                     </tr>
                   )}
                   {rows.map((row, index) => {
@@ -439,30 +437,6 @@ export default function BatteryPage() {
                           <td>{row.biz_date || "-"}</td>
                         )}
                         <td>{confirmed ? <Badge kind="ok">已登记</Badge> : <Badge kind="warn">待登记</Badge>}</td>
-                        <td>{row.order_date || "-"}</td>
-                        <td>{row.reg_date || "-"}</td>
-                        <td>{row.group_no}</td>
-                        <td title={row.dealer_full || ""}>{row.dealer_short || row.dealer_full || "-"}</td>
-                        <td><span className="mono">{row.part_code || "-"}</span></td>
-                        <td>{row.part_name || "-"}</td>
-                        <td className="num">{num(row.lines)}</td>
-                        <td className="num">{num(row.qty)}</td>
-                        <td className="num">{row.amount === null ? "-" : num(row.amount, 2)}</td>
-                        {mode === "archive" && (
-                          <>
-                            <td className="num">{num(row.picked)}</td>
-                            <td className="num">{num(row.checked)}</td>
-                          </>
-                        )}
-                        <td>{row.zone || "-"}</td>
-                        <td>{row.doc_type || "-"}</td>
-                        <td>{row.freight_free || "-"}</td>
-                        <td>{row.region || "-"}</td>
-                        <td>{row.carrier || "-"}</td>
-                        <td className="ell" title={row.dest_city || ""}><span>{row.dest_city || "-"}</span></td>
-                        <td className="small ell" title={row.address || ""}>
-                          {row.address_matched ? <span>{row.address}</span> : <Badge kind="warn">未匹配地址</Badge>}
-                        </td>
                         {mode === "live" && (
                           <td className="nowrap">
                             {canManage ? (
@@ -484,6 +458,26 @@ export default function BatteryPage() {
                             )}
                           </td>
                         )}
+                        <td>{row.order_date || "-"}</td>
+                        <td>{row.reg_date || "-"}</td>
+                        <td>{row.group_no}</td>
+                        <td title={row.dealer_full || ""}>{row.dealer_short || row.dealer_full || "-"}</td>
+                        <td><span className="mono">{row.part_code || "-"}</span></td>
+                        <td>{row.part_name || "-"}</td>
+                        <td className="num">{num(row.lines)}</td>
+                        <td className="num">{num(row.qty)}</td>
+                        <td className="num">{row.amount === null ? "-" : num(row.amount, 2)}</td>
+                        {mode === "archive" && (
+                          <>
+                            <td className="num">{num(row.picked)}</td>
+                            <td className="num">{num(row.checked)}</td>
+                          </>
+                        )}
+                        <td>{row.region || "-"}</td>
+                        <td className="ell" title={row.dest_city || ""}><span>{row.dest_city || "-"}</span></td>
+                        <td className="small ell" title={row.address || ""}>
+                          {row.address_matched ? <span>{row.address}</span> : <Badge kind="warn">未匹配地址</Badge>}
+                        </td>
                       </tr>
                     );
                   })}
@@ -517,11 +511,7 @@ export default function BatteryPage() {
             {([
               ["dealer_full", "经销商全称", true],
               ["dealer_short", "经销商简称", false],
-              ["zone", "库区", false],
-              ["doc_type", "单据类型", false],
-              ["freight_free", "是否免运费", false],
               ["region", "区域", false],
-              ["carrier", "承运商", false],
               ["dest_city", "送达城市", false],
             ] as const).map(([key, label, readonly]) => (
               <div className="field" key={key}>

@@ -299,9 +299,12 @@ export default function OrdersPage() {
         </button>
         <button
           className="btn"
-          onClick={() => download("/api/export/order-groups.csv", { date, mode: filters.mode, wave: filters.wave, sort: filters.sort })}
+          onClick={() => download("/api/export/order-groups", {
+            date, mode: filters.mode, wave: filters.wave, route: filters.route,
+            region: filters.region, q: filters.q, included: filters.included, sort: filters.sort,
+          })}
         >
-          导出 CSV
+          导出 Excel
         </button>
       </PageHead>
 

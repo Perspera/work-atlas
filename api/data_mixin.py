@@ -107,12 +107,7 @@ class DataMixin:
                 "SELECT wave_no FROM wave_registry WHERE biz_date=? AND deleted_at IS NULL", (date,)
             )
         }
-        rows = self.conn.execute(
-            "SELECT wave_no, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
-            "COALESCE(SUM(amount),0) AS amount, MIN(wave_time) AS wave_time, "
-            "MIN(order_date) AS order_date, MAX(status) AS status "
-            "FROM ship_lines WHERE wave_no IS NOT NULL GROUP BY wave_no ORDER BY wave_no DESC"
-        ).fetchall()
+        rows = rules.wave_candidates(self.conn)
         result = []
         for r in rows:
             if r["wave_no"] in registered:

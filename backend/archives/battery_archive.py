@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """动力电池登记每日存档。"""
-import csv
-import io
-
+from backend import exporting
 from backend.domain import battery
 from backend.core import db
 
@@ -80,7 +78,8 @@ def list_dates(conn):
 
 def query(conn, date_from="", date_to="", q="", status="", page=1, page_size=50):
     page = max(1, int(page or 1))
-    page_size = max(1, min(200, int(page_size or 50)))
+    # page_size=None（或 <=0）表示不分页，导出用；界面请求仍按 1..200 钳制
+    unpaged, page_size = exporting.page_args(page_size, 200)
     conds, params = [], []
     if date_from:
         conds.append("biz_date >= ?")
@@ -97,13 +96,21 @@ def query(conn, date_from="", date_to="", q="", status="", page=1, page_size=50)
         params.append(1 if str(status) == "confirmed" else 0)
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     total = conn.execute("SELECT COUNT(*) AS c FROM battery_daily_archive" + where, params).fetchone()["c"]
-    pages = max(1, (total + page_size - 1) // page_size)
-    page = min(page, pages)
-    rows = [dict(r) for r in conn.execute(
-        "SELECT * FROM battery_daily_archive" + where +
-        " ORDER BY biz_date DESC, seq LIMIT ? OFFSET ?",
-        params + [page_size, (page - 1) * page_size],
-    )]
+    order = " ORDER BY biz_date DESC, seq"
+    if unpaged:
+        page = 1
+        pages = 1
+        page_size = total or 1
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM battery_daily_archive" + where + order, params,
+        )]
+    else:
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM battery_daily_archive" + where + order + " LIMIT ? OFFSET ?",
+            params + [page_size, (page - 1) * page_size],
+        )]
     summary = conn.execute(
         "SELECT COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(qty),0) AS qty, "
         "COALESCE(SUM(amount),0) AS amount, COALESCE(SUM(picked),0) AS picked, "
@@ -113,15 +120,19 @@ def query(conn, date_from="", date_to="", q="", status="", page=1, page_size=50)
             "rows": rows, "summary": dict(summary)}
 
 
-def export_csv(conn, date_from="", date_to="", q="", status=""):
-    data = query(conn, date_from, date_to, q, status, 1, 5000)
-    out = io.StringIO()
-    writer = csv.writer(out)
-    writer.writerow(["登记日期", "订单日期", "订单组号", "经销商", "备件编码", "备件名称", "行数", "数量", "金额",
-                     "拣货行数", "复核行数", "库区", "单据类型", "是否免运费", "区域", "承运商",
-                     "送达城市", "地址", "状态", "存档时间"])
+BATTERY_ARCHIVE_EXPORT_HEADERS = [
+    "登记日期", "订单日期", "订单组号", "经销商", "备件编码", "备件名称", "行数", "数量", "金额",
+    "拣货行数", "复核行数", "库区", "单据类型", "是否免运费", "区域", "承运商",
+    "送达城市", "地址", "状态", "存档时间",
+]
+
+
+def export_table(conn, date_from="", date_to="", q="", status=""):
+    """动力电池存档明细（不分页，导出用）：返回 (表头, 行数据)。"""
+    data = query(conn, date_from, date_to, q, status, 1, None)
+    items = []
     for r in data["rows"]:
-        writer.writerow([
+        items.append([
             r.get("reg_date") or r.get("biz_date"), r.get("order_date"), r.get("group_no"),
             r.get("dealer_short") or r.get("dealer_full"), r.get("part_code"), r.get("part_name"),
             r.get("lines"), r.get("qty"), r.get("amount"), r.get("picked"), r.get("checked"),
@@ -129,4 +140,10 @@ def export_csv(conn, date_from="", date_to="", q="", status=""):
             r.get("carrier"), r.get("dest_city"), r.get("address"),
             "已登记" if r.get("confirmed") else "待登记", r.get("archived_at"),
         ])
-    return out.getvalue().encode("utf-8-sig")
+    return BATTERY_ARCHIVE_EXPORT_HEADERS, items
+
+
+def export_csv(conn, date_from="", date_to="", q="", status=""):
+    """CSV 文本（仅作超出 XLSX 行数上限时的回退）。"""
+    headers, items = export_table(conn, date_from, date_to, q, status)
+    return exporting.csv_bytes([headers] + items)

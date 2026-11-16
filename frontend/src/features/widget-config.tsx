@@ -82,11 +82,9 @@ const FIXED_TABLE_COLUMNS: Record<string, [string, string][]> = {
   battery: [
     ["order_date", "订单日期"], ["reg_date", "登记日期"], ["group_no", "订单组号"],
     ["dealer_short", "经销商"], ["part_code", "备件编码"], ["part_name", "备件名称"],
-    ["lines", "行数"], ["qty", "数量"], ["amount", "金额"], ["zone", "库区"],
-    ["doc_type", "单据类型"], ["freight_free", "是否免运费"], ["region", "区域"],
-    ["carrier", "承运商"], ["dest_city", "送达城市"], ["picked", "拣货行数"],
-    ["checked", "复核行数"], ["address", "地址"], ["confirmed", "状态"],
-    ["dealer_full", "经销商全称"],
+    ["lines", "行数"], ["qty", "数量"], ["amount", "金额(元)"], ["region", "区域"],
+    ["dest_city", "送达城市"], ["picked", "拣货行数"],
+    ["checked", "复核行数"], ["address", "地址"],
   ],
   overdue: [
     ["group_no", "订单组号"], ["wave_no", "波次号"], ["dealer", "经销商"],
@@ -103,7 +101,7 @@ const FIXED_TABLE_COLUMNS: Record<string, [string, string][]> = {
   ],
 };
 
-const BATTERY_DEFAULT_HIDDEN = ["address", "confirmed", "dealer_full"];
+const BATTERY_DEFAULT_HIDDEN = ["address"];
 
 // ---------------------------------------------------------------- 外观（字号 / 颜色 / 卡片样式）
 

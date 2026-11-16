@@ -5,16 +5,15 @@
 - 同一逻辑文件只保留一份当前内容；文件变化时覆盖旧快照；
 - 提供按表头列筛选、日期列区间查询、分页和导出。
 """
-import csv
 import gzip
 import hashlib
-import io
 import json
 import os
 import re
 import tempfile
 from datetime import date, datetime, timedelta
 
+from backend import exporting
 from backend.core import db
 
 from backend import paths
@@ -340,209 +339,22 @@ def query(conn, filters=None, date_col="", date_from="", date_to="", page=1, pag
     }
 
 
-def export_csv(conn, filters=None, date_col="", date_from="", date_to="", biz_date=None):
+def export_table(conn, filters=None, date_col="", date_from="", date_to="", biz_date=None):
+    """筛选后的整份归档（不分页，导出用）：返回 (表头, 行数据)，无归档返回 None。"""
     meta, rows = _load_filtered(conn, filters, date_col, date_from, date_to, biz_date)
     if meta is None:
         return None
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(meta["headers"])
-    for row in rows:
-        writer.writerow(row[: len(meta["headers"])])
-    return ("\ufeff" + buffer.getvalue()).encode("utf-8")
-
-
-def purge_legacy(conn):
-    """旧 source_archive 功能下线：删除旧归档记录与快照。"""
-    if db.get_meta(conn, LEGACY_META) == "1":
-        return
-    legacy_dir = os.path.join(DATA_DIR, "source_archive")
-    try:
-        for root, _dirs, files in os.walk(legacy_dir):
-            for name in files:
-                try:
-                    os.remove(os.path.join(root, name))
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    try:
-        conn.execute("DELETE FROM source_archive")
-    except Exception:
-        pass
-    db.set_meta(conn, LEGACY_META, "1")
-
-
-def seed_from_legacy(conn):
-    """首次升级：把旧 source_archive 中最新一份出库流程文件转成新归档。"""
-    if conn.execute("SELECT 1 FROM outbound_archive WHERE id=1").fetchone():
-        return {"skipped": True}
-    try:
-        row = conn.execute(
-            "SELECT * FROM source_archive WHERE kind LIKE '%ship%' AND name LIKE '%出库流程节点时间跟踪%' "
-            "ORDER BY scan_at DESC, id DESC LIMIT 1"
-        ).fetchone()
-    except Exception:
-        return {"skipped": True}
-    if not row or not row["rows_path"]:
-        return {"skipped": True}
-    old = os.path.join(DATA_DIR, row["rows_path"].replace("/", os.sep))
-    if not os.path.isfile(old):
-        return {"skipped": True}
-    try:
-        meta = json.loads(row["sheets_json"] or "[]")
-    except ValueError:
-        meta = []
-    if not meta:
-        return {"skipped": True}
-    items = []
-    try:
-        with gzip.open(old, "rt", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                item = json.loads(line)
-                items.append({"sheet": item.get("sheet") or meta[0].get("name"), "row": item.get("row") or []})
-    except (OSError, ValueError):
-        return {"skipped": True}
-    if not items:
-        return {"skipped": True}
-    target_path = _snapshot_path(biz_date, sha)
-    tmp = None
-    try:
-        tmp, total = _write_items(items)
-        os.replace(tmp, target_path)
-        tmp = None
-    except OSError:
-        return {"skipped": True}
-    try:
-        stored = os.path.getsize(ROWS_FILE)
-    except OSError:
-        stored = 0
-    now = db.now_str()
-    conn.execute(
-        "INSERT OR REPLACE INTO outbound_archive(id, name, path, sha256, size, rows, sheets_json, rows_path, stored_bytes, updated_at) "
-        "VALUES(1,?,?,?,?,?,?,?,?,?)",
-        (row["name"], row["path"], row["sha256"], row["size"] or 0, total,
-         json.dumps(meta, ensure_ascii=False), os.path.relpath(ROWS_FILE, DATA_DIR).replace("\\", "/"),
-         stored, now),
-    )
-    conn.commit()
-    return {"seeded": True, "rows": total}
-def _date_part(value):
-    if value is None or value == "":
-        return ""
-    if isinstance(value, datetime):
-        return value.strftime("%Y-%m-%d")
-    if isinstance(value, date):
-        return value.strftime("%Y-%m-%d")
-    if isinstance(value, (int, float)):
-        # Excel 日期序列号（1900 日期系统）
-        try:
-            if 1 <= float(value) <= 100000:
-                return (datetime(1899, 12, 30) + timedelta(days=float(value))).strftime("%Y-%m-%d")
-        except Exception:
-            return ""
-    raw = str(value).strip()
-    match = re.match(r"^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})", raw)
-    if match:
-        return "%04d-%02d-%02d" % (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    match = re.match(r"^(\d{4})(\d{2})(\d{2})$", raw)
-    if match:
-        return "%s-%s-%s" % (match.group(1), match.group(2), match.group(3))
-    return ""
-
-
-def _normalize_filters(raw, headers):
-    filters = []
-    header_set = {str(h) for h in headers}
-    for item in raw or []:
-        if not isinstance(item, dict):
-            continue
-        col = str(item.get("col") or "").strip()
-        value = item.get("value")
-        if not col or col not in header_set or value is None or str(value) == "":
-            continue
-        op = "eq" if item.get("op") == "eq" else "contains"
-        filters.append({"col": col, "op": op, "value": str(value)})
-    return filters[:3]
-
-
-def _match(row, headers, filters, date_col, date_from, date_to):
-    index = {str(h): i for i, h in enumerate(headers)}
-    for item in filters:
-        i = index[item["col"]]
-        value = "" if i >= len(row) or row[i] is None else str(row[i])
-        if item["op"] == "eq":
-            if value != item["value"]:
-                return False
-        elif item["value"] not in value:
-            return False
-    if date_col and (date_from or date_to):
-        i = index.get(str(date_col))
-        if i is None:
-            return False
-        current = _date_part(row[i] if i < len(row) else "")
-        if not current:
-            return False
-        if date_from and current < date_from:
-            return False
-        if date_to and current > date_to:
-            return False
-    return True
-
-
-def _load_filtered(conn, filters, date_col, date_from, date_to, biz_date=None):
-    meta = get_meta(conn, biz_date)
-    if not meta:
-        return None, []
     headers = meta["headers"]
-    filters = _normalize_filters(filters, headers)
-    rows = []
-    for item in _iter_rows(conn, biz_date):
-        if item.get("sheet") not in ("", meta["sheet"]):
-            continue
-        row = item.get("row") or []
-        if _match(row, headers, filters, date_col, date_from, date_to):
-            rows.append(row)
-    return meta, rows
-
-
-def query(conn, filters=None, date_col="", date_from="", date_to="", page=1, page_size=PAGE_SIZE, biz_date=None):
-    meta, rows = _load_filtered(conn, filters, date_col, date_from, date_to, biz_date)
-    if meta is None:
-        return None
-    page = max(1, int(page or 1))
-    page_size = max(1, min(MAX_PAGE_SIZE, int(page_size or PAGE_SIZE)))
-    total = len(rows)
-    pages = max(1, (total + page_size - 1) // page_size) if total else 1
-    page = min(page, pages)
-    start = (page - 1) * page_size
-    return {
-        "meta": {k: meta[k] for k in ("biz_date", "name", "rows", "updated_at", "headers", "date_columns", "sheet", "sheets")},
-        "filters": _normalize_filters(filters, meta["headers"]),
-        "date_col": date_col,
-        "date_from": date_from,
-        "date_to": date_to,
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "pages": pages,
-        "rows": rows[start : start + page_size],
-    }
+    return headers, [row[: len(headers)] for row in rows]
 
 
 def export_csv(conn, filters=None, date_col="", date_from="", date_to="", biz_date=None):
-    meta, rows = _load_filtered(conn, filters, date_col, date_from, date_to, biz_date)
-    if meta is None:
+    """CSV 文本（仅作超出 XLSX 行数上限时的回退）。"""
+    table = export_table(conn, filters, date_col, date_from, date_to, biz_date)
+    if table is None:
         return None
-    buffer = io.StringIO()
-    writer = csv.writer(buffer)
-    writer.writerow(meta["headers"])
-    for row in rows:
-        writer.writerow(row[: len(meta["headers"])])
-    return ("\ufeff" + buffer.getvalue()).encode("utf-8")
+    headers, rows = table
+    return exporting.csv_bytes([headers] + rows)
 
 
 def purge_legacy(conn):

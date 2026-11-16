@@ -234,8 +234,8 @@ function ArchiveView({ date, meta }: { date: string; meta: OutboundMeta }) {
         <button className="btn" onClick={reset}>
           重置
         </button>
-        <button className="btn" onClick={() => download(`/api/export/outbound-archive.csv?${buildQuery(date, draft)}`)}>
-          导出筛选 CSV
+        <button className="btn" onClick={() => download(`/api/export/outbound-archive?${buildQuery(date, draft)}`)}>
+          导出筛选 Excel
         </button>
         <span className="small muted">
           {data ? `筛选后 ${num(data.total)} 行 / 全部 ${num(data.meta.rows)} 行` : ""}

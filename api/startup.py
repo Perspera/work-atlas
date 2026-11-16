@@ -125,6 +125,49 @@ def ensure_zone_progress_widgets(conn):
         db.audit(conn, None, "", "layout.zone_progress", "layout", json.dumps(updated, ensure_ascii=False))
     return len(updated)
 
+def ensure_zone_progress_values(conn):
+    """一次性给「库区作业进度」柱图打开数值标签。
+
+    历史迁移 ``zone_progress_v1`` 曾为窄卡把 ``show_values`` 关掉（靠悬停看数字），
+    现在要求柱上直接显示三序列数值：存量布局里所有匹配签名的组件改回开启。
+    只动 bar + orders + dimension=zone + metrics 恰为三序列的组件，其余不动。
+    """
+    if db.get_meta(conn, "zone_progress_values_v1") == "1":
+        return 0
+    updated = []
+    for row in conn.execute("SELECT id, page_key, layout_json FROM dashboards").fetchall():
+        try:
+            layout = json.loads(row["layout_json"] or "{}")
+        except ValueError:
+            continue
+        changed = False
+        for widget in layout.get("widgets") or []:
+            if widget.get("type") != "bar":
+                continue
+            spec = widget.get("spec") or {}
+            if spec.get("dataset") != "orders" or spec.get("dimension") != "zone":
+                continue
+            if spec.get("metrics") != ["rows", "picked", "checked"]:
+                continue
+            if spec.get("show_values") is True:
+                continue
+            spec["show_values"] = True
+            widget["spec"] = spec
+            changed = True
+            updated.append((row["page_key"] or "dash%d" % row["id"], widget.get("id")))
+        if changed:
+            conn.execute(
+                "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+                (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+            )
+    db.set_meta(conn, "zone_progress_values_v1", "1")
+    if updated:
+        log_line("库区作业进度数值标签开启：%d 个组件" % len(updated))
+        db.audit(conn, None, "", "layout.zone_progress_values", "layout",
+                 json.dumps(updated, ensure_ascii=False))
+    return len(updated)
+
+
 def ensure_erp_detail_filters(conn):
     """一次性修复历史布局里 erp_detail 组件丢失的 filter.erp_status。"""
     if db.get_meta(conn, "erp_filter_repair_v1") == "1":

@@ -223,7 +223,7 @@ PAGE_OVERVIEW = [
     _w("pg-ov-routes", "bar", "线路行数排行", {"dataset": "orders", "dimension": "route", "metrics": ["rows"], "limit": 10}, 4, 14, 5, 5),
     _w("pg-ov-zones", "bar", "库区作业进度",
        {"dataset": "orders", "dimension": "zone", "metrics": ["rows", "picked", "checked"],
-        "limit": 8, "orientation": "horizontal", "show_values": False}, 9, 14, 3, 5),
+        "limit": 8, "orientation": "horizontal", "show_values": True}, 9, 14, 3, 5),
     _w("pg-ov-cycle", "table", "线路时效(h)", {"dataset": "orders", "dimension": "route", "metrics": ["rows", "cycle_avg", "cycle_max", "checked_rate"], "limit": 12}, 0, 19, 12, 6),
     _w("pg-ov-erp", "bar", "ERP 回传状态（行数/金额）",
        {"dataset": "lines", "dimension": "erp_status", "metrics": ["rows", "amount"], "limit": 8}, 0, 25, 6, 5),

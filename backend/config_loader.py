@@ -23,6 +23,8 @@ DEFAULTS = {
     "backup_keep_days": 30,
     "allow_setup": True,
     "site_title": "单量与作业进度看板",
+    # 导出 XLSX 的行数上限；超过则回退 CSV（0 表示不设上限，始终 XLSX）
+    "export_xlsx_max_rows": 50000,
 }
 
 

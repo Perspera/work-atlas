@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
 """动力电池登记：候选订单组 + 备件编码确认状态。"""
-import csv
-import io
 import os
 import re
 
+from backend import exporting
 from backend.core import db
 from backend.collect import ingest
 
@@ -93,7 +92,8 @@ LEFT JOIN battery_confirmations cf
 def rows(conn, date_from="", date_to="", q="", status="", page=1, page_size=50,
          with_amount=True, order_from="", order_to="", reg_from="", reg_to=""):
     page = max(1, int(page or 1))
-    page_size = max(1, min(5000, int(page_size or 50)))
+    # page_size=None（或 <=0）表示不分页，导出用；界面请求仍按 1..5000 钳制
+    unpaged, page_size = exporting.page_args(page_size, 5000)
     has_parts, base = _candidate_sql(conn)
     conds, params = [], []
     # 兼容旧调用：不带 order_* 时，from/to 表示订单日期
@@ -121,12 +121,19 @@ def rows(conn, date_from="", date_to="", q="", status="", page=1, page_size=50,
     where = (" WHERE " + " AND ".join(conds)) if conds else ""
     wrapped = "SELECT * FROM (%s) z%s" % (base, where)
     total = conn.execute("SELECT COUNT(*) AS c FROM (%s) t" % wrapped, params).fetchone()["c"]
-    page_count = max(1, (total + page_size - 1) // page_size)
-    page = min(page, page_count)
-    rows = conn.execute(
-        wrapped + " ORDER BY order_date DESC, group_no, part_code LIMIT ? OFFSET ?",
-        params + [page_size, (page - 1) * page_size],
-    ).fetchall()
+    order = " ORDER BY order_date DESC, group_no, part_code"
+    if unpaged:
+        page = 1
+        page_count = 1
+        page_size = total or 1
+        rows = conn.execute(wrapped + order, params).fetchall()
+    else:
+        page_count = max(1, (total + page_size - 1) // page_size)
+        page = min(page, page_count)
+        rows = conn.execute(
+            wrapped + order + " LIMIT ? OFFSET ?",
+            params + [page_size, (page - 1) * page_size],
+        ).fetchall()
     items = []
     for r in rows:
         item = dict(r)
@@ -298,21 +305,31 @@ def import_parts(conn, path):
     return inserted
 
 
-def export_csv(conn, date_from="", date_to="", q="", status="", with_amount=True):
-    data = rows(conn, date_from, date_to, q, status, 1, 200000, with_amount)
-    out = io.StringIO()
-    headers = ["登记日期", "订单组号", "经销商", "备件编码", "备件名称", "行数", "数量", "金额",
-               "拣货行数", "复核行数", "库区", "单据类型", "是否免运费", "区域", "承运商", "送达城市", "地址", "状态"]
-    writer = csv.writer(out)
-    writer.writerow(headers)
+BATTERY_EXPORT_HEADERS = [
+    "登记日期", "订单组号", "经销商", "备件编码", "备件名称", "行数", "数量", "金额",
+    "拣货行数", "复核行数", "库区", "单据类型", "是否免运费", "区域", "承运商", "送达城市", "地址", "状态",
+]
+
+
+def export_table(conn, order_from="", order_to="", q="", status="", with_amount=True):
+    """动力电池登记明细（不分页，导出用）：返回 (表头, 行数据)。"""
+    data = rows(conn, q=q, status=status, page=1, page_size=None,
+                with_amount=with_amount, order_from=order_from, order_to=order_to)
+    items = []
     for item in data["rows"]:
-        writer.writerow([
-            item.get("order_date"), item.get("group_no"), item.get("dealer_short") or item.get("dealer_full"),
+        items.append([
+            item.get("order_date"), item.get("group_no"),
+            item.get("dealer_short") or item.get("dealer_full"),
             item.get("part_code"), item.get("part_name"), item.get("lines"),
             item.get("qty"), item.get("amount"), item.get("picked"), item.get("checked"),
-            item.get("zone"), item.get("doc_type"),
-            item.get("freight_free"), item.get("region"), item.get("carrier"),
-            item.get("dest_city"), item.get("address"),
-            "已登记" if item.get("confirmed") else "待登记",
+            item.get("zone"), item.get("doc_type"), item.get("freight_free"),
+            item.get("region"), item.get("carrier"), item.get("dest_city"),
+            item.get("address"), "已登记" if item.get("confirmed") else "待登记",
         ])
-    return out.getvalue().encode("utf-8-sig")
+    return BATTERY_EXPORT_HEADERS, items
+
+
+def export_csv(conn, date_from="", date_to="", q="", status="", with_amount=True):
+    """CSV 文本（仅作超出 XLSX 行数上限时的回退）。"""
+    headers, items = export_table(conn, date_from, date_to, q, status, with_amount)
+    return exporting.csv_bytes([headers] + items)

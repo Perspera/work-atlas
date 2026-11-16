@@ -333,6 +333,42 @@ def wave_has_data(conn, wave_no):
     )
 
 
+# 不需要组波登记的库区（整波都不出现时才排除该波次）
+WAVE_CANDIDATE_EXCLUDED_ZONES = ("GDZZQ",)
+
+
+def wave_candidates(conn):
+    """可登记波次：整波都有组波人、尚未完全出库，且不含被排除库区。
+
+    组波人在组波时整波一次写入，缺人就说明还没组完，整波排除；
+    「未出库」则按"还有没出库的行"判定——波次常常边拣边发，若一有行
+    出库就藏掉，当天就再也登记不上，整波行数就会漏计。
+    COALESCE 保证库区/组波人/出库时间为 NULL 的行按"无值"处理，不会
+    因为 `NULL <> 'GDZZQ'` 为 NULL 把整波丢掉。
+    """
+    zones = [str(z).strip() for z in WAVE_CANDIDATE_EXCLUDED_ZONES if str(z).strip()]
+    excluded = ""
+    params = []
+    if zones:
+        excluded = (
+            "   AND SUM(CASE WHEN COALESCE(zone,'') IN (%s) THEN 1 ELSE 0 END) = 0 "
+            % ",".join("?" * len(zones))
+        )
+        params = list(zones)
+    rows = conn.execute(
+        "SELECT wave_no, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
+        "COALESCE(SUM(amount),0) AS amount, MIN(wave_time) AS wave_time, "
+        "MIN(order_date) AS order_date, MAX(status) AS status "
+        "FROM ship_lines WHERE wave_no IS NOT NULL GROUP BY wave_no "
+        "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
+        "   AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
+        + excluded +
+        "ORDER BY wave_no DESC",
+        params,
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
 def data_range(conn):
     row = conn.execute(
         "SELECT MIN(order_date) AS mn, MAX(order_date) AS mx, "
@@ -1854,14 +1890,14 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
     gsql, gp = groups_sql(conn, biz_date, user_id, include_excluded=True)
     conds, extra = [], []
     if wave:
-        conds.append("g.wave_no = ?")
-        extra.append(wave)
+        conds.append("g.wave_no LIKE ?")
+        extra.append("%" + str(wave).strip() + "%")
     if route:
-        conds.append("COALESCE(g.route,'未映射') = ?")
-        extra.append(route)
+        conds.append("COALESCE(g.route,'未映射') LIKE ?")
+        extra.append("%" + str(route).strip() + "%")
     if region:
-        conds.append("COALESCE(g.region,'未映射') = ?")
-        extra.append(region)
+        conds.append("COALESCE(g.region,'未映射') LIKE ?")
+        extra.append("%" + str(region).strip() + "%")
     if str(included) in ("1", "0"):
         conds.append("COALESCE(g.include_flag,1) = ?")
         extra.append(int(included))
@@ -1985,14 +2021,14 @@ def _order_groups_archive(conn, biz_date, with_amount, wave, route, region, q,
     conds = ["biz_date = ?"]
     params = [biz_date]
     if wave:
-        conds.append("wave_no = ?")
-        params.append(wave)
+        conds.append("wave_no LIKE ?")
+        params.append("%" + str(wave).strip() + "%")
     if route:
-        conds.append("COALESCE(route,'未映射') = ?")
-        params.append(route)
+        conds.append("COALESCE(route,'未映射') LIKE ?")
+        params.append("%" + str(route).strip() + "%")
     if region:
-        conds.append("COALESCE(region,'未映射') = ?")
-        params.append(region)
+        conds.append("COALESCE(region,'未映射') LIKE ?")
+        params.append("%" + str(region).strip() + "%")
     if str(included) in ("1", "0"):
         conds.append("included = ?")
         params.append(int(included))

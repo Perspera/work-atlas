@@ -1,0 +1,97 @@
+# -*- coding: utf-8 -*-
+"""导出文件构建：CSV 字节与 XLSX 字节。
+
+界面导出一律出 XLSX；行数超过 config 的 ``export_xlsx_max_rows`` 时由调用方
+回退到这里的 CSV 构建函数。XLSX 用 openpyxl 的 write_only 模式逐行写入，
+内存占用与行数成线性，不会把整张表拼成一个大字符串。
+"""
+import csv
+import io
+
+XLSX_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+DEFAULT_XLSX_MAX_ROWS = 50000
+MAX_CELL_TEXT = 32000
+
+
+def page_args(raw, cap=5000, default=50):
+    """解析分页参数，返回 (是否不分页, 每页条数)。
+
+    导出传 ``page_size=None``（或 <=0）表示不分页；界面请求仍按 1..cap 钳制。
+    """
+    if raw is None:
+        return True, 0
+    try:
+        num = int(raw)
+    except (TypeError, ValueError):
+        num = default
+    if num <= 0:
+        return True, 0
+    return False, max(1, min(cap, num))
+
+
+def csv_bytes(rows):
+    """按行生成 CSV（带 BOM，便于 Excel 直接打开）。"""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    for row in rows:
+        writer.writerow(["" if value is None else value for value in row])
+    return ("\ufeff" + buffer.getvalue()).encode("utf-8")
+
+
+def _display_width(value):
+    text = "" if value is None else str(value)
+    return sum(2 if ord(ch) > 127 else 1 for ch in text)
+
+
+def xlsx_bytes(sheet_name, rows, header=None, preamble=()):
+    """生成单 sheet XLSX 字节。
+
+    ``preamble`` 为表头前的说明行（如「业务日期 / 数据来源」），``header`` 为
+    表头（加粗 + 底色 + 冻结），``rows`` 为数据行（None 写成空单元格）。
+    """
+    from openpyxl import Workbook
+    from openpyxl.cell import WriteOnlyCell
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    head_fill = PatternFill("solid", fgColor="EEF1F4")
+    head_font = Font(bold=True)
+    center = Alignment(vertical="center")
+
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet(title=str(sheet_name or "Sheet1")[:31])
+
+    def head_cell(value):
+        cell = WriteOnlyCell(ws, value=value)
+        cell.fill = head_fill
+        cell.font = head_font
+        cell.alignment = center
+        return cell
+
+    widths = {}
+    # write_only 模式下必须在写入任何行之前设置冻结窗格，否则保存后丢失
+    head_rows = (len(preamble) if preamble else 0) + (1 if header else 0)
+    ws.freeze_panes = "A%d" % (head_rows + 1)
+
+    if preamble:
+        for line in preamble:
+            ws.append(list(line))
+    if header:
+        ws.append([head_cell(value) for value in header])
+        for idx, value in enumerate(header, start=1):
+            widths[idx] = max(widths.get(idx, 0), _display_width(value))
+    for count, row in enumerate(rows):
+        cells = []
+        for value in row:
+            if isinstance(value, str) and len(value) > MAX_CELL_TEXT:
+                value = value[:MAX_CELL_TEXT]
+            cells.append(value)
+            # 宽度只采样前 100 行，避免几万行时做无谓的字符串宽度计算
+            if count < 100:
+                widths[len(cells)] = max(widths.get(len(cells), 0), _display_width(value))
+        ws.append(cells)
+    for idx, width in widths.items():
+        ws.column_dimensions[get_column_letter(idx)].width = min(60, max(8, width + 2))
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()

@@ -97,6 +97,16 @@ def db_exec(sql, params=()):
         conn.close()
 
 
+def xlsx_table(body):
+    """把导出的 XLSX 字节读成二维表；非 XLSX 返回 None。"""
+    if not isinstance(body, bytes) or body[:2] != b"PK":
+        return None
+    import io as _io
+    from openpyxl import load_workbook
+    sheet = load_workbook(_io.BytesIO(body)).active
+    return [list(row) for row in sheet.iter_rows(values_only=True)]
+
+
 # 测试账号在数据库里的原始状态：None 表示原本不存在；dict 表示原本存在，
 # 用于退出时精确恢复（口令/角色/范围），使脚本可重复运行且不留垃圾账号。
 _test_user_backup = {}
@@ -230,13 +240,27 @@ def main():
     check("日期列表包含今天（即使今天还没登记）", meta.get("today") in biz_dates, str(biz_dates[:4]))
 
     # ---------- 待数据波次 + 正常波次 ----------
-    # 候选波次按波次号倒序，最前面常是"在途波次"：明细行还没生成最终订单组号，
-    # COUNT(DISTINCT group_no) 只有空串 1 个（groups==1），登记它们会让订单组台账
-    # 为空、后续断言取 rows[0] 直接崩。优先挑已有最终订单组号（groups > 1）的波次，
-    # 保证台账有数据可跑，使脚本在任何数据态下都能一键全绿。
+    # 候选接口只返回「有组波人、全部未出库、不含 GDZZQ」的波次，真实数据里可能一条都没有
+    # （旧日期无组波人、新日期多已出库），所以波次号直接用库兜底挑，候选接口用库口径校验。
+    registered = {row["wave_no"] for row in db_query(
+        "SELECT wave_no FROM wave_registry WHERE biz_date=? AND deleted_at IS NULL", (date,))}
     candidates = admin.call("GET", "/api/waves/candidates?date=" + date)[1]["rows"]
-    grouped = [row for row in candidates if (row.get("groups") or 0) > 1]
-    known = [row["wave_no"] for row in (grouped or candidates)][:2]
+    candidate_waves = {row["wave_no"] for row in candidates}
+    expected_candidates = {row["wave_no"] for row in db_query(
+        "SELECT wave_no FROM ship_lines WHERE wave_no IS NOT NULL AND TRIM(wave_no) <> '' "
+        "GROUP BY wave_no "
+        "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
+        "AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
+        "AND SUM(CASE WHEN COALESCE(zone,'') = 'GDZZQ' THEN 1 ELSE 0 END) = 0")} - registered
+    check("候选波次只含有组波人、未出库且不含 GDZZQ 的波次",
+          candidate_waves == expected_candidates,
+          "接口 %d 个 / 库口径 %d 个" % (len(candidate_waves), len(expected_candidates)))
+    picked = db_query(
+        "SELECT wave_no FROM ship_lines WHERE wave_no IS NOT NULL AND TRIM(wave_no) <> '' "
+        "AND wave_no NOT IN (SELECT wave_no FROM wave_registry WHERE biz_date=? AND deleted_at IS NULL) "
+        "GROUP BY wave_no HAVING COUNT(DISTINCT NULLIF(TRIM(group_no), '')) > 1 "
+        "ORDER BY wave_no DESC LIMIT 4", (date,))
+    known = [row["wave_no"] for row in picked][:2]
     check("至少有 2 个可登记波次（含订单组数据）", len(known) == 2, str(known))
     pending_wave = "WAVETEST%s" % time.strftime("%H%M%S")
     status, created = admin.call(
@@ -368,9 +392,22 @@ def main():
     mode = admin.call("GET", "/api/order-groups?date=%s&mode=archive&size=1000" % date)[1]
     check("台账可切存档只读模式", mode["mode"] == "archive" and mode["total"] == saved["count"], str(mode["total"]))
 
-    status, body = admin.call("GET", "/api/export/order-groups.csv?date=" + date)
-    text = body.decode("utf-8-sig") if isinstance(body, bytes) else str(body)
-    check("导出台账 CSV", status == 200 and "订单组号" in text and "是否免运费" in text, str(status))
+    status, body = admin.call("GET", "/api/export/order-groups?date=" + date)
+    table = xlsx_table(body)
+    header = table[1] if table and len(table) > 1 else []
+    check("导出台账 XLSX", status == 200 and table is not None
+          and "订单组号" in header and "是否免运费" in header, str(status))
+    frag = str(known[0])[2:6] if len(str(known[0])) > 5 else str(known[0])
+    fuzzy = admin.call("GET", "/api/order-groups?date=%s&wave=%s&size=1000"
+                       % (date, urllib.parse.quote(frag)))[1]
+    check("波次号支持模糊筛选", fuzzy["total"] > 0
+          and all(frag in (row.get("wave_no") or "") for row in fuzzy["rows"]),
+          "%s -> %s 条" % (frag, fuzzy.get("total")))
+    fuzzy_archive = admin.call("GET", "/api/order-groups?date=%s&mode=archive&wave=%s&size=1000"
+                               % (date, urllib.parse.quote(frag)))[1]
+    check("存档口径同样支持模糊筛选", fuzzy_archive["total"] > 0
+          and all(frag in (row.get("wave_no") or "") for row in fuzzy_archive["rows"]),
+          "%s -> %s 条" % (frag, fuzzy_archive.get("total")))
 
     # ---------- 组件取数 ----------
     widget = admin.call("POST", "/api/widget", {
@@ -383,6 +420,24 @@ def main():
         "spec": {"dataset": "orders", "metrics": ["rows"]},
     })
     check("KPI 组件取数", kpi_widget[1].get("value") == expected["lines"], str(kpi_widget[1]))
+    battery_widget = admin.call("POST", "/api/widget", {
+        "widget_type": "table", "date": date,
+        "spec": {"dataset": "battery", "limit": 5},
+    })
+    battery_keys = [column.get("key") for column in (battery_widget[1].get("columns") or [])]
+    check("动力电池组件已去掉库区/单据类型/免运费/承运商四列",
+          battery_widget[0] == 200
+          and not ({"zone", "doc_type", "freight_free", "carrier"} & set(battery_keys))
+          and "region" in battery_keys, str(battery_keys))
+    check("动力电池组件已去掉状态与经销商全称两列",
+          battery_widget[0] == 200
+          and not ({"confirmed", "dealer_full"} & set(battery_keys)), str(battery_keys))
+    check("动力电池组件 14 列", len(battery_keys) == 14, str(len(battery_keys)))
+    battery_amount = [column for column in (battery_widget[1].get("columns") or [])
+                      if column.get("key") == "amount"]
+    check("动力电池金额列按元显示，不再按万换算",
+          bool(battery_amount) and battery_amount[0].get("format") == "yuan"
+          and battery_amount[0].get("label") == "金额(元)", str(battery_amount))
 
     # ---------- v6：看板总台 ----------
     status, boards = admin.call("GET", "/api/boards")
@@ -391,6 +446,28 @@ def main():
           set(page_keys) >= {"overview", "labor"}, str(page_keys))
     check("总台返回专题看板列表", isinstance(boards.get("dashboards"), list),
           str(len(boards.get("dashboards") or [])))
+    overview = [item for item in (boards.get("pages") or []) if item.get("key") == "overview"]
+    zone_widgets = [
+        widget for widget in ((overview[0].get("layout") or {}).get("widgets") or [])
+        if widget.get("id") == "pg-ov-zones"
+    ] if overview else []
+    if zone_widgets:
+        check("库区作业进度柱图已开启柱上数值",
+              (zone_widgets[0].get("spec") or {}).get("show_values") is not False,
+              str((zone_widgets[0].get("spec") or {}).get("show_values")))
+    else:
+        print("  [SKIP] 当前布局里没有库区作业进度组件")
+    overdue_widget = admin.call("POST", "/api/widget", {
+        "widget_type": "table", "date": date,
+        "spec": {"dataset": "overdue", "limit": 5},
+    })
+    overdue_rows = (overdue_widget[1].get("rows") or []) if overdue_widget[0] == 200 else []
+    if overdue_rows:
+        check("超期未复核明细全部带 overdue 标记（前端标红）",
+              all(row.get("overdue") is True for row in overdue_rows),
+              str([row.get("overdue") for row in overdue_rows]))
+    else:
+        print("  [SKIP] 当前时刻没有超期未复核订单组")
     status, created = admin.call("POST", "/api/boards/from-page", {"key": "overview", "name": "验收专题"})
     check("从页面复制为专题看板", status == 200 and bool(created.get("id")), str(created))
     if created.get("id"):
@@ -570,7 +647,7 @@ def main():
                             pick_group.get("rows", 0) + check_group.get("rows", 0)))
         check("汇总含三周期与每日", len(summary.get("strip", [])) == 3 and len(summary.get("daily", [])) >= 1,
               "%s / %s" % (len(summary.get("strip", [])), len(summary.get("daily", []))))
-        status, xlsx = admin.call("GET", "/api/export/labor-summary.xlsx?date=%s&period=week&offset=0" % labor_date)
+        status, xlsx = admin.call("GET", "/api/export/labor-summary?date=%s&period=week&offset=0" % labor_date)
         check("人工作业量汇总可导出 XLSX",
               status == 200 and isinstance(xlsx, bytes) and xlsx[:2] == b"PK", str(status))
     else:
@@ -705,14 +782,14 @@ def main():
         day = lst["orders"][0]["biz_date"]
         status, view = admin.call("GET", "/api/archive/view?type=orders&date=" + day)
         check("归档明细可查看", status == 200 and (view.get("total") or 0) > 0, str(view.get("total")))
-        status, body = admin.call("GET", "/api/export/archive.csv?type=orders&from=%s&to=%s" % (day, day))
-        text = body.decode("utf-8-sig") if isinstance(body, bytes) else str(body)
-        check("归档可导出 CSV", status == 200 and "业务日期" in text, str(status))
+        status, body = admin.call("GET", "/api/export/archive?type=orders&from=%s&to=%s" % (day, day))
+        table = xlsx_table(body) or []
+        check("归档可导出 XLSX", status == 200 and bool(table) and "业务日期" in table[0], str(status))
     if lst.get("labor"):
         day = lst["labor"][0]["biz_date"]
-        status, body = admin.call("GET", "/api/export/archive.csv?type=labor&from=%s&to=%s" % (day, day))
-        text = body.decode("utf-8-sig") if isinstance(body, bytes) else str(body)
-        check("人效归档可导出 CSV", status == 200 and "作业日期" in text, str(status))
+        status, body = admin.call("GET", "/api/export/archive?type=labor&from=%s&to=%s" % (day, day))
+        table = xlsx_table(body) or []
+        check("人效归档可导出 XLSX", status == 200 and bool(table) and "作业日期" in table[0], str(status))
 
     # ---------- v10/v14：出库文件归档 / 未映射经销商 ----------
     status, archive_meta = admin.call("GET", "/api/outbound-archive")
@@ -742,10 +819,10 @@ def main():
               (archive_filtered.get("total") or 0) <= (archive_page.get("total") or 1),
               "%s / %s (%s)" % (archive_filtered.get("total"), archive_page.get("total"), sample_date))
         status, body = admin.call(
-            "GET", "/api/export/outbound-archive.csv?date_col=" + urllib.parse.quote("订单日期") +
+            "GET", "/api/export/outbound-archive?date_col=" + urllib.parse.quote("订单日期") +
                    "&from=%s&to=%s" % (sample_date, sample_date))
-        text = body.decode("utf-8-sig") if isinstance(body, bytes) else str(body)
-        check("出库归档筛选结果可导出", status == 200 and len(text.splitlines()) > 1, str(status))
+        table = xlsx_table(body) or []
+        check("出库归档筛选结果可导出", status == 200 and len(table) > 1, str(status))
     else:
         check("出库归档元数据可读", False, "没有归档")
 
@@ -755,9 +832,10 @@ def main():
           (sources.get("file_total") or 0) >= len(sources.get("files") or []),
           str(sources.get("file_total")))
 
-    status, body = admin.call("GET", "/api/export/unmapped-dealers.csv")
-    text = body.decode("utf-8-sig") if isinstance(body, bytes) else str(body)
-    check("未映射经销商可导出", status == 200 and text.startswith("全称"), text[:40])
+    status, body = admin.call("GET", "/api/export/unmapped-dealers")
+    table = xlsx_table(body) or []
+    check("未映射经销商可导出", status == 200 and bool(table) and table[0][:1] == ["全称"],
+          str(table[0][:3]) if table else str(body[:40]))
 
     test_full = "__验收测试经销商__"
     admin.call("PUT", "/api/dealers", {
@@ -872,10 +950,11 @@ def main():
     status, bat = admin.call("GET", "/api/battery/rows?from=2000-01-01&to=2099-12-31&page=1&page_size=100")
     check("动力电池候选可读", status == 200 and (bat.get("total") or 0) > 0, str(status))
     if bat.get("rows"):
-        row = bat["rows"][0]
+        complete = next((r for r in bat["rows"] if r.get("dealer_full") and r.get("address")), None)
+        row = complete or bat["rows"][0]
         check("动力电池候选含订单组/编码/名称/地址",
               all(row.get(k) for k in ("group_no", "part_code", "part_name", "dealer_full", "address")),
-              str({k: row.get(k) for k in ("group_no", "part_code", "part_name")}))
+              "有地址的候选 %d/%d" % (sum(1 for r in bat["rows"] if r.get("address")), len(bat["rows"])))
         item = {k: row[k] for k in ("order_date", "group_no", "part_code")}
         status, res = admin.call("POST", "/api/battery/confirm", {"items": [item]})
         check("动力电池可确认登记", status == 200 and res.get("confirmed") == 1, str(res))

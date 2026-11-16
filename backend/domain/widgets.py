@@ -394,9 +394,9 @@ PRESETS = [
     {"key": "line-hourly", "group": "作业进度", "title": "每小时拣货/复核", "desc": "按小时看两段作业节奏",
      "type": "line", "spec": {"dataset": "lines", "dimension": "hour", "metrics": ["picked", "checked"]}, "w": 6, "h": 5},
     {"key": "bar-zone-progress", "group": "作业进度", "title": "库区作业进度",
-     "desc": "按库区看已登记、已拣货、已复核行数（横向三序列）", "type": "bar",
+     "desc": "按库区看已登记、已拣货、已复核行数（横向三序列，柱上显示数值）", "type": "bar",
      "spec": {"dataset": "orders", "dimension": "zone", "metrics": ["rows", "picked", "checked"],
-              "limit": 8, "orientation": "horizontal", "show_values": False}, "w": 6, "h": 5},
+              "limit": 8, "orientation": "horizontal", "show_values": True}, "w": 6, "h": 5},
     {"key": "table-routes", "group": "作业进度", "title": "线路进度", "desc": "按线路看行数、已复核与完成率",
      "type": "table", "spec": {"dataset": "orders", "dimension": "route", "metrics": ["rows", "checked", "checked_rate"], "limit": 12}, "w": 12, "h": 6},
     {"key": "table-waves", "group": "作业进度", "title": "波次进度", "desc": "按波次看行数、已拣、已复核与完成率",
@@ -1051,7 +1051,7 @@ def _erp_detail_payload(conn, biz_date, user_id, spec):
         {"key": "group_no", "label": "订单组号"},
         {"key": "dealer", "label": "经销商"},
         {"key": "lines", "label": "行数", "align": "right"},
-        {"key": "amount", "label": "金额(元)", "align": "right"},
+        {"key": "amount", "label": "金额(元)", "format": "yuan", "align": "right"},
         {"key": "zone", "label": "库区"},
         {"key": "doc_type", "label": "单据类型"},
         {"key": "freight_free", "label": "免运费"},
@@ -1145,6 +1145,7 @@ def _overdue_payload(conn, biz_date, user_id, with_amount=True):
         item["amount"] = round((item.get("amount") or 0) / 10000.0, 2) if with_amount else None
         item["tms_status"] = item.get("tms_status") or "未匹配"
         item["incomplete"] = True
+        item["overdue"] = True
         result.append(item)
     return {"kind": "rows", "dataset": "overdue", "dimension": None, "rows": result,
             "columns": _overdue_columns(), "total": len(result), "spec": None,
@@ -1184,18 +1185,12 @@ def _battery_payload(conn, biz_date, with_amount=True):
         {"key": "part_name", "label": "备件名称"},
         {"key": "lines", "label": "行数", "align": "right"},
         {"key": "qty", "label": "数量", "align": "right"},
-        {"key": "amount", "label": "金额", "align": "right"},
-        {"key": "zone", "label": "库区"},
-        {"key": "doc_type", "label": "单据类型"},
-        {"key": "freight_free", "label": "是否免运费"},
+        {"key": "amount", "label": "金额(元)", "format": "yuan", "align": "right"},
         {"key": "region", "label": "区域"},
-        {"key": "carrier", "label": "承运商"},
         {"key": "dest_city", "label": "送达城市"},
         {"key": "picked", "label": "拣货行数", "align": "right"},
         {"key": "checked", "label": "复核行数", "align": "right"},
         {"key": "address", "label": "地址"},
-        {"key": "confirmed", "label": "状态"},
-        {"key": "dealer_full", "label": "经销商全称"},
     ]
     summary = {
         "lines": sum(int(r.get("lines") or 0) for r in rows),

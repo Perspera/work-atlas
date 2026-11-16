@@ -20,8 +20,8 @@ export default function OverviewPage() {
       <PageHead title="今日总览" sub={SUB}>
         {canExport && (
           <>
-            <button className="btn" onClick={() => download("/api/export/summary.csv", { date })}>
-              导出单量表 CSV
+            <button className="btn" onClick={() => download("/api/export/summary", { date })}>
+              导出单量表 Excel
             </button>
             <button className="btn" onClick={() => navigate("/print")}>
               打印单量表

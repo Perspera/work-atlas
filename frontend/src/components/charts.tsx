@@ -27,6 +27,8 @@ function baseOption(
   const multiSeries = series.length > 1;
   // 窄卡里的多序列横向柱：图例放到底部，避免和标题/刻度挤在顶部
   const legendAtBottom = Boolean(horizontal) && multiSeries;
+  // 横向多序列且要显示数值时，每个类目被拆成多条窄柱，标签需缩小并把右侧留白加宽
+  const denseLabels = Boolean(horizontal) && multiSeries && Boolean(showValues);
   return {
     color: palette?.length ? palette : PALETTE,
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, textStyle: { color: labelInk } },
@@ -37,7 +39,7 @@ function baseOption(
     },
     grid: {
       left: 12,
-      right: 46,
+      right: denseLabels ? 58 : 46,
       top: 34,
       bottom: legendAtBottom ? 26 : 8,
       containLabel: true,
@@ -73,7 +75,7 @@ function baseOption(
           ? (stacked ? (index === 0 ? "insideLeft" : "right") : "right")
           : "top",
         color: horizontal && stacked && index === 0 ? "#ffffff" : labelInk,
-        fontSize,
+        fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
         // 堆叠段为 0 时不画标签，避免和相邻段的值叠在一起
         formatter: (params: { value?: number | string }) => {
           const value = Number(params.value);

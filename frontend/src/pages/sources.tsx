@@ -319,8 +319,8 @@ export default function SourcesPage() {
                 <span className="small muted">共 {num(data.unmapped_count)} 个，建议补全映射后单量分类才完整</span>
                 {canExportDealers && (
                   <>
-                    <button className="btn btn-sm" onClick={() => download("/api/export/unmapped-dealers.csv")}>
-                      导出未映射 CSV
+                    <button className="btn btn-sm" onClick={() => download("/api/export/unmapped-dealers")}>
+                      导出未映射 Excel
                     </button>
                     <label className="btn btn-sm" style={{ cursor: "pointer" }}>
                       批量导入更新
