@@ -1,7 +1,11 @@
 param(
-  [string]$TaskName = "WMS-Daily-Download"
+  [string]$Python = "python"
 )
 $ErrorActionPreference = "Stop"
-Write-Host "Removing scheduled task '$TaskName'..."
-Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-Write-Host "Removed (if it existed)."
+$scriptDir = $PSScriptRoot
+$installer = Join-Path $scriptDir "install_task.py"
+if (-not (Test-Path $installer)) { throw "Missing $installer" }
+
+Write-Host "Removing all WMS download tasks"
+& $Python $installer --remove-all
+exit $LASTEXITCODE

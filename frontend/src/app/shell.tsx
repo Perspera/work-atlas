@@ -190,7 +190,8 @@ export function Shell() {
                 <div className="grp">{group.name}</div>
                 {group.pages.map((page) => (
                   <NavLink key={page.key} to={`/${page.key}`} className={({ isActive }) => (isActive ? "active" : "")}>
-                    {page.title}
+                    <span>{page.title}</span>
+                    {page.note && <span className="nav-note">{page.note}</span>}
                   </NavLink>
                 ))}
               </div>

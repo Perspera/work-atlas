@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import traceback
+import csv
 from datetime import datetime, timedelta
 
 from backend import paths
@@ -24,7 +25,12 @@ STATUS_PATH = os.path.join(LOG_DIR, "ui-run-status.json")
 LOCK_PATH = os.path.join(AUTO_DIR, ".wms_download.lock")
 BAT_PATH = os.path.join(AUTO_DIR, "run_wms_download.bat")
 VBS_PATH = os.path.join(AUTO_DIR, "run_wms_download.vbs")
-TASK_NAME = "WMS-Daily-Download"
+TASK_PREFIX = "WMS-Download-"
+LEGACY_TASK_NAME = "WMS-Daily-Download"
+TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+MAX_TASKS = 20
+WMS_SCHEMA = 2
+INSTALL_LOG = os.path.join(LOG_DIR, "install.log")
 DEFAULT_NODE = r"F:\APP\dev_env\Node.js\node.exe"
 DEFAULT_CHROME = os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")
 PYTHON = sys.executable
@@ -157,6 +163,176 @@ def _validate_schedule(schedule):
     return schedule
 
 
+def _valid_date(value):
+    return bool(re.match(r"^\d{4}-\d{2}-\d{2}$", str(value or "")))
+
+
+def _clean_prefix(value):
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(value or "")).strip()
+    return text[:20]
+
+
+def _effective_page(config, task):
+    """任务页面配置 = 全局默认 + 任务覆盖；query/validation 只做一层浅合并。"""
+    base = {
+        "menuItemText": str(config.get("menuItemText") or "").strip(),
+        "query": dict(config.get("query") or {}) if isinstance(config.get("query"), dict) else {},
+        "validation": dict(config.get("validation") or {}) if isinstance(config.get("validation"), dict) else {},
+        "preSteps": list(config.get("preSteps") or []) if isinstance(config.get("preSteps"), list) else [],
+    }
+    if config.get("queryUrl"):
+        base["queryUrl"] = str(config.get("queryUrl"))
+    page = task.get("page") if isinstance(task.get("page"), dict) else {}
+    for key in ("query", "validation"):
+        extra = page.get(key)
+        if isinstance(extra, dict):
+            base[key].update(extra)
+    if isinstance(page.get("preSteps"), list):
+        base["preSteps"] = list(page["preSteps"])
+    if page.get("queryUrl"):
+        base["queryUrl"] = str(page["queryUrl"])
+    if page.get("menuItemText"):
+        base["menuItemText"] = str(page["menuItemText"]).strip()
+    return base
+
+
+def _validate_task(task, config, index=0):
+    if not isinstance(task, dict):
+        raise WmsError("第 %d 个任务格式不正确" % (index + 1))
+    task_id = str(task.get("id") or "").strip().lower()
+    if not TASK_ID_RE.match(task_id):
+        raise WmsError("任务 id 只能包含小写字母、数字、下划线或短横线（1–32 位）：%s" % task_id)
+    name = str(task.get("name") or "").strip()[:40] or ("任务 %d" % (index + 1))
+    date_mode = str(task.get("dateMode") or config.get("dateMode") or "today")
+    if date_mode not in ("today", "yesterday", "fixed", "relative"):
+        raise WmsError("任务「%s」的查询日期方式不正确" % name)
+    fixed = str(task.get("fixedDate") or config.get("fixedDate") or "").strip()
+    if date_mode == "fixed" and not _valid_date(fixed):
+        raise WmsError("任务「%s」固定日期格式应为 YYYY-MM-DD" % name)
+    relative_days = task.get("relativeDays", config.get("relativeDays", 0))
+    try:
+        relative_days = int(relative_days)
+    except (TypeError, ValueError):
+        raise WmsError("任务「%s」的 relativeDays 必须是整数" % name)
+    if not -365 <= relative_days <= 365:
+        raise WmsError("任务「%s」的 relativeDays 超出范围" % name)
+    page = task.get("page") if isinstance(task.get("page"), dict) else {}
+    menu = str(page.get("menuItemText") or config.get("menuItemText") or "").strip()
+    query_url = str(page.get("queryUrl") or "").strip()
+    if not menu and not query_url:
+        raise WmsError("任务「%s」缺少页面菜单文字或页面地址" % name)
+    if query_url and not re.match(r"^https?://", query_url, re.I):
+        raise WmsError("任务「%s」的页面地址必须以 http:// 或 https:// 开头" % name)
+    if page.get("query") is not None and not isinstance(page.get("query"), dict):
+        raise WmsError("任务「%s」的页面查询配置必须是对象" % name)
+    if page.get("validation") is not None and not isinstance(page.get("validation"), dict):
+        raise WmsError("任务「%s」的表头校验配置必须是对象" % name)
+    if page.get("preSteps") is not None and not isinstance(page.get("preSteps"), list):
+        raise WmsError("任务「%s」的页面预处理步骤必须是数组" % name)
+    cleaned_page = {}
+    if page.get("menuItemText"):
+        cleaned_page["menuItemText"] = menu
+    if isinstance(page.get("query"), dict):
+        cleaned_page["query"] = page["query"]
+    if isinstance(page.get("validation"), dict):
+        cleaned_page["validation"] = page["validation"]
+    if isinstance(page.get("preSteps"), list):
+        cleaned_page["preSteps"] = page["preSteps"]
+    if query_url:
+        cleaned_page["queryUrl"] = query_url
+    return {
+        "id": task_id,
+        "name": name,
+        "enabled": bool(task.get("enabled", True)),
+        "namePrefix": _clean_prefix(task.get("namePrefix")),
+        "page": cleaned_page,
+        "dateMode": date_mode,
+        "fixedDate": fixed,
+        "relativeDays": relative_days,
+        "schedule": _validate_schedule(task.get("schedule") or config.get("schedule")),
+    }
+
+
+def _normalize_task_list(items, config):
+    if not isinstance(items, list) or not items:
+        raise WmsError("至少需要配置一个下载任务")
+    if len(items) > MAX_TASKS:
+        raise WmsError("下载任务不能超过 %d 个" % MAX_TASKS)
+    tasks = []
+    seen = set()
+    for index, item in enumerate(items):
+        task = _validate_task(item, config, index)
+        if task["id"] in seen:
+            raise WmsError("任务 id 重复：%s" % task["id"])
+        seen.add(task["id"])
+        tasks.append(task)
+    return tasks
+
+
+def resolve_tasks(config):
+    """返回当前配置的任务列表；旧配置没有 tasks 时生成一个 default 任务。"""
+    raw = config.get("tasks")
+    if isinstance(raw, list) and raw:
+        return _normalize_task_list(raw, config)
+    return [_validate_task({
+        "id": "default",
+        "name": "默认任务",
+        "enabled": True,
+        "page": {},
+        "dateMode": config.get("dateMode") or "today",
+        "fixedDate": config.get("fixedDate") or "",
+        "relativeDays": config.get("relativeDays") or 0,
+        "schedule": config.get("schedule"),
+    }, config)]
+
+
+def task_name(task_id):
+    return TASK_PREFIX + str(task_id)
+
+
+def find_task(tasks, task_id):
+    task_id = str(task_id or "").strip().lower()
+    for task in tasks:
+        if task["id"] == task_id:
+            return task
+    return None
+
+
+def _public_task(config, task):
+    page = _effective_page(config, task)
+    return {
+        "id": task["id"],
+        "name": task["name"],
+        "enabled": bool(task.get("enabled", True)),
+        "namePrefix": task.get("namePrefix") or "",
+        "page": page,
+        "dateMode": task["dateMode"],
+        "fixedDate": task["fixedDate"],
+        "relativeDays": task["relativeDays"],
+        "schedule": dict(task["schedule"]),
+        "taskName": task_name(task["id"]),
+    }
+
+
+def _list_task_names():
+    if os.name != "nt":
+        return []
+    try:
+        code, out, _err = _run_capture(["schtasks", "/Query", "/FO", "CSV", "/NH"], timeout=20)
+    except WmsError:
+        return []
+    if code != 0:
+        return []
+    names = []
+    for row in csv.reader(out.splitlines()):
+        if not row:
+            continue
+        name = row[0].strip().lstrip("\\")
+        if name.startswith(TASK_PREFIX) or name == LEGACY_TASK_NAME:
+            names.append(name)
+    return names
+
+
 def save_config(payload):
     """只更新 UI 白名单字段，保留选择器/登录/validation 等高级配置。"""
     if not isinstance(payload, dict):
@@ -176,7 +352,7 @@ def save_config(payload):
         raise WmsError("relativeDays 必须是整数")
     if not -365 <= relative_days <= 365:
         raise WmsError("relativeDays 超出范围")
-    if date_mode == "fixed" and not re.match(r"^\d{4}-\d{2}-\d{2}$", fixed):
+    if date_mode == "fixed" and not _valid_date(fixed):
         raise WmsError("固定日期格式应为 YYYY-MM-DD")
     deliver = str(payload.get("deliverDir") or config.get("deliverDir") or "").strip()
     if not deliver or "\x00" in deliver or not os.path.isabs(deliver):
@@ -192,6 +368,25 @@ def save_config(payload):
     config["schedule"] = schedule
     if "headless" in payload:
         config["headless"] = bool(payload["headless"])
+
+    if isinstance(payload.get("tasks"), list):
+        tasks = _normalize_task_list(payload["tasks"], config)
+    elif isinstance(config.get("tasks"), list) and config["tasks"]:
+        tasks = _normalize_task_list(config["tasks"], config)
+        # 旧客户端只改顶层日期/时间：同步到第一个任务，避免两套配置漂移
+        tasks[0]["dateMode"] = date_mode
+        tasks[0]["fixedDate"] = fixed
+        tasks[0]["relativeDays"] = relative_days
+        tasks[0]["schedule"] = schedule
+    else:
+        tasks = []
+    if tasks:
+        config["tasks"] = tasks
+        first = tasks[0]
+        config["dateMode"] = first["dateMode"]
+        config["fixedDate"] = first["fixedDate"]
+        config["relativeDays"] = first["relativeDays"]
+        config["schedule"] = first["schedule"]
 
     os.makedirs(AUTO_DIR, exist_ok=True)
     try:
@@ -229,7 +424,9 @@ def _public_sync(config):
 
 def public_config(config):
     schedule = dict(config.get("schedule") or {})
+    tasks = resolve_tasks(config)
     return {
+        "schema": WMS_SCHEMA,
         "url": config.get("url") or "",
         "dateMode": config.get("dateMode") or "today",
         "fixedDate": config.get("fixedDate") or "",
@@ -237,15 +434,16 @@ def public_config(config):
         "deliverDir": config.get("deliverDir") or "",
         "headless": bool(config.get("headless", True)),
         "schedule": schedule,
+        "tasks": [_public_task(config, task) for task in tasks],
         "serverSync": _public_sync(config),
         "loginMode": "aTrust SSO / 复用已登录会话" if (config.get("login") or {}).get("skip") else "账号密码",
     }
 
 
-def _task_xml():
+def _task_xml(name):
     try:
         result = subprocess.run(
-            ["schtasks", "/Query", "/TN", TASK_NAME, "/XML"],
+            ["schtasks", "/Query", "/TN", name, "/XML"],
             capture_output=True, timeout=15,
         )
     except (OSError, subprocess.SubprocessError):
@@ -262,13 +460,14 @@ def _task_xml():
     return raw.decode("mbcs", errors="ignore")
 
 
-def _task_info():
+def _task_info(name):
     if os.name != "nt":
         return {}
+    safe = str(name or "").replace("'", "''")
     try:
         code, out, _err = _run_capture(
             ["powershell", "-NoProfile", "-Command",
-             "Get-ScheduledTaskInfo -TaskName '%s' | Select-Object LastRunTime,LastTaskResult,NextRunTime | ConvertTo-Json -Compress" % TASK_NAME],
+             "Get-ScheduledTaskInfo -TaskName '%s' | Select-Object LastRunTime,LastTaskResult,NextRunTime | ConvertTo-Json -Compress" % safe],
             timeout=15,
         )
         if code != 0 or not out.strip():
@@ -290,48 +489,57 @@ def _fmt_ps_date(value):
     return value
 
 
-def task_status(config=None):
-    config = config or load_config()
-    xml = _task_xml()
-    out = {"installed": bool(xml), "enabled": False, "nextRun": None,
-           "launcher": os.path.isfile(VBS_PATH), "bat": os.path.isfile(BAT_PATH)}
-    info = _task_info()
+def _one_task_status(config, task):
+    name = task_name(task["id"])
+    xml = _task_xml(name)
+    info = _task_info(name)
+    out = {
+        "id": task["id"],
+        "name": task["name"],
+        "taskName": name,
+        "installed": bool(xml),
+        "enabled": False,
+        "nextRun": None,
+        "launcher": os.path.isfile(VBS_PATH),
+        "bat": os.path.isfile(BAT_PATH),
+    }
     if info:
         out["lastRun"] = _fmt_ps_date(info.get("LastRunTime"))
         out["lastResult"] = info.get("LastTaskResult")
+    if xml:
+        out["enabled"] = "<Enabled>false</Enabled>" not in xml
     out["needs_reinstall"] = bool(out["installed"] and (not out["launcher"] or not out["bat"]))
-    if not xml:
-        out["needs_reinstall"] = False
-        return out
-    out["enabled"] = "<Enabled>false</Enabled>" not in xml
-    start = re.search(r"<StartBoundary>([^<]+)</StartBoundary>", xml)
-    if start:
-        out["startBoundary"] = start.group(1)
-    # 优先按任务计划 XML 计算下次运行，避免“改了配置但没应用任务”时状态不一致
-    interval = re.search(r"<Interval>PT(\d+)M</Interval>", xml)
-    duration = re.search(r"<Duration>(?:PT)?(\d+)H(?:([0-9]+)M)?</Duration>", xml)
-    if start and interval:
-        try:
-            start_dt = datetime.strptime(start.group(1)[:16], "%Y-%m-%dT%H:%M")
-            step = max(1, int(interval.group(1)))
-            dur_min = int(duration.group(1)) * 60 + int(duration.group(2) or 0) if duration else 0
-            now = datetime.now()
-            start_time = start_dt.replace(year=now.year, month=now.month, day=now.day)
-            end_time = start_time + timedelta(minutes=dur_min)
-            if now < start_time:
-                out["nextRun"] = start_time.strftime("%Y-%m-%d %H:%M")
-                return out
-            if now <= end_time:
-                elapsed = int((now - start_time).total_seconds() // 60)
-                nxt = start_time + timedelta(minutes=(elapsed // step + 1) * step)
-                if nxt <= end_time:
-                    out["nextRun"] = nxt.strftime("%Y-%m-%d %H:%M")
-                    return out
-            out["nextRun"] = (start_time + timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
-            return out
-        except (ValueError, TypeError):
-            pass
-    out["nextRun"] = next_run(config)
+    if out["enabled"] and task.get("enabled", True):
+        out["nextRun"] = next_run(task)
+    return out
+
+
+def task_status(config=None):
+    config = config or load_config()
+    tasks = resolve_tasks(config)
+    task_states = [_one_task_status(config, task) for task in tasks]
+    installed = [item for item in task_states if item["installed"]]
+    enabled = [item for item in installed if item["enabled"] and next(
+        (task for task in tasks if task["id"] == item["id"]), {}
+    ).get("enabled", True)]
+    next_runs = sorted(item["nextRun"] for item in enabled if item.get("nextRun"))
+    last_runs = sorted(
+        ((item.get("lastRun") or "", item) for item in task_states if item.get("lastRun")),
+        key=lambda pair: pair[0], reverse=True,
+    )
+    out = {
+        "installed": bool(installed),
+        "enabled": bool(enabled),
+        "nextRun": next_runs[0] if next_runs else None,
+        "launcher": os.path.isfile(VBS_PATH),
+        "bat": os.path.isfile(BAT_PATH),
+        "tasks": task_states,
+        "legacy": bool(_task_xml(LEGACY_TASK_NAME)),
+        "needs_reinstall": any(item["needs_reinstall"] for item in task_states),
+    }
+    if last_runs:
+        out["lastRun"] = last_runs[0][1].get("lastRun")
+        out["lastResult"] = last_runs[0][1].get("lastResult")
     return out
 
 
@@ -394,7 +602,7 @@ def latest_delivery(conn):
     try:
         row = conn.execute(
             "SELECT name, rows, imported_at, status FROM source_files "
-            "WHERE name LIKE '%出库流程节点时间跟踪%' ORDER BY imported_at DESC, id DESC LIMIT 1"
+            "ORDER BY imported_at DESC, id DESC LIMIT 1"
         ).fetchone()
         archive = conn.execute(
             "SELECT name, rows, archived_at AS updated_at FROM outbound_archive_snapshots "
@@ -429,12 +637,14 @@ def run_status():
         proc = current["proc"]
         code = proc.poll()
         if code is None:
-            return {
+            data = dict(current.get("status") or {})
+            data.update({
                 "running": True,
                 "pid": proc.pid,
                 "startedAt": current.get("startedAt"),
                 "log": current.get("log"),
-            }
+            })
+            return data
         data = dict(current.get("status") or {})
         data.update({"running": False, "exitCode": code, "finishedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
         _write_status(data)
@@ -456,7 +666,7 @@ def _node_path(config):
     return "node"
 
 
-def start_run(date=None):
+def start_run(date=None, task_id=None):
     global _CURRENT
     if os.name != "nt":
         raise WmsError("WMS 下载只能在本机（Windows 下载机）执行", 400)
@@ -476,6 +686,17 @@ def start_run(date=None):
             except OSError:
                 pass
         config = load_config()
+        tasks = resolve_tasks(config)
+        if task_id:
+            task = find_task(tasks, task_id)
+            if not task:
+                raise WmsError("找不到下载任务：%s" % task_id, 404)
+        elif len(tasks) == 1:
+            task = tasks[0]
+        else:
+            raise WmsError("请选择要立即下载的任务", 400)
+        if not task.get("enabled", True):
+            raise WmsError("任务「%s」已停用，请先启用" % task["name"], 400)
         node = _node_path(config)
         script = os.path.join(AUTO_DIR, "download_wms.js")
         if not os.path.isfile(script):
@@ -484,8 +705,8 @@ def start_run(date=None):
             raise WmsError("找不到 Chrome：%s" % DEFAULT_CHROME, 500)
         os.makedirs(LOG_DIR, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        log_path = os.path.join(LOG_DIR, "ui-run-%s.log" % stamp)
-        cmd = [node, script, "--config", CONFIG_PATH]
+        log_path = os.path.join(LOG_DIR, "ui-run-%s-%s.log" % (stamp, task["id"]))
+        cmd = [node, script, "--config", CONFIG_PATH, "--task", task["id"]]
         if date:
             cmd.extend(["--date", date])
         with open(log_path, "w", encoding="utf-8", buffering=1) as fh:
@@ -494,7 +715,10 @@ def start_run(date=None):
                 creationflags=_PROCESS_FLAGS,
             )
         started = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        status = {"running": True, "pid": proc.pid, "startedAt": started, "log": log_path, "date": date or ""}
+        status = {
+            "running": True, "pid": proc.pid, "startedAt": started, "log": log_path,
+            "date": date or "", "taskId": task["id"], "taskName": task_name(task["id"]),
+        }
         _CURRENT = {"proc": proc, "startedAt": started, "log": log_path, "status": status}
         _write_status(status)
 
@@ -509,7 +733,10 @@ def start_run(date=None):
             _write_status(data)
 
         threading.Thread(target=wait_proc, name="wms-run-wait", daemon=True).start()
-        return {"started": True, "pid": proc.pid, "startedAt": started, "log": log_path}
+        return {
+            "started": True, "pid": proc.pid, "startedAt": started, "log": log_path,
+            "taskId": task["id"], "taskName": task_name(task["id"]),
+        }
 
 
 def stop_run():
@@ -586,29 +813,61 @@ def state(conn, tail=200):
     }
 
 
+def _write_install_log(action, command, code, out, err):
+    """把定时任务安装器的完整输出留档，安装失败时前端能指到具体日志。"""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(INSTALL_LOG, "a", encoding="utf-8") as fh:
+            fh.write("=" * 72 + "\n")
+            fh.write("[%s] action=%s exit=%s\n" % (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), action, code))
+            fh.write("command=%s\n" % " ".join(str(part) for part in command))
+            if out:
+                fh.write("--- stdout ---\n%s\n" % out.rstrip())
+            if err:
+                fh.write("--- stderr ---\n%s\n" % err.rstrip())
+            fh.write("\n")
+    except OSError:
+        pass
+
+
 def apply_schedule(action):
     if os.name != "nt":
         raise WmsError("定时任务只能在本机（Windows 下载机）管理", 400)
     if action == "install":
         if not os.path.isfile(os.path.join(AUTO_DIR, "install_task.py")):
             raise WmsError("找不到定时任务安装器", 500)
-        # 子进程按 UTF-8 输出，这里按字节捕获再显式解码，避免 GBK/UTF-8 不一致崩在读线程
-        code, out, err = _run_capture(
-            [PYTHON, os.path.join(AUTO_DIR, "install_task.py")],
-            cwd=AUTO_DIR, timeout=60, env=_python_env(),
-        )
+        command = [PYTHON, os.path.join(AUTO_DIR, "install_task.py"), "--all"]
+        try:
+            # 子进程按 UTF-8 输出，这里按字节捕获再显式解码，避免 GBK/UTF-8 不一致崩在读线程
+            code, out, err = _run_capture(
+                command, cwd=AUTO_DIR, timeout=120, env=_python_env(),
+            )
+        except WmsError as exc:
+            _write_install_log(action, command, "error", "", str(exc))
+            raise
+        _write_install_log(action, command, code, out, err)
         if code != 0:
-            raise WmsError("定时任务安装失败：%s" % ((err or out or "").strip()[:500] or "退出码 %s" % code), 500)
+            raise WmsError(
+                "定时任务安装失败：%s（完整输出见 tools/wms_download/logs/install.log）"
+                % ((err or out or "").strip()[-500:] or "退出码 %s" % code),
+                500,
+            )
         return task_status(load_config())
-    if action == "enable":
-        args = ["schtasks", "/Change", "/TN", TASK_NAME, "/ENABLE"]
-    elif action == "disable":
-        args = ["schtasks", "/Change", "/TN", TASK_NAME, "/DISABLE"]
-    elif action == "remove":
-        args = ["schtasks", "/Delete", "/TN", TASK_NAME, "/F"]
-    else:
-        raise WmsError("未知定时任务操作")
-    code, out, err = _run_capture(args, timeout=30)
-    if code != 0:
-        raise WmsError("定时任务操作失败：%s" % ((err or out or "").strip()[:500] or "退出码 %s" % code), 500)
-    return task_status(load_config())
+    if action == "remove":
+        command = [PYTHON, os.path.join(AUTO_DIR, "install_task.py"), "--remove-all"]
+        try:
+            code, out, err = _run_capture(
+                command, cwd=AUTO_DIR, timeout=120, env=_python_env(),
+            )
+        except WmsError as exc:
+            _write_install_log(action, command, "error", "", str(exc))
+            raise
+        _write_install_log(action, command, code, out, err)
+        if code != 0:
+            raise WmsError(
+                "定时任务移除失败：%s（完整输出见 tools/wms_download/logs/install.log）"
+                % ((err or out or "").strip()[-500:] or "退出码 %s" % code),
+                500,
+            )
+        return task_status(load_config())
+    raise WmsError("未知定时任务操作：%s" % action)

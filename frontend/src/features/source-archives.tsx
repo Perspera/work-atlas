@@ -19,27 +19,6 @@ interface ArchiveList {
   auto_enabled?: boolean;
 }
 
-interface SourceArchiveRow {
-  id: number;
-  name: string;
-  kind: string | null;
-  rows: number;
-  size: number;
-  stored_bytes: number;
-  scan_at: string | null;
-  biz_dates: string | null;
-  error: string | null;
-  has_rows: number;
-}
-
-interface SourceArchiveList {
-  rows: SourceArchiveRow[];
-  total: number;
-  bytes: number;
-  keep_days: number;
-  last_cleanup?: string | null;
-}
-
 interface OrderArchiveRow {
   seq: number;
   group_no: string;
@@ -73,34 +52,6 @@ interface ArchiveView {
   summary?: { amount?: number };
   totals?: { pick_rows?: number; check_rows?: number };
   archived_at?: string | null;
-}
-
-interface PreviewSheet {
-  name: string;
-  headers: (string | number | null)[];
-  rows: (string | number | null)[][];
-}
-
-interface ArchivePreview {
-  name: string;
-  scan_at: string | null;
-  rows: number;
-  biz_dates: string | null;
-  sheets: PreviewSheet[];
-}
-
-const KIND_LABEL: Record<string, string> = {
-  ship: "发运表",
-  tms: "运输单状态",
-  dealer: "经销商",
-};
-
-function fmtBytes(n: number | null | undefined): string {
-  const value = Number(n) || 0;
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
-  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function OrdersArchiveTable({ data }: { data: ArchiveView }) {
@@ -222,16 +173,13 @@ function ArchiveBlock({ title, rows, type, onView, canExport }: {
   );
 }
 
-export default function SourceArchives() {
+export default function SourceArchives({ bare = false }: { bare?: boolean }) {
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
   const canExport = hasPerm(me, "action.export");
 
   const [viewTarget, setViewTarget] = useState<{ type: "orders" | "labor"; date: string } | null>(null);
   const [range, setRange] = useState({ type: "orders", from: "", to: "" });
-  const [saFilter, setSaFilter] = useState({ kind: "all", q: "", from: "", to: "" });
-  const [saDraft, setSaDraft] = useState({ kind: "all", q: "", from: "", to: "" });
-  const [previewId, setPreviewId] = useState<number | null>(null);
 
   const list = useQuery({
     queryKey: ["archive-list"],
@@ -244,25 +192,6 @@ export default function SourceArchives() {
     enabled: Boolean(viewTarget),
   });
 
-  const fileArchives = useQuery({
-    queryKey: ["source-archives", saFilter],
-    queryFn: () => api<SourceArchiveList>("/api/source-archives", {
-      query: {
-        kind: saFilter.kind === "all" ? undefined : saFilter.kind,
-        q: saFilter.q || undefined,
-        from: saFilter.from || undefined,
-        to: saFilter.to || undefined,
-      },
-    }),
-    enabled: false,
-  });
-
-  const preview = useQuery({
-    queryKey: ["source-archive-preview", previewId],
-    queryFn: () => api<ArchivePreview>(`/api/source-archive/${previewId}/preview`, { query: { limit: 100 } }),
-    enabled: previewId !== null,
-  });
-
   const onRangeExport = () => {
     if (!range.from || !range.to) {
       toast("请选择开始和结束日期", "err");
@@ -271,15 +200,11 @@ export default function SourceArchives() {
     download("/api/export/archive.csv", { type: range.type, from: range.from, to: range.to });
   };
 
-  const summary = fileArchives.data
-    ? `共 ${num(fileArchives.data.total)} 个归档 · 占用 ${fmtBytes(fileArchives.data.bytes)} · 保留最近 ${num(fileArchives.data.keep_days)} 天`
-      + (fileArchives.data.last_cleanup ? ` · 上次清理：${fileArchives.data.last_cleanup}` : "")
-    : "";
-
   return (
     <>
       <Panel
-        title="每日归档（订单组 / 人效）"
+        bare={bare}
+        title={bare ? undefined : "每日归档（订单组 / 人效）"}
         sub={list.data
           ? `自动归档已开启：扫描发现新增/变更时覆盖受影响日期${list.data.last_archive_scan ? ` · 上次自动归档：${list.data.last_archive_scan}` : ""}`
           : undefined}
@@ -314,78 +239,6 @@ export default function SourceArchives() {
         )}
       </Panel>
 
-      <div style={{ height: 14 }} />
-
-      <Panel
-        title="扫描文件归档"
-        sub={summary || undefined}
-        actions={
-          <button className="btn btn-sm" onClick={() => { setSaFilter(saDraft); void fileArchives.refetch(); }}>
-            搜索
-          </button>
-        }
-        flush
-      >
-        <div className="toolbar" style={{ padding: "12px 14px", gap: 8, alignItems: "center" }}>
-          <select className="select" style={{ height: 30, width: 130 }} value={saDraft.kind}
-            onChange={(event) => setSaDraft((prev) => ({ ...prev, kind: event.target.value }))}>
-            <option value="all">全部类型</option>
-            <option value="ship">发运表</option>
-            <option value="tms">运输单状态</option>
-            <option value="dealer">经销商</option>
-          </select>
-          <input className="input" style={{ height: 30, width: 180 }} placeholder="文件名"
-            value={saDraft.q} onChange={(event) => setSaDraft((prev) => ({ ...prev, q: event.target.value }))}
-            onKeyDown={(event) => { if (event.key === "Enter") { setSaFilter(saDraft); void fileArchives.refetch(); } }} />
-          <input className="input" type="date" style={{ height: 30, width: 150 }} value={saDraft.from}
-            onChange={(event) => setSaDraft((prev) => ({ ...prev, from: event.target.value }))} />
-          <span>—</span>
-          <input className="input" type="date" style={{ height: 30, width: 150 }} value={saDraft.to}
-            onChange={(event) => setSaDraft((prev) => ({ ...prev, to: event.target.value }))} />
-        </div>
-        {fileArchives.isLoading && <Loading text="加载归档" />}
-        {fileArchives.error && <Empty text={(fileArchives.error as Error).message} />}
-        {fileArchives.data && fileArchives.data.rows.length === 0 && (
-          <Empty text="还没有归档：把文件保存到数据源目录后点「立即扫描」" />
-        )}
-        {fileArchives.data && fileArchives.data.rows.length > 0 && (
-          <div className="table-wrap" style={{ maxHeight: 420 }}>
-            <table className="tbl">
-              <thead>
-                <tr>
-                  <th>扫描时间</th><th>文件</th><th>类型</th><th className="num">行数</th>
-                  <th className="num">大小</th><th>涉及日期</th><th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                {fileArchives.data.rows.map((row) => (
-                  <tr key={row.id}>
-                    <td className="nowrap">{row.scan_at || ""}</td>
-                    <td>
-                      <span title={row.name}>{row.name}</span>
-                      {row.error && <div className="small" style={{ color: "#c92a2a" }}>{row.error}</div>}
-                    </td>
-                    <td>{KIND_LABEL[row.kind || ""] || row.kind || "-"}</td>
-                    <td className="num">{num(row.rows)}</td>
-                    <td className="num" title={`源文件 ${fmtBytes(row.size)}`}>{fmtBytes(row.stored_bytes || 0)}</td>
-                    <td className="small muted">{row.biz_dates || "-"}</td>
-                    <td className="nowrap">
-                      <button className="btn btn-sm btn-ghost" onClick={() => setPreviewId(row.id)}>预览</button>
-                      {canExport && (
-                        <button className="btn btn-sm btn-ghost"
-                          onClick={() => download("/api/export/source-archive.csv", { id: row.id })}>
-                          导出CSV
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
       {viewTarget && (
         <Modal
           title={`${viewTarget.type === "labor" ? "人效归档" : "订单组归档"} · ${viewTarget.date}`}
@@ -398,49 +251,6 @@ export default function SourceArchives() {
           {view.data && (viewTarget.type === "labor"
             ? <LaborArchiveTable data={view.data} />
             : <OrdersArchiveTable data={view.data} />)}
-        </Modal>
-      )}
-
-      {previewId !== null && (
-        <Modal
-          title="归档预览"
-          wide
-          onClose={() => setPreviewId(null)}
-          footer={<button className="btn" onClick={() => setPreviewId(null)}>关闭</button>}
-        >
-          {preview.isLoading && <Loading text="加载预览" />}
-          {preview.error && <Empty text={(preview.error as Error).message} />}
-          {preview.data && (
-            <>
-              <div className="small muted" style={{ marginBottom: 8 }}>
-                {preview.data.name} · {preview.data.scan_at || ""} · 共 {num(preview.data.rows)} 行
-                {preview.data.biz_dates ? ` · 涉及日期 ${preview.data.biz_dates}` : ""}
-              </div>
-              {(preview.data.sheets || []).map((sheet, index) => (
-                <div key={`${sheet.name}-${index}`}>
-                  <div className="small" style={{ margin: "10px 0 4px" }}>
-                    <b>{sheet.name}</b>（预览前 {(sheet.rows || []).length} 行，表头 {(sheet.headers || []).length} 列）
-                  </div>
-                  <div className="table-wrap" style={{ maxHeight: "55vh" }}>
-                    <table className="tbl">
-                      <thead>
-                        <tr>{(sheet.headers || []).map((header, col) => <th key={col}>{String(header ?? "")}</th>)}</tr>
-                      </thead>
-                      <tbody>
-                        {(sheet.rows || []).map((row, rowIndex) => (
-                          <tr key={rowIndex}>
-                            {row.map((value, col) => (
-                              <td key={col}>{value === null || value === undefined ? "" : String(value)}</td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ))}
-            </>
-          )}
         </Modal>
       )}
     </>

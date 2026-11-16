@@ -39,8 +39,14 @@ class WmsMixin:
         body = self.read_json()
         try:
             config = wms_manage.save_config(body)
+            tasks = wms_manage.resolve_tasks(config)
             db.audit(self.conn, self.user, self.client_ip(), "wms.config", "WMS自动下载",
-                     json.dumps({k: config.get(k) for k in ("url", "dateMode", "deliverDir", "schedule")}, ensure_ascii=False))
+                     json.dumps({
+                         "url": config.get("url"),
+                         "deliverDir": config.get("deliverDir"),
+                         "tasks": [{"id": task["id"], "name": task["name"], "enabled": task["enabled"]}
+                                   for task in tasks],
+                     }, ensure_ascii=False))
             self.json_out(self._wms_state())
         except wms_manage.WmsError as exc:
             self._wms_error(exc)
@@ -49,12 +55,13 @@ class WmsMixin:
         self.require("action.scan")
         body = self.read_json()
         date = (body.get("date") or "").strip()
+        task_id = (body.get("taskId") or "").strip()
         if date and not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
             raise ApiError(400, "日期格式应为 YYYY-MM-DD")
         try:
-            result = wms_manage.start_run(date or None)
+            result = wms_manage.start_run(date or None, task_id or None)
             db.audit(self.conn, self.user, self.client_ip(), "wms.run", "WMS自动下载",
-                     "date=%s pid=%s" % (date or "config", result.get("pid")))
+                     "task=%s date=%s pid=%s" % (task_id or "-", date or "config", result.get("pid")))
             self.json_out({"ok": True, "run": result})
         except wms_manage.WmsError as exc:
             self._wms_error(exc)
@@ -76,14 +83,19 @@ class WmsMixin:
         self.require("action.scan")
         body = self.read_json()
         action = str(body.get("action") or "").strip()
-        if action not in ("install", "enable", "disable", "remove"):
-            raise ApiError(400, "未知定时任务操作")
+        if action not in ("install", "remove"):
+            raise ApiError(400, "定时任务只支持 install / remove")
         try:
             status = wms_manage.apply_schedule(action)
             db.audit(self.conn, self.user, self.client_ip(), "wms.schedule", "WMS自动下载",
-                     json.dumps({"action": action, "status": status}, ensure_ascii=False))
+                     json.dumps({
+                         "action": action,
+                         "tasks": [{"id": task["id"], "installed": task["installed"],
+                                    "enabled": task["enabled"]} for task in status.get("tasks", [])],
+                     }, ensure_ascii=False))
             self.json_out({"ok": True, "task": status, "state": self._wms_state()})
         except wms_manage.WmsError as exc:
+            log_line("WMS 定时任务%s失败：%s" % (action, exc))
             self._wms_error(exc)
 
     def api_wms_download_sync(self, _match, _query):

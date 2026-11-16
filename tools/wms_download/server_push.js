@@ -39,6 +39,15 @@ function settingsOf(config) {
   const target = String(raw.target || '').trim();
   const remoteDir = String(raw.remoteDir || '').trim();
   const url = String(raw.url || '').trim();
+  const patternText = String(raw.namePattern || '').trim();
+  let pattern = null;
+  if (patternText) {
+    try {
+      pattern = new RegExp(patternText, 'i');
+    } catch (error) {
+      throw new Error(`serverSync.namePattern 不是合法正则：${patternText}（${error.message}）`);
+    }
+  }
   return {
     transport,
     url: url.replace(/\/+$/, ''),
@@ -48,8 +57,9 @@ function settingsOf(config) {
     sshPath: raw.sshPath || path.join(path.dirname(raw.scpPath || DEFAULT_SCP), 'ssh.exe'),
     timeoutMs: Number(raw.timeoutMs) || 120000,
     required: raw.required !== false,
-    pattern: new RegExp(String(raw.namePattern || '出库流程节点时间跟踪'), 'i'),
-    maxFiles: Number(raw.maxFiles) || 5,
+    // 不配置 namePattern 时不按文件名过滤，避免多页面任务的文件被默认规则漏掉
+    pattern,
+    maxFiles: Number(raw.maxFiles) || 20,
   };
 }
 

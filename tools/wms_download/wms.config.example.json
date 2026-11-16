@@ -23,8 +23,7 @@
     "sshPath": "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
     "timeoutMs": 120000,
     "required": true,
-    "namePattern": "出库流程节点时间跟踪",
-    "maxFiles": 5
+    "maxFiles": 20
   },
   "overwriteDeliver": true,
   "keepDownloadCopy": true,
@@ -70,6 +69,42 @@
     "endTime": "21:00",
     "times": ["08:30"]
   },
+  "tasks": [
+    {
+      "id": "today",
+      "name": "今日出库节点",
+      "enabled": true,
+      "namePrefix": "",
+      "page": {
+        "menuItemText": "出库流程节点时间跟踪"
+      },
+      "dateMode": "today",
+      "fixedDate": "",
+      "relativeDays": 0,
+      "schedule": {
+        "mode": "interval",
+        "intervalMinutes": 10,
+        "startTime": "08:00",
+        "endTime": "21:00"
+      }
+    },
+    {
+      "id": "yesterday",
+      "name": "昨日出库节点",
+      "enabled": true,
+      "namePrefix": "",
+      "page": {
+        "menuItemText": "出库流程节点时间跟踪"
+      },
+      "dateMode": "yesterday",
+      "fixedDate": "",
+      "relativeDays": 0,
+      "schedule": {
+        "mode": "daily",
+        "times": ["21:10"]
+      }
+    }
+  ],
   "portalWaitMs": 120000,
   "formWaitMs": 90000,
   "menuItemText": "出库流程节点时间跟踪",

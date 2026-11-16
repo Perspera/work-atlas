@@ -81,7 +81,7 @@ function listCandidates(deliverDir, settings) {
   for (const name of names) {
     if (name.startsWith('~$') || name.startsWith('.')) continue;
     if (!/\.(xlsx|xls|csv)$/i.test(name)) continue;
-    if (!settings.pattern.test(name)) continue;
+    if (settings.pattern && !settings.pattern.test(name)) continue;
     const full = path.join(deliverDir, name);
     let stat;
     try { stat = fs.statSync(full); } catch (_) { continue; }

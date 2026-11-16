@@ -63,11 +63,17 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
 .grp { padding: 14px 8px 4px; font-size: 12px; color: var(--muted); }
 .nav-group:first-child .grp { padding-top: 0; }
 .nav a {
-  display: block; padding: 6px 9px; border-radius: var(--radius-ctl);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 6px 9px; border-radius: var(--radius-ctl);
   color: var(--text); font-size: 13px; line-height: 1.5; white-space: nowrap;
 }
 .nav a:hover { background: var(--rule); text-decoration: none; }
 .nav a.active { background: var(--raised); font-weight: 500; }
+.nav-note {
+  flex: 0 0 auto; padding: 0 5px; border-radius: 999px;
+  background: var(--rule); color: var(--muted);
+  font-size: 10px; font-weight: 400; line-height: 17px;
+}
 .side-foot {
   margin-top: 20px; padding: 12px 8px 0; border-top: 1px solid var(--rule);
   font-size: 12px; color: var(--muted); line-height: 1.6;
@@ -122,6 +128,10 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
 .panel-body { padding: 12px 14px; }
 /* flush 面板（表格直接贴边）左右仍保留 14px，避免表头与首列贴住卡片边缘 */
 .panel-body.flush { padding: 0 14px 6px; }
+/* 嵌入弹窗时去掉外层卡片，仅保留标题/操作与内容 */
+.panel.bare { border: 0; border-radius: 0; background: transparent; overflow: visible; }
+.panel.bare > .panel-body { padding: 0; }
+.panel.bare > .panel-body.flush { padding: 0; }
 
 /* ---------------- 按钮 ---------------- */
 .btn {
@@ -487,6 +497,20 @@ body.screen-mode .kpi-sub { font-size: 12px; }
   background: #0f172a; color: #dbeafe; border-radius: 8px; padding: 10px 12px;
   max-height: 55vh; overflow: auto; font: 12px/1.55 Consolas, "Microsoft YaHei", monospace;
   white-space: pre-wrap; word-break: break-word; margin: 0;
+}
+
+/* WMS 多任务卡片 */
+.wms-tasks { display: flex; flex-direction: column; gap: 12px; margin: 12px 0; }
+.wms-task { border: 1px solid var(--rule); border-radius: 8px; padding: 12px; background: #fbfcfd; }
+.wms-task-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.wms-task-name { max-width: 260px; font-weight: 600; }
+.wms-task .grid { margin-bottom: 8px; }
+.wms-task-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  border-top: 1px dashed var(--rule); padding-top: 8px;
+}
+@media (max-width: 760px) {
+  .wms-task-name { max-width: 100%; width: 100%; }
 }
 
 /* 表格列宽 / 动力电池未完成标红 */

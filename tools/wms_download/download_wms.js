@@ -24,6 +24,7 @@ const DEFAULT_PYTHON = 'C:\\Users\\Administrator\\.dsh\\dsh-runtimes\\dsh-primar
 let currentPage = null;
 let currentBrowser = null;
 let runDir = null;
+let taskLabel = '';
 
 function nowText() {
   const d = new Date();
@@ -32,7 +33,7 @@ function nowText() {
 }
 
 function log(message) {
-  const line = `[${nowText()}] ${message}`;
+  const line = `[${nowText()}] ${taskLabel}${message}`;
   console.log(line);
   try {
     if (runDir) fs.appendFileSync(path.join(runDir, 'run.log'), line + '\n', 'utf8');
@@ -64,6 +65,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const item = argv[i];
     if (item === '--config') args.config = argv[++i];
+    else if (item === '--task') args.task = argv[++i];
     else if (item === '--date') args.date = argv[++i];
     else if (item === '--today') args.today = true;
     else if (item === '--yesterday') args.yesterday = true;
@@ -132,6 +134,76 @@ function pickSearchDate(config, args) {
 
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function cleanPrefix(value) {
+  return String(value || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').trim().slice(0, 20);
+}
+
+function mergePageQuery(base, override) {
+  const out = Object.assign({}, isPlainObject(base) ? base : {});
+  const patch = isPlainObject(override) ? override : {};
+  for (const key of Object.keys(patch)) {
+    const value = patch[key];
+    if (['search', 'download', 'exportDialog'].includes(key) && isPlainObject(value)) {
+      out[key] = Object.assign({}, isPlainObject(out[key]) ? out[key] : {}, value);
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function effectiveTaskConfig(base, task) {
+  const config = JSON.parse(JSON.stringify(base));
+  delete config.tasks;
+  const page = isPlainObject(task.page) ? task.page : {};
+  config.taskId = task.id;
+  config.taskName = task.name || task.id;
+  config.namePrefix = cleanPrefix(task.namePrefix || '');
+
+  if (task.dateMode) config.dateMode = task.dateMode;
+  if (task.fixedDate !== undefined) config.fixedDate = task.fixedDate;
+  if (task.relativeDays !== undefined) config.relativeDays = task.relativeDays;
+
+  if (page.menuItemText) config.menuItemText = page.menuItemText;
+  if (page.queryUrl !== undefined) config.queryUrl = page.queryUrl;
+  if (isPlainObject(page.query)) config.query = mergePageQuery(base.query, page.query);
+  if (isPlainObject(page.validation)) {
+    config.validation = Object.assign({}, isPlainObject(base.validation) ? base.validation : {}, page.validation);
+  }
+  if (Array.isArray(page.preSteps)) config.preSteps = page.preSteps;
+  return config;
+}
+
+function resolveTasks(config, taskId) {
+  const configured = Array.isArray(config.tasks) ? config.tasks.filter(isPlainObject) : [];
+  const wanted = String(taskId || '').trim().toLowerCase();
+  if (!configured.length) {
+    if (wanted && wanted !== 'default') fail(`配置里没有任务：${wanted}`);
+    return [{
+      id: 'default',
+      name: '默认任务',
+      enabled: true,
+      page: {},
+      dateMode: config.dateMode,
+      fixedDate: config.fixedDate,
+      relativeDays: config.relativeDays,
+    }];
+  }
+  if (wanted) {
+    const task = configured.find((item) => String(item.id || '').toLowerCase() === wanted);
+    if (!task) fail(`配置里没有任务：${wanted}`);
+    if (task.enabled === false) fail(`任务已停用：${wanted}`);
+    return [task];
+  }
+  const enabled = configured.filter((item) => item.enabled !== false);
+  if (!enabled.length) fail('没有启用的下载任务');
+  return enabled;
 }
 
 function singleInstanceLock() {
@@ -911,10 +983,11 @@ async function downloadFlow(config, args, secrets) {
     const targetName = config.nameWithQueryDate === false
       ? wmsName
       : deliverNameForDate(wmsName, date);
-    let target = path.join(deliverDir, targetName);
+    const finalName = config.namePrefix ? `${config.namePrefix}${targetName}` : targetName;
+    let target = path.join(deliverDir, finalName);
     if (fs.existsSync(target) && config.overwriteDeliver === false) {
       const stamp = nowText().slice(11, 19).replace(/:/g, '');
-      target = path.join(deliverDir, `${path.parse(targetName).name}-${stamp}${path.extname(targetName)}`);
+      target = path.join(deliverDir, `${path.parse(finalName).name}-${stamp}${path.extname(finalName)}`);
     }
     let delivered = false;
     let deliveryError = null;
@@ -977,7 +1050,7 @@ async function downloadFlow(config, args, secrets) {
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
-    console.log('用法：node download_wms.js --config wms.config.json [--date YYYY-MM-DD|--today|--yesterday] [--headless|--headed]');
+    console.log('用法：node download_wms.js --config wms.config.json [--task <任务id>] [--date YYYY-MM-DD|--today|--yesterday] [--headless|--headed]');
     console.log('      node download_wms.js --config wms.config.json --sync-file <本地文件>   # 只补传文件到服务器数据源目录');
     return 0;
   }
@@ -1005,31 +1078,48 @@ async function main() {
     log(`完成：${JSON.stringify({ file: local, size: stat.size, sync })}`);
     return sync.synced || sync.skipped ? 0 : 1;
   }
+  const tasks = resolveTasks(config, args.task);
   const release = singleInstanceLock();
+  let overall = 0;
   try {
-    const retries = Math.max(0, Math.min(3, Number(config.retries) || 0));
-    let lastError = null;
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      try {
-        if (attempt > 0) log(`第 ${attempt + 1} 次尝试`);
-        const result = await downloadFlow(config, args, secrets || {});
-        log(`完成：${JSON.stringify(result)}`);
-        return 0;
-      } catch (error) {
-        lastError = error;
-        await captureFailure(currentPage, error.message);
-        if (error.exitCode === 3 || /验证码|账号|密码|登录|配置|找不到/.test(error.message)) break;
-        if (attempt < retries) {
-          log(`失败，${8000}ms 后重试：${error.message}`);
-          await sleep(8000);
+    for (const task of tasks) {
+      const taskConfig = effectiveTaskConfig(config, task);
+      taskLabel = `[${task.name || task.id}] `;
+      log(`开始任务：${task.name || task.id}（页面：${taskConfig.menuItemText || taskConfig.queryUrl || '默认'}）`);
+      const retries = Math.max(0, Math.min(3, Number(taskConfig.retries) || 0));
+      let lastError = null;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          if (attempt > 0) log(`第 ${attempt + 1} 次尝试`);
+          const result = await downloadFlow(taskConfig, args, secrets || {});
+          log(`完成：${JSON.stringify(result)}`);
+          lastError = null;
+          break;
+        } catch (error) {
+          lastError = error;
+          await captureFailure(currentPage, error.message);
+          if (error.exitCode === 3 || /验证码|账号|密码|登录|配置|找不到/.test(error.message)) break;
+          if (attempt < retries) {
+            log(`失败，${8000}ms 后重试：${error.message}`);
+            await sleep(8000);
+          }
         }
       }
+      if (lastError) {
+        overall = overall || lastError.exitCode || 1;
+        log(`任务失败：${task.name || task.id}：${lastError.message}`);
+        if (errorIsFatal(lastError)) break;
+      }
     }
-    log(`失败：${lastError ? lastError.message : '未知错误'}`);
-    return lastError && lastError.exitCode ? lastError.exitCode : 1;
+    return overall;
   } finally {
+    taskLabel = '';
     release();
   }
+}
+
+function errorIsFatal(error) {
+  return error.exitCode === 3 || /验证码|账号|密码|登录|配置|找不到/.test(error.message || '');
 }
 
 if (require.main === module) {

@@ -1,10 +1,10 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
 import { api, download } from "../lib/api";
 import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
-import { Badge, Empty, Kpi, KpiBand, Loading, PageHead, Panel } from "../components/ui";
+import { Badge, Empty, Loading, Modal, PageHead, Panel } from "../components/ui";
 import WmsPanel from "../features/wms-download";
 import SourceArchives from "../features/source-archives";
 import { ZoneNamesPanel } from "../features/zone-names";
@@ -75,6 +75,10 @@ export default function SourcesPage() {
   const canExportDealers = hasPerm(me, "action.dealers.manage");
   const [filePage, setFilePage] = useState(1);
   const [fileGroup, setFileGroup] = useState(false);
+  const [zoneOpen, setZoneOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [unmappedOpen, setUnmappedOpen] = useState(false);
+  const [tmsOpen, setTmsOpen] = useState(false);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["sources", filePage, fileGroup],
@@ -92,8 +96,6 @@ export default function SourcesPage() {
     },
     onError: (err) => toast((err as Error).message, "err"),
   });
-
-  const dealerFile = useRef<HTMLInputElement>(null);
 
   // 与旧版一致：xlsx 以原始文件体上传；CSV 读成文本上传，后端按文件头自动分流。
   const importDealers = async (file: File) => {
@@ -119,99 +121,61 @@ export default function SourcesPage() {
     <>
       <PageHead
         title="数据源"
-        sub="把 WMS「发运表」与 TMS「运输单状态」的下载文件丢进下面目录即可，系统自动识别"
-      >
-        {canScan && (
-          <button className="btn btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
-            {scan.isPending ? "扫描中…" : "立即扫描"}
-          </button>
-        )}
-        {canExportDealers && (
-          <>
-            <input
-              ref={dealerFile}
-              type="file"
-              accept=".xlsx,.xlsm"
-              style={{ display: "none" }}
-              onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (file) void importDealers(file);
-              }}
-            />
-            <button className="btn" onClick={() => dealerFile.current?.click()}>
-              导入经销商 XLSX
-            </button>
-          </>
-        )}
-      </PageHead>
+        sub="WMS 自动下载、手动投放文件与扫描台账都集中在这里；日常只需要看「数据源与扫描」和「文件台账」"
+      />
 
       {isLoading && <Loading />}
       {error && <Empty text={(error as Error).message} />}
 
       {data && (
         <>
-          <KpiBand cols={4}>
-            <Kpi label="已导入文件" value={num(data.file_total)} unit="个"
-              sub={`本页 ${num(data.files.length)} 个 · 每 ${num(data.scan_sec)} 秒自动扫描`} />
-            <Kpi label="未映射经销商" value={num(data.unmapped_count)} unit="行"
-              warn={data.unmapped_count > 0}
-              sub={data.unmapped_count > 0 ? "需要人工补映射" : "全部已映射"} />
-            <Kpi label="扫描间隔" value={num(Math.round(data.scan_sec / 60))} unit="分钟"
-              sub={data.last_scan ? `上次扫描 ${data.last_scan}` : "尚未扫描"} />
-            <Kpi label="最近扫描"
-              value={data.last_scan_error ? "失败" : "正常"}
-              warn={Boolean(data.last_scan_error)}
-              sub={data.last_scan_error || (range ? `数据覆盖 ${range.min} ~ ${range.max}（${range.days} 天）` : "—")} />
-          </KpiBand>
-
-          <div className="grid cols-2" style={{ marginBottom: 14 }}>
-            <Panel title="数据源目录">
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {data.dirs.map((dir) => (
-                  <div key={dir.path}>
-                    <Badge kind={dir.ok ? "ok" : "danger"}>{dir.ok ? "可达" : "不可达"}</Badge>{" "}
-                    <span className="small mono">{dir.path}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="small" style={{ marginTop: 10 }}>
-                发运数据覆盖：<b>{range?.min || "-"} ~ {range?.max || "-"}</b>（{range?.days || 0} 天）
-              </div>
-              <div className="small muted" style={{ marginTop: 4 }}>
-                每 {data.scan_sec} 秒自动扫描一次 · 上次扫描：{data.last_scan || "-"}
-              </div>
-              {data.last_scan_error && (
-                <div className="small" style={{ marginTop: 6, color: "#c92a2a" }}>
-                  上次扫描告警：{data.last_scan_error}
+          <Panel
+            title="数据源与扫描"
+            actions={
+              <>
+                <button className="btn btn-sm" onClick={() => setZoneOpen(true)}>库区名称</button>
+                <button className="btn btn-sm" onClick={() => setArchiveOpen(true)}>归档查询</button>
+                {canScan && (
+                  <button className="btn btn-sm btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
+                    {scan.isPending ? "扫描中…" : "立即扫描"}
+                  </button>
+                )}
+              </>
+            }
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {data.dirs.map((dir) => (
+                <div key={dir.path}>
+                  <Badge kind={dir.ok ? "ok" : "danger"}>{dir.ok ? "可达" : "不可达"}</Badge>{" "}
+                  <span className="small mono">{dir.path}</span>
                 </div>
-              )}
-              {data.archived_dates.length > 0 && (
-                <div className="small muted" style={{ marginTop: 6 }}>
-                  已存档日期：
-                  {data.archived_dates.map((item) => `${item.biz_date}(${item.rows})`).join("、")}
-                </div>
-              )}
-            </Panel>
+              ))}
+            </div>
+            <div className="small" style={{ marginTop: 10 }}>
+              发运数据覆盖：<b>{range?.min || "-"} ~ {range?.max || "-"}</b>（{range?.days || 0} 天）
+            </div>
+            <div className="small muted" style={{ marginTop: 4 }}>
+              每 {data.scan_sec} 秒自动扫描一次 · 上次扫描：{data.last_scan || "-"}
+            </div>
+            {data.last_scan_error && (
+              <div className="small" style={{ marginTop: 6, color: "#c92a2a" }}>
+                上次扫描告警：{data.last_scan_error}
+              </div>
+            )}
+            <div className="toolbar" style={{ marginTop: 12, gap: 8 }}>
+              <button className="btn btn-sm btn-ghost" onClick={() => setUnmappedOpen(true)}>
+                未映射经销商 <Badge kind={data.unmapped_count > 0 ? "warn" : "ok"}>{num(data.unmapped_count)}</Badge>
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => setTmsOpen(true)}>
+                运输单未匹配波次 <Badge kind={data.tms_unmatched.length ? "warn" : "ok"}>{num(data.tms_unmatched.length)}</Badge>
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => setArchiveOpen(true)}>
+                已归档日期 <Badge>{num(data.archived_dates.length)}</Badge>
+              </button>
+            </div>
+          </Panel>
 
-            <Panel title="运输单未匹配波次">
-              {data.tms_unmatched.length ? (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {data.tms_unmatched.map((wave) => (
-                    <Badge key={wave} kind="warn">
-                      {wave}
-                    </Badge>
-                  ))}
-                </div>
-              ) : (
-                <Empty text="全部波次都能在 TMS 里找到" />
-              )}
-            </Panel>
-          </div>
-
-          <div style={{ marginBottom: 14 }}>
-            <ZoneNamesPanel />
-          </div>
+          <div style={{ height: 14 }} />
 
           <Panel
             title="文件台账"
@@ -317,64 +281,107 @@ export default function SourcesPage() {
 
           <WmsPanel />
 
-          <div style={{ height: 14 }} />
+          {zoneOpen && (
+            <Modal
+              title="库区名称"
+              wide
+              onClose={() => setZoneOpen(false)}
+              footer={<button className="btn" onClick={() => setZoneOpen(false)}>关闭</button>}
+            >
+              <ZoneNamesPanel bare />
+            </Modal>
+          )}
 
-          <SourceArchives />
+          {archiveOpen && (
+            <Modal
+              title="归档查询"
+              wide
+              onClose={() => setArchiveOpen(false)}
+              footer={<button className="btn" onClick={() => setArchiveOpen(false)}>关闭</button>}
+            >
+              {data.archived_dates.length > 0 && (
+                <div className="small muted" style={{ marginBottom: 10 }}>
+                  已存档日期：{data.archived_dates.map((item) => `${item.biz_date}(${item.rows})`).join("、")}
+                </div>
+              )}
+              <SourceArchives bare />
+            </Modal>
+          )}
 
-          <div style={{ height: 14 }} />
-
-          <Panel
-            title="未映射经销商"
-            sub={`共 ${data.unmapped_count} 个，建议补全映射后单量分类才完整`}
-            actions={
-              canExportDealers && (
-                <>
-                  <button className="btn btn-sm" onClick={() => download("/api/export/unmapped-dealers.csv")}>
-                    导出未映射 CSV
-                  </button>
-                  <label className="btn btn-sm" style={{ cursor: "pointer" }}>
-                    批量导入更新
-                    <input
-                      type="file"
-                      accept=".csv"
-                      style={{ display: "none" }}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = "";
-                        if (file) void importDealers(file);
-                      }}
-                    />
-                  </label>
-                </>
-              )
-            }
-            flush
-          >
-            {data.unmapped.length ? (
-              <div className="table-wrap">
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th>经销商全称</th>
-                      <th className="num">行数</th>
-                      <th className="num">金额(万)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.unmapped.slice(0, 100).map((item) => (
-                      <tr key={item.full_name}>
-                        <td>{item.full_name}</td>
-                        <td className="num">{item.lines}</td>
-                        <td className="num">{item.amount === null ? "-" : num(item.amount, 2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {unmappedOpen && (
+            <Modal
+              title="未映射经销商"
+              wide
+              onClose={() => setUnmappedOpen(false)}
+              footer={<button className="btn" onClick={() => setUnmappedOpen(false)}>关闭</button>}
+            >
+              <div className="toolbar" style={{ marginBottom: 10, gap: 8 }}>
+                <span className="small muted">共 {num(data.unmapped_count)} 个，建议补全映射后单量分类才完整</span>
+                {canExportDealers && (
+                  <>
+                    <button className="btn btn-sm" onClick={() => download("/api/export/unmapped-dealers.csv")}>
+                      导出未映射 CSV
+                    </button>
+                    <label className="btn btn-sm" style={{ cursor: "pointer" }}>
+                      批量导入更新
+                      <input
+                        type="file"
+                        accept=".csv,.xlsx,.xls"
+                        style={{ display: "none" }}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = "";
+                          if (file) void importDealers(file);
+                        }}
+                      />
+                    </label>
+                  </>
+                )}
               </div>
-            ) : (
-              <Empty text="所有经销商都已映射" />
-            )}
-          </Panel>
+              {data.unmapped.length ? (
+                <div className="table-wrap" style={{ maxHeight: "55vh" }}>
+                  <table className="tbl">
+                    <thead>
+                      <tr>
+                        <th>经销商全称</th>
+                        <th className="num">行数</th>
+                        <th className="num">金额(万)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.unmapped.slice(0, 100).map((item) => (
+                        <tr key={item.full_name}>
+                          <td>{item.full_name}</td>
+                          <td className="num">{item.lines}</td>
+                          <td className="num">{item.amount === null ? "-" : num(item.amount, 2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <Empty text="所有经销商都已映射" />
+              )}
+            </Modal>
+          )}
+
+          {tmsOpen && (
+            <Modal
+              title="运输单未匹配波次"
+              onClose={() => setTmsOpen(false)}
+              footer={<button className="btn" onClick={() => setTmsOpen(false)}>关闭</button>}
+            >
+              {data.tms_unmatched.length ? (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {data.tms_unmatched.map((wave) => (
+                    <Badge key={wave} kind="warn">{wave}</Badge>
+                  ))}
+                </div>
+              ) : (
+                <Empty text="全部波次都能在 TMS 里找到" />
+              )}
+            </Modal>
+          )}
         </>
       )}
     </>
