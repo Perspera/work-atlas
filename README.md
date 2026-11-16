@@ -501,6 +501,81 @@ ssh root@8.163.57.96 "sqlite3 /opt/work-atlas/shared/data/dashboard.db 'SELECT n
 
 页面侧：「数据源」页看 **上次扫描**、**数据覆盖范围**，以及「文件台账」里**查询日期对应**文件的状态是否为 `ok`（WMS 自动下载的文件名后缀=本次查询的订单日期）；「WMS 自动下载」面板看定时任务状态与最近上传时间。
 
+### 4. 给团队其他成员开通发版权限（SSH 密钥）
+
+`deploy\deploy.ps1` 使用**执行者本机的默认 SSH 密钥**（`~/.ssh/id_*`）直连 `root@8.163.57.96`，脚本里不保存任何密钥。新团队成员要发版，按“**每人一把、单独授权**”操作，不要复制他人的私钥。
+
+#### 4.1 前提条件（团队成员机器）
+
+- Windows 自带 OpenSSH 客户端：`ssh -V` 能输出版本
+- Node.js 20+ / npm（脚本在本地构建前端，线上不装 Node）
+- 能访问 `8.163.57.96:22` 与 `18081`，并能拉到代码
+- PowerShell 5+，且 `deploy\deploy.ps1` 保持 UTF-8 with BOM
+
+#### 4.2 团队成员生成密钥（只需一次）
+
+```powershell
+ssh-keygen -t ed25519 -C "姓名-work-atlas-deploy"
+# 一路回车；私钥默认 ~/.ssh/id_ed25519，公钥为 ~/.ssh/id_ed25519.pub
+```
+
+把**公钥**（`.pub`，不是私钥）发给管理员：
+
+```powershell
+Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub"
+```
+
+公钥形如：`ssh-ed25519 AAAAC3Nza... 姓名-work-atlas-deploy`
+
+#### 4.3 管理员把公钥加到服务器
+
+在管理员自己的机器上执行（把路径换成实际 `.pub` 文件）：
+
+```powershell
+scp "C:\path\to\id_ed25519.pub" root@8.163.57.96:/tmp/deploy.pub
+ssh root@8.163.57.96 'mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && KEY=$(cat /tmp/deploy.pub) && { grep -qxF "$KEY" ~/.ssh/authorized_keys || echo "$KEY" >> ~/.ssh/authorized_keys; } && rm -f /tmp/deploy.pub && ssh-keygen -lf ~/.ssh/authorized_keys'
+```
+
+最后一条命令会列出所有已授权密钥的指纹，确认新指纹出现且**没有重复行**。
+
+> 注意：Windows PowerShell 里引用 `$(...)` 时必须用**单引号**包住整段远程命令，否则会被本地先展开，导致 `grep` 误把公钥内容当成文件名。
+
+#### 4.4 团队成员验证并首次发版
+
+```powershell
+ssh -o BatchMode=yes root@8.163.57.96 "echo ok"   # 应输出 ok
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
+```
+
+若团队成员的私钥文件名不是默认的 `id_ed25519`，在 `%USERPROFILE%\.ssh\config` 增加（`deploy.ps1` 无需修改）：
+
+```
+Host 8.163.57.96
+  User root
+  IdentityFile ~/.ssh/实际私钥文件名
+  IdentitiesOnly yes
+```
+
+#### 4.5 授权台账与吊销
+
+已授权密钥（新增时在此登记）：
+
+| 使用人 | 备注 | 指纹 (SHA256) | 登记时间 |
+|---|---|---|---|
+| 卢亮亮 | luoliangliang-work-atlas-deploy | `2PQWYODSvAUXgzx1P+UK3s5d5yjQ+h+l39/e6kpEoVE` | 2026-11-16 |
+
+吊销某人权限（按备注删除对应行，`authorized_keys` 立即生效，无需重启 sshd）：
+
+```bash
+ssh root@8.163.57.96 "sed -i '/姓名-work-atlas-deploy/d' ~/.ssh/authorized_keys"
+```
+
+#### 4.6 安全说明
+
+- 当前授权对象是 **root**（`PermitRootLogin yes`），密钥持有者可执行服务器上任何命令；只发给可信团队成员。
+- 离职/换机时及时删除对应行；不要通过聊天工具传输**私钥**，私钥一旦外泄需立即吊销并重建。
+- 人员增多后建议改为专用发布账号（如 `deploy`）：只授予 `/opt/work-atlas` 写权限 + `systemctl restart work-atlas` 的 sudo 权限，发版时用 `deploy.ps1 -Target deploy@8.163.57.96`。脚本已支持 `-Target` 参数，需要时可再补 sudoers 配置。
+
 ---
 
 ## 九、常见问题
