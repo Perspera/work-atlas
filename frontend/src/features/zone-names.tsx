@@ -17,7 +17,7 @@ interface ZonesData {
   can_edit: boolean;
 }
 
-export function ZoneNamesPanel() {
+export function ZoneNamesPanel({ bare = false }: { bare?: boolean }) {
   const toast = useApp((state) => state.toast);
   const queryClient = useQueryClient();
   const { data, isLoading, error } = useQuery({
@@ -57,7 +57,8 @@ export function ZoneNamesPanel() {
 
   return (
     <Panel
-      title="库区名称"
+      bare={bare}
+      title={bare ? undefined : "库区名称"}
       sub="给库区代码配中文名，图表/表格显示为“F 散件区”；留空只显示代码"
       actions={data?.can_edit ? (
         <button className="btn btn-sm btn-primary" disabled={save.isPending}

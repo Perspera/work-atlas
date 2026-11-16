@@ -228,27 +228,6 @@ class CoreMixin:
             }
         )
 
-    def api_source_archives(self, _match, query):
-        """扫描文件归档列表。"""
-        self.require("page.sources")
-        kind = (query.get("kind") or ["all"])[0]
-        q = (query.get("q") or [""])[0].strip()
-        self.json_out(
-            source_archive.list_archives(
-                self.conn, kind=kind, q=q,
-                date_from=(query.get("from") or [""])[0].strip(),
-                date_to=(query.get("to") or [""])[0].strip(),
-            )
-        )
-
-    def api_source_archive_preview(self, match, query):
-        self.require("page.sources")
-        limit = (query.get("limit") or [str(source_archive.PREVIEW_ROWS)])[0]
-        data = source_archive.preview(self.conn, int(match.group(1)), limit)
-        if not data:
-            raise ApiError(404, "归档不存在或已被清理")
-        self.json_out(data)
-
     def api_scan(self, _match, _query):
         self.require("action.scan")
         before = db.get_version(self.conn)

@@ -128,6 +128,10 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
 .panel-body { padding: 12px 14px; }
 /* flush 面板（表格直接贴边）左右仍保留 14px，避免表头与首列贴住卡片边缘 */
 .panel-body.flush { padding: 0 14px 6px; }
+/* 嵌入弹窗时去掉外层卡片，仅保留标题/操作与内容 */
+.panel.bare { border: 0; border-radius: 0; background: transparent; overflow: visible; }
+.panel.bare > .panel-body { padding: 0; }
+.panel.bare > .panel-body.flush { padding: 0; }
 
 /* ---------------- 按钮 ---------------- */
 .btn {

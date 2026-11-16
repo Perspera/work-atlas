@@ -20,17 +20,19 @@ export function Panel({
   sub,
   actions,
   flush,
+  bare,
   children,
 }: {
   title?: ReactNode;
   sub?: ReactNode;
   actions?: ReactNode;
   flush?: boolean;
+  bare?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section className="panel">
-      {(title || actions) && (
+    <section className={bare ? "panel bare" : "panel"}>
+      {(title || sub || actions) && (
         <div className="panel-head">
           <div>
             {title && <div className="panel-title">{title}</div>}

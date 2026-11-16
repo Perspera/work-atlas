@@ -10,7 +10,6 @@ import os
 from backend.archives import outbound_archive
 import re
 from backend.domain import rules
-from backend.archives import source_archive
 import urllib.parse
 
 from api.runtime import ApiError
@@ -218,26 +217,6 @@ class ExportMixin:
             200,
             body,
             "text/csv; charset=utf-8",
-            {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
-        )
-
-    def api_export_source_archive(self, _match, query):
-        self.require("action.export")
-        try:
-            archive_id = int((query.get("id") or ["0"])[0])
-        except ValueError:
-            raise ApiError(400, "归档编号不正确")
-        row = source_archive.get(self.conn, archive_id)
-        if not row:
-            raise ApiError(404, "归档不存在或已被清理")
-        body = source_archive.export_csv(self.conn, archive_id)
-        if body is None:
-            raise ApiError(404, "这条归档没有行数据快照")
-        db.audit(self.conn, self.user, self.client_ip(), "source_archive.export",
-                 row["name"], "%d 行" % (row["rows"] or 0))
-        filename = os.path.splitext(row["name"])[0] + "_行数据.csv"
-        self._send(
-            200, body, "text/csv; charset=utf-8",
             {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
         )
 
