@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { useApp } from "../lib/store";
+import { PAGES, navGroups } from "../app/pages";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
 
 interface GroupLite {
@@ -31,6 +32,8 @@ interface UserRow {
   created_at: string | null;
   groups: GroupLite[];
   permissions: string[];
+  allow: string[];
+  deny: string[];
 }
 
 interface PermDef {
@@ -54,6 +57,22 @@ interface PermissionsData {
   groups: GroupRow[];
   users: PermUser[];
   scope_dims: Record<string, string>;
+  presets: Record<string, string[]>;
+  roles: Record<string, string>;
+}
+
+interface ImportResult {
+  created: {
+    row: number;
+    username: string;
+    display_name: string;
+    role: string;
+    groups: string[];
+    password: string;
+  }[];
+  errors: { row: number; username: string; message: string }[];
+  warnings: { row: number; message: string }[];
+  total: number;
 }
 
 type PermValue = "" | "allow" | "deny";
@@ -100,6 +119,112 @@ function collectPerms(state: Record<string, PermValue>) {
   return { allow, deny };
 }
 
+const PAGE_ACTIONS: Record<string, string[]> = {
+  waves: ["action.waves.create", "action.waves.update", "action.waves.delete"],
+  orders: ["action.orders.override", "action.orders.archive"],
+  battery: ["action.battery.manage"],
+  labor: ["action.labor.adjust", "action.labor.archive", "action.labor.settings", "action.labor.groups"],
+  alerts: ["action.alerts.manage"],
+  sources: ["action.scan", "action.dealers.manage"],
+  dashboard: ["action.dashboard.edit", "action.dashboard.publish"],
+  admin: ["action.users.manage", "action.users.resetpwd"],
+  audit: ["action.audit.view"],
+};
+
+interface MatrixRow {
+  key: string;
+  title: string;
+  page?: PermDef;
+  actions: PermDef[];
+}
+
+interface MatrixSection {
+  name: string;
+  rows: MatrixRow[];
+}
+
+function matrixSections(perms: PermDef[]): MatrixSection[] {
+  const byCode = new Map(perms.map((perm) => [perm.code, perm]));
+  const used = new Set<string>();
+  const take = (codes: string[]) => codes.filter((code) => byCode.has(code));
+  const sections: MatrixSection[] = navGroups(PAGES).map((group) => ({
+    name: group.name,
+    rows: group.pages.map((page) => {
+      const codes = PAGE_ACTIONS[page.key] || [];
+      used.add(page.perm);
+      codes.forEach((code) => used.add(code));
+      return {
+        key: page.key,
+        title: page.title,
+        page: byCode.get(page.perm),
+        actions: take(codes).map((code) => byCode.get(code)!),
+      };
+    }),
+  }));
+
+  used.add("page.screen");
+  used.add("action.screen.config");
+  used.add("action.export");
+  sections.push({
+    name: "大屏与通用",
+    rows: [
+      { key: "screen", title: "大屏模式", page: byCode.get("page.screen"), actions: take(["action.screen.config"]).map((code) => byCode.get(code)!) },
+      { key: "general", title: "通用动作", actions: take(["action.export"]).map((code) => byCode.get(code)!) },
+    ],
+  });
+
+  const widgets = perms.filter((perm) => perm.group === "组件" && !used.has(perm.code));
+  if (widgets.length) {
+    sections.push({ name: "看板组件", rows: [{ key: "widgets", title: "图表组件", actions: widgets }] });
+  }
+  const fields = perms.filter((perm) => (perm.group === "字段" || perm.group === "数据") && !used.has(perm.code));
+  if (fields.length) {
+    sections.push({ name: "字段与数据", rows: [{ key: "fields", title: "字段与数据权限", actions: fields }] });
+  }
+  const rest = perms.filter(
+    (perm) => (perm.group === "页面" || perm.group === "动作") && !used.has(perm.code),
+  );
+  if (rest.length) {
+    sections.push({
+      name: "其他权限",
+      rows: rest.map((perm) => ({
+        key: perm.code,
+        title: perm.title,
+        page: perm.group === "页面" ? perm : undefined,
+        actions: perm.group === "动作" ? [perm] : [],
+      })),
+    });
+  }
+  return sections;
+}
+
+function PermChip({
+  perm,
+  label,
+  value,
+  onChange,
+}: {
+  perm: PermDef;
+  label?: string;
+  value: PermValue;
+  onChange: (code: string, next: PermValue) => void;
+}) {
+  return (
+    <label className="perm-chip" title={perm.description || perm.title}>
+      <span>{label || perm.title}</span>
+      <select
+        className="select"
+        value={value}
+        onChange={(event) => onChange(perm.code, event.target.value as PermValue)}
+      >
+        <option value="">继承</option>
+        <option value="allow">允许</option>
+        <option value="deny">拒绝</option>
+      </select>
+    </label>
+  );
+}
+
 function PermMatrix({
   perms,
   value,
@@ -109,34 +234,26 @@ function PermMatrix({
   value: Record<string, PermValue>;
   onChange: (code: string, next: PermValue) => void;
 }) {
-  const grouped = new Map<string, PermDef[]>();
-  perms.forEach((perm) => {
-    const list = grouped.get(perm.group) || [];
-    list.push(perm);
-    grouped.set(perm.group, list);
-  });
+  const sections = matrixSections(perms);
   return (
     <>
-      {Array.from(grouped.entries()).map(([group, list]) => (
-        <div key={group} style={{ marginBottom: 12 }}>
-          <div className="panel-sub" style={{ marginBottom: 6 }}>{group}</div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))", gap: "4px 14px" }}>
-            {list.map((perm) => (
-              <label key={perm.code} className="check" title={perm.description || ""}>
-                <select
-                  className="select"
-                  style={{ height: 26, padding: "0 6px", borderRadius: 6 }}
-                  value={value[perm.code] || ""}
-                  onChange={(event) => onChange(perm.code, event.target.value as PermValue)}
-                >
-                  <option value="">继承</option>
-                  <option value="allow">允许</option>
-                  <option value="deny">拒绝</option>
-                </select>
-                <span>{perm.title}</span>
-              </label>
-            ))}
-          </div>
+      {sections.map((section) => (
+        <div key={section.name} className="perm-section">
+          <div className="panel-sub">{section.name}</div>
+          {section.rows.map((row) => (
+            <div className="perm-row" key={row.key}>
+              <div className="perm-name">{row.title}</div>
+              <div className="perm-actions">
+                {row.page && (
+                  <PermChip perm={row.page} label="页面" value={value[row.page.code] || ""} onChange={onChange} />
+                )}
+                {row.actions.map((perm) => (
+                  <PermChip key={perm.code} perm={perm} value={value[perm.code] || ""} onChange={onChange} />
+                ))}
+                {!row.page && row.actions.length === 0 && <span className="muted small">—</span>}
+              </div>
+            </div>
+          ))}
         </div>
       ))}
     </>
@@ -147,12 +264,16 @@ function UserModal({
   user,
   groups,
   perms,
+  presets,
+  roles,
   onClose,
   onSaved,
 }: {
   user: UserRow | null;
   groups: GroupLite[];
   perms: PermDef[];
+  presets: Record<string, string[]>;
+  roles: Record<string, string>;
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -165,9 +286,14 @@ function UserModal({
   const [status, setStatus] = useState(user && user.status !== "active" ? "disabled" : "active");
   const [groupIds, setGroupIds] = useState<number[]>(() => (user ? user.groups.map((group) => group.id) : []));
   const [permValues, setPermValues] = useState<Record<string, PermValue>>(() =>
-    permState(perms, user ? user.permissions : [], []),
+    permState(perms, user ? user.allow : presets.viewer || [], user ? user.deny : []),
   );
   const [busy, setBusy] = useState(false);
+
+  const changeRole = (next: string) => {
+    setRole(next);
+    setPermValues(permState(perms, presets[next] || [], []));
+  };
 
   const save = async () => {
     setBusy(true);
@@ -186,7 +312,7 @@ function UserModal({
         });
         toast("已保存", "ok");
       } else {
-        const created = await api<{ id: number }>("/api/users", {
+        await api("/api/users", {
           method: "POST",
           body: {
             username: username.trim(),
@@ -194,11 +320,9 @@ function UserModal({
             password,
             role,
             groups: groupIds,
+            allow,
+            deny,
           },
-        });
-        await api(`/api/users/${created.id}`, {
-          method: "PUT",
-          body: { allow, deny, groups: groupIds },
         });
         toast("用户已创建", "ok");
       }
@@ -240,11 +364,12 @@ function UserModal({
             </div>
             <div className="field">
               <label>初始角色</label>
-              <select className="select" value={role} onChange={(event) => setRole(event.target.value)}>
-                <option value="viewer">只读</option>
-                <option value="editor">登记员</option>
-                <option value="admin">管理员</option>
+              <select className="select" value={role} onChange={(event) => changeRole(event.target.value)}>
+                {Object.entries(roles).map(([key, title]) => (
+                  <option key={key} value={key}>{title}</option>
+                ))}
               </select>
+              <div className="small muted">切换角色会按预设重置下方权限，可再逐项调整。</div>
             </div>
           </div>
         </>
@@ -611,6 +736,198 @@ function ScopesPanel({
   );
 }
 
+function csvCell(value: unknown) {
+  let text = String(value ?? "");
+  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function saveTextFile(filename: string, text: string) {
+  const blob = new Blob([`\ufeff${text}`], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+  const toast = useApp((state) => state.toast);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<ImportResult | null>(null);
+
+  const downloadTemplate = () => {
+    saveTextFile(
+      "用户导入模板.csv",
+      "账号,姓名,初始密码,角色,用户组,状态\nzhangsan,张三,,登记员,操作员,启用\n",
+    );
+  };
+
+  const upload = async () => {
+    if (!file) {
+      toast("请先选择 CSV 或 XLSX 文件", "err");
+      return;
+    }
+    setBusy(true);
+    try {
+      const data = await api<ImportResult>("/api/users/import", { method: "POST", rawBody: file });
+      setResult(data);
+      onSaved();
+      toast(`导入完成：成功 ${data.created.length}，失败 ${data.errors.length}`, "ok");
+    } catch (error) {
+      toast((error as Error).message, "err");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resultText = () => {
+    if (!result) return "";
+    const lines = ["行号,账号,姓名,角色,用户组,临时密码"];
+    result.created.forEach((item) => {
+      lines.push([
+        item.row, item.username, item.display_name, item.role, item.groups.join("、"), item.password,
+      ].map(csvCell).join(","));
+    });
+    if (result.errors.length) {
+      lines.push("", "行号,账号,失败原因");
+      result.errors.forEach((item) => {
+        lines.push([item.row, item.username, item.message].map(csvCell).join(","));
+      });
+    }
+    if (result.warnings.length) {
+      lines.push("", "行号,提示");
+      result.warnings.forEach((item) => {
+        lines.push([item.row, item.message].map(csvCell).join(","));
+      });
+    }
+    return lines.join("\n");
+  };
+
+  const copyResult = async () => {
+    try {
+      await navigator.clipboard.writeText(resultText());
+      toast("结果已复制", "ok");
+    } catch {
+      toast("复制失败，请下载结果文件", "err");
+    }
+  };
+
+  return (
+    <Modal
+      title="导入用户"
+      wide
+      onClose={onClose}
+      footer={
+        result ? (
+          <>
+            <button className="btn" onClick={onClose}>关闭</button>
+            <button className="btn" onClick={copyResult}>复制结果</button>
+            <button className="btn btn-primary" onClick={() => saveTextFile("用户导入结果.csv", resultText())}>
+              下载结果
+            </button>
+          </>
+        ) : (
+          <>
+            <button className="btn" onClick={onClose}>取消</button>
+            <button className="btn btn-primary" disabled={busy || !file} onClick={upload}>
+              {busy ? "导入中…" : "开始导入"}
+            </button>
+          </>
+        )
+      }
+    >
+      {!result ? (
+        <>
+          <div className="small muted" style={{ marginBottom: 12 }}>
+            支持 CSV / XLSX，表头需包含「账号」，可选「姓名、初始密码、角色、用户组、状态」。
+            密码留空会自动生成临时密码；角色支持 管理员 / 登记员 / 只读，状态支持 启用 / 停用；
+            用户组用逗号分隔，组不存在时只提示不阻断导入。单次最多 1000 行。
+          </div>
+          <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+            <button className="btn" onClick={downloadTemplate}>下载模板</button>
+            <button className="btn" onClick={() => inputRef.current?.click()}>选择文件</button>
+            <span className="small muted">{file ? file.name : "未选择文件"}</span>
+            <input
+              ref={inputRef}
+              type="file"
+              accept=".csv,.xlsx,.xlsm"
+              style={{ display: "none" }}
+              onChange={(event) => {
+                setFile(event.target.files?.[0] || null);
+                event.target.value = "";
+              }}
+            />
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="small" style={{ marginBottom: 10 }}>
+            共 {result.total} 行：成功 {result.created.length}，失败 {result.errors.length}
+            {result.warnings.length ? `，提示 ${result.warnings.length}` : ""}。临时密码只显示一次。
+          </div>
+          {result.created.length > 0 && (
+            <div className="table-wrap" style={{ maxHeight: 300 }}>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>行</th>
+                    <th>账号</th>
+                    <th>姓名</th>
+                    <th>角色</th>
+                    <th>用户组</th>
+                    <th>临时密码</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {result.created.map((item) => (
+                    <tr key={item.username}>
+                      <td className="num">{item.row}</td>
+                      <td>{item.username}</td>
+                      <td>{item.display_name}</td>
+                      <td>{item.role}</td>
+                      <td>{item.groups.join("、") || "-"}</td>
+                      <td className="mono">{item.password}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {result.errors.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 12, maxHeight: 220 }}>
+              <table className="tbl">
+                <thead>
+                  <tr><th>行</th><th>账号</th><th>失败原因</th></tr>
+                </thead>
+                <tbody>
+                  {result.errors.map((item, index) => (
+                    <tr key={`${item.row}-${index}`}>
+                      <td className="num">{item.row}</td>
+                      <td>{item.username || "-"}</td>
+                      <td>{item.message}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {result.warnings.length > 0 && (
+            <div className="small muted" style={{ marginTop: 10 }}>
+              {result.warnings.map((item, index) => (
+                <div key={`${item.row}-${index}`}>第 {item.row} 行：{item.message}</div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </Modal>
+  );
+}
+
 export default function AdminPage() {
   const toast = useApp((state) => state.toast);
   const [tab, setTab] = useState<TabKey>("users");
@@ -618,6 +935,7 @@ export default function AdminPage() {
   const [resetUser, setResetUser] = useState<UserRow | null>(null);
   const [editingGroup, setEditingGroup] = useState<{ group: GroupRow | null } | null>(null);
   const [permGroup, setPermGroup] = useState<GroupRow | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   const usersQuery = useQuery({
     queryKey: ["admin", "users"],
@@ -670,9 +988,12 @@ export default function AdminPage() {
       <Panel
         title={`用户（${users.length}）`}
         actions={
-          <button className="btn btn-primary btn-sm" onClick={() => setEditingUser({ user: null })}>
-            新建用户
-          </button>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-sm" onClick={() => setImportOpen(true)}>导入用户</button>
+            <button className="btn btn-primary btn-sm" onClick={() => setEditingUser({ user: null })}>
+              新建用户
+            </button>
+          </div>
         }
         flush
       >
@@ -819,25 +1140,38 @@ export default function AdminPage() {
           </div>
         </Panel>
         <div style={{ marginTop: 14 }}>
-          <Panel title="权限点清单" flush>
+          <Panel title="按导航功能查看权限点" flush>
             <div className="table-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>分组</th>
-                    <th>权限点</th>
-                    <th>代码</th>
-                    <th>说明</th>
+                    <th>功能</th>
+                    <th>页面权限</th>
+                    <th>动作与其他权限</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {perms.map((perm) => (
-                    <tr key={perm.code}>
-                      <td>{perm.group}</td>
-                      <td>{perm.title}</td>
-                      <td className="mono small">{perm.code}</td>
-                      <td className="small muted">{perm.description || ""}</td>
-                    </tr>
+                  {matrixSections(perms).map((section) => (
+                    <Fragment key={section.name}>
+                      <tr>
+                        <td colSpan={3} className="small" style={{ background: "#f8fafc", fontWeight: 600 }}>
+                          {section.name}
+                        </td>
+                      </tr>
+                      {section.rows.map((row) => (
+                        <tr key={row.key}>
+                          <td>{row.title}</td>
+                          <td className="small">
+                            {row.page ? `${row.page.title} · ${row.page.code}` : "—"}
+                          </td>
+                          <td className="small">
+                            {row.actions.length
+                              ? row.actions.map((perm) => `${perm.title} · ${perm.code}`).join("；")
+                              : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </Fragment>
                   ))}
                 </tbody>
               </table>
@@ -862,7 +1196,7 @@ export default function AdminPage() {
 
   return (
     <>
-      <PageHead title="用户与权限" sub="逐项授权：用户组 × 页面/组件/动作/字段 × 数据范围">
+      <PageHead title="用户与权限" sub="按导航功能授权：页面 + 页面动作，组件/字段与数据范围单独配置">
         <Seg items={TABS.map((item) => ({ key: item.key, label: item.label }))} value={tab} onChange={setTab} />
       </PageHead>
 
@@ -873,7 +1207,7 @@ export default function AdminPage() {
           <Kpi label="用户组" value={num(groups.length)} unit="个"
             sub={groups.map((item) => item.name).join(" / ") || "—"} />
           <Kpi label="权限项" value={num(perms.length)} unit="项"
-            sub={`页面 ${num(perms.filter((item) => item.group === "页面").length)} / 动作 ${num(perms.filter((item) => item.group === "动作").length)} / 字段 ${num(perms.filter((item) => item.group === "字段").length)}`} />
+            sub={`页面 ${num(perms.filter((item) => item.group === "页面").length)} / 组件 ${num(perms.filter((item) => item.group === "组件").length)} / 动作 ${num(perms.filter((item) => item.group === "动作").length)} / 字段数据 ${num(perms.filter((item) => item.group === "字段" || item.group === "数据").length)}`} />
           <Kpi label="数据范围" value={num(Object.keys(permsQuery.data?.scope_dims || {}).length)} unit="维"
             sub={Object.values(permsQuery.data?.scope_dims || {}).join(" / ") || "—"} />
         </KpiBand>
@@ -889,6 +1223,8 @@ export default function AdminPage() {
           user={editingUser.user}
           groups={usersQuery.data?.groups || []}
           perms={perms}
+          presets={permsQuery.data?.presets || {}}
+          roles={permsQuery.data?.roles || {}}
           onClose={() => setEditingUser(null)}
           onSaved={() => {
             setEditingUser(null);
@@ -927,6 +1263,12 @@ export default function AdminPage() {
             setPermGroup(null);
             refreshPermissions();
           }}
+        />
+      )}
+      {importOpen && (
+        <ImportUsersModal
+          onClose={() => setImportOpen(false)}
+          onSaved={refreshUsers}
         />
       )}
     </>

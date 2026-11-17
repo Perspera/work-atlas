@@ -63,7 +63,10 @@ export default function AlertsPage() {
 
   const messages = useQuery({
     queryKey: ["alerts", "list", date],
-    queryFn: () => api<{ rows: AlertRow[]; unread: number }>("/api/alerts", { query: { limit: 100 } }),
+    queryFn: () =>
+      api<{ rows: AlertRow[]; unread: number; unread_today?: number }>("/api/alerts", {
+        query: { limit: 100, date },
+      }),
     enabled: Boolean(date),
   });
 
@@ -132,7 +135,15 @@ export default function AlertsPage() {
           sub={`临近截止 ${soon} 条 · 距截止 ≤ ${routes.data?.lead_minutes ?? 30} 分钟`} />
       </KpiBand>
 
-      <Panel title="我的预警消息" sub={messages.data ? `未读 ${messages.data.unread} 条` : undefined} flush>
+      <Panel
+        title="我的预警消息"
+        sub={
+          messages.data
+            ? `当日 ${messages.data.rows.length} 条 · 未读 ${messages.data.unread_today ?? messages.data.unread} 条`
+            : undefined
+        }
+        flush
+      >
         {messages.isLoading && <Loading />}
         {messages.data && messages.data.rows.length === 0 && <Empty text="暂无消息" />}
         {messages.data && messages.data.rows.length > 0 && (

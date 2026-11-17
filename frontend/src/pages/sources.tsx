@@ -51,7 +51,6 @@ interface SourcesData {
   last_scan: string;
   last_scan_error: string;
   scan_sec: number;
-  tms_unmatched: string[];
   unmapped: UnmappedDealer[];
   unmapped_count: number;
   data_range: { min: string | null; max: string | null; days: number };
@@ -78,7 +77,6 @@ export default function SourcesPage() {
   const [zoneOpen, setZoneOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [unmappedOpen, setUnmappedOpen] = useState(false);
-  const [tmsOpen, setTmsOpen] = useState(false);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["sources", filePage, fileGroup],
@@ -89,9 +87,10 @@ export default function SourcesPage() {
   });
 
   const scan = useMutation({
-    mutationFn: () => api("/api/scan", { method: "POST" }),
-    onSuccess: () => {
-      toast("扫描完成", "ok");
+    mutationFn: () => api<{ skipped_tms?: number }>("/api/scan", { method: "POST" }),
+    onSuccess: (result) => {
+      const skipped = result?.skipped_tms || 0;
+      toast(skipped ? `扫描完成，已跳过 ${skipped} 个运输单文件` : "扫描完成", "ok");
       void refetch();
     },
     onError: (err) => toast((err as Error).message, "err"),
@@ -165,9 +164,6 @@ export default function SourcesPage() {
             <div className="toolbar" style={{ marginTop: 12, gap: 8 }}>
               <button className="btn btn-sm btn-ghost" onClick={() => setUnmappedOpen(true)}>
                 未映射经销商 <Badge kind={data.unmapped_count > 0 ? "warn" : "ok"}>{num(data.unmapped_count)}</Badge>
-              </button>
-              <button className="btn btn-sm btn-ghost" onClick={() => setTmsOpen(true)}>
-                运输单未匹配波次 <Badge kind={data.tms_unmatched.length ? "warn" : "ok"}>{num(data.tms_unmatched.length)}</Badge>
               </button>
               <button className="btn btn-sm btn-ghost" onClick={() => setArchiveOpen(true)}>
                 已归档日期 <Badge>{num(data.archived_dates.length)}</Badge>
@@ -365,23 +361,6 @@ export default function SourcesPage() {
             </Modal>
           )}
 
-          {tmsOpen && (
-            <Modal
-              title="运输单未匹配波次"
-              onClose={() => setTmsOpen(false)}
-              footer={<button className="btn" onClick={() => setTmsOpen(false)}>关闭</button>}
-            >
-              {data.tms_unmatched.length ? (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {data.tms_unmatched.map((wave) => (
-                    <Badge key={wave} kind="warn">{wave}</Badge>
-                  ))}
-                </div>
-              ) : (
-                <Empty text="全部波次都能在 TMS 里找到" />
-              )}
-            </Modal>
-          )}
         </>
       )}
     </>

@@ -359,6 +359,7 @@ def wave_candidates(conn):
         )
         params = list(zones)
     rows = conn.execute(
+        "SELECT c.*, COALESCE(n.note,'') AS note FROM ("
         "SELECT wave_no, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
         "COALESCE(SUM(amount),0) AS amount, MIN(wave_time) AS wave_time, "
         "MIN(order_date) AS order_date, MAX(status) AS status "
@@ -366,7 +367,8 @@ def wave_candidates(conn):
         "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
         "   AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
         + excluded +
-        "ORDER BY wave_no DESC",
+        ") c LEFT JOIN wave_candidate_notes n ON n.wave_no = c.wave_no "
+        "ORDER BY c.wave_no DESC",
         params,
     ).fetchall()
     return [dict(r) for r in rows]
@@ -1892,40 +1894,49 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
         )
 
     gsql, gp = groups_sql(conn, biz_date, user_id, include_excluded=True)
-    conds, extra = [], []
+    # 表格筛选与 KPI 筛选分开：KPI 始终按「已登记口径」统计，不受 included 视图筛选影响。
+    filter_conds, filter_params = [], []
     if wave:
-        conds.append("g.wave_no LIKE ?")
-        extra.append("%" + str(wave).strip() + "%")
+        filter_conds.append("g.wave_no LIKE ?")
+        filter_params.append("%" + str(wave).strip() + "%")
     if route:
-        conds.append("COALESCE(g.route,'未映射') LIKE ?")
-        extra.append("%" + str(route).strip() + "%")
+        filter_conds.append("COALESCE(g.route,'未映射') LIKE ?")
+        filter_params.append("%" + str(route).strip() + "%")
     if region:
-        conds.append("COALESCE(g.region,'未映射') LIKE ?")
-        extra.append("%" + str(region).strip() + "%")
-    if str(included) in ("1", "0"):
-        conds.append("COALESCE(g.include_flag,1) = ?")
-        extra.append(int(included))
+        filter_conds.append("COALESCE(g.region,'未映射') LIKE ?")
+        filter_params.append("%" + str(region).strip() + "%")
     if q:
-        conds.append("(g.group_no LIKE ? OR g.dealer_short LIKE ? OR g.wave_no LIKE ?)")
+        filter_conds.append("(g.group_no LIKE ? OR g.dealer_short LIKE ? OR g.wave_no LIKE ?)")
         like = "%" + q + "%"
-        extra.extend([like, like, like])
+        filter_params.extend([like, like, like])
     if erp == "failed":
-        conds.append("COALESCE(g.erp_rank,0) >= 3")
+        filter_conds.append("COALESCE(g.erp_rank,0) >= 3")
     elif erp == "missing":
-        conds.append("COALESCE(g.erp_rank,0) = 2")
+        filter_conds.append("COALESCE(g.erp_rank,0) = 2")
 
-    params = list(gp) + extra
-    where = (" WHERE " + " AND ".join(conds)) if conds else ""
+    table_conds = list(filter_conds)
+    table_params = list(gp) + filter_params
+    if str(included) in ("1", "0"):
+        table_conds.append("COALESCE(g.include_flag,1) = ?")
+        table_params.append(int(included))
+    where = (" WHERE " + " AND ".join(table_conds)) if table_conds else ""
     base = "SELECT * FROM (%s) g%s" % (gsql, where)
-    total = conn.execute("SELECT COUNT(*) AS c FROM (%s) t" % base, params).fetchone()["c"]
-    agg = conn.execute(
-        "SELECT COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(amount),0) AS amount "
-        "FROM (%s) t" % base, params,
-    ).fetchone()
+    total = conn.execute("SELECT COUNT(*) AS c FROM (%s) t" % base, table_params).fetchone()["c"]
     order = "COALESCE(wave_reg_id, 999999), lines DESC, group_no" if sort != "wave" else "wave_no, lines DESC, group_no"
     rows = conn.execute(
-        "%s ORDER BY %s LIMIT ? OFFSET ?" % (base, order), params + [size, offset]
+        "%s ORDER BY %s LIMIT ? OFFSET ?" % (base, order), table_params + [size, offset]
     ).fetchall()
+
+    summary_conds = filter_conds + ["COALESCE(g.include_flag,1) = 1"]
+    summary_base = "SELECT * FROM (%s) g WHERE %s" % (gsql, " AND ".join(summary_conds))
+    summary_params = list(gp) + filter_params
+    summary_total = conn.execute(
+        "SELECT COUNT(*) AS c FROM (%s) t" % summary_base, summary_params
+    ).fetchone()["c"]
+    agg = conn.execute(
+        "SELECT COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(amount),0) AS amount "
+        "FROM (%s) t" % summary_base, summary_params,
+    ).fetchone()
 
     items = []
     for idx, r in enumerate(rows):
@@ -1968,7 +1979,7 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
         "page": page,
         "size": size,
         "summary": {
-            "groups": total,
+            "groups": summary_total,
             "lines": agg["lines"] or 0,
             "amount": round(float(agg["amount"] or 0), 2) if with_amount else None,
         },
@@ -2022,37 +2033,46 @@ def erp_detail(conn, biz_date, user_id=None, status="failed", with_amount=True, 
 
 def _order_groups_archive(conn, biz_date, with_amount, wave, route, region, q,
                           included, sort, page, size, offset):
-    conds = ["biz_date = ?"]
-    params = [biz_date]
+    filter_conds = ["biz_date = ?"]
+    filter_params = [biz_date]
     if wave:
-        conds.append("wave_no LIKE ?")
-        params.append("%" + str(wave).strip() + "%")
+        filter_conds.append("wave_no LIKE ?")
+        filter_params.append("%" + str(wave).strip() + "%")
     if route:
-        conds.append("COALESCE(route,'未映射') LIKE ?")
-        params.append("%" + str(route).strip() + "%")
+        filter_conds.append("COALESCE(route,'未映射') LIKE ?")
+        filter_params.append("%" + str(route).strip() + "%")
     if region:
-        conds.append("COALESCE(region,'未映射') LIKE ?")
-        params.append("%" + str(region).strip() + "%")
-    if str(included) in ("1", "0"):
-        conds.append("included = ?")
-        params.append(int(included))
+        filter_conds.append("COALESCE(region,'未映射') LIKE ?")
+        filter_params.append("%" + str(region).strip() + "%")
     if q:
-        conds.append("(group_no LIKE ? OR dealer_short LIKE ? OR wave_no LIKE ?)")
+        filter_conds.append("(group_no LIKE ? OR dealer_short LIKE ? OR wave_no LIKE ?)")
         like = "%" + q + "%"
-        params.extend([like, like, like])
-    where = " WHERE " + " AND ".join(conds)
+        filter_params.extend([like, like, like])
+    table_conds = list(filter_conds)
+    table_params = list(filter_params)
+    if str(included) in ("1", "0"):
+        table_conds.append("included = ?")
+        table_params.append(int(included))
+    where = " WHERE " + " AND ".join(table_conds)
     total = conn.execute(
-        "SELECT COUNT(*) AS c FROM daily_archive" + where, params
+        "SELECT COUNT(*) AS c FROM daily_archive" + where, table_params
     ).fetchone()["c"]
-    agg = conn.execute(
-        "SELECT COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(amount),0) AS amount "
-        "FROM daily_archive" + where, params,
-    ).fetchone()
     order = "seq" if sort != "wave" else "wave_no, seq"
     rows = conn.execute(
         "SELECT * FROM daily_archive" + where + " ORDER BY %s LIMIT ? OFFSET ?" % order,
-        params + [size, offset],
+        table_params + [size, offset],
     ).fetchall()
+
+    summary_where = " WHERE " + " AND ".join(
+        filter_conds + ["COALESCE(included,1) = 1"]
+    )
+    summary_total = conn.execute(
+        "SELECT COUNT(*) AS c FROM daily_archive" + summary_where, filter_params
+    ).fetchone()["c"]
+    agg = conn.execute(
+        "SELECT COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(amount),0) AS amount "
+        "FROM daily_archive" + summary_where, filter_params,
+    ).fetchone()
     items = []
     for idx, r in enumerate(rows):
         items.append(
@@ -2084,7 +2104,7 @@ def _order_groups_archive(conn, biz_date, with_amount, wave, route, region, q,
         "page": page,
         "size": size,
         "summary": {
-            "groups": total,
+            "groups": summary_total,
             "lines": agg["lines"] or 0,
             "amount": round(float(agg["amount"] or 0), 2) if with_amount else None,
         },

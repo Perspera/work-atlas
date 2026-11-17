@@ -181,15 +181,17 @@ def generate(conn, biz_date=None, now=None, lead_minutes=None):
     return created
 
 
-def unread_count(conn, user_id):
-    row = conn.execute(
-        "SELECT COUNT(*) AS c FROM notifications WHERE user_id=? AND read_at IS NULL",
-        (user_id,),
-    ).fetchone()
+def unread_count(conn, user_id, biz_date=None):
+    sql = "SELECT COUNT(*) AS c FROM notifications WHERE user_id=? AND read_at IS NULL"
+    params = [user_id]
+    if biz_date:
+        sql += " AND biz_date=?"
+        params.append(biz_date)
+    row = conn.execute(sql, params).fetchone()
     return row["c"] or 0
 
 
-def list_notifications(conn, user_id=None, unread_only=False, limit=100, all_users=False):
+def list_notifications(conn, user_id=None, unread_only=False, limit=100, all_users=False, biz_date=None):
     where = []
     params = []
     if not all_users:
@@ -197,6 +199,9 @@ def list_notifications(conn, user_id=None, unread_only=False, limit=100, all_use
         params.append(user_id)
     if unread_only:
         where.append("read_at IS NULL")
+    if biz_date:
+        where.append("biz_date = ?")
+        params.append(biz_date)
     sql = "SELECT * FROM notifications"
     if where:
         sql += " WHERE " + " AND ".join(where)

@@ -6,6 +6,7 @@
     靠表头识别类型，不依赖文件名：
       发运表：含 订单日期、波次号、订单组号、备件编码、出库时间
       运输单：含 外部单号（波次号）、状态、承运商、订单组号
+              （已停止导入，扫描时识别后跳过；历史 tms_status 数据保留）
 
 命令行
     python ingest.py --scan                  # 扫描一次
@@ -366,26 +367,6 @@ def parse_ship(rows, header_idx, mapping):
     return parsed
 
 
-def parse_tms(rows, header_idx, mapping):
-    parsed = []
-    header_row = rows[header_idx] if 0 <= header_idx < len(rows) else []
-    for row in rows[header_idx + 1 :]:
-        if is_repeated_header(row, header_row, mapping, need=2):
-            continue
-        wave_no = text(row_get(row, mapping, "wave_no"))
-        if not wave_no:
-            continue
-        parsed.append(
-            {
-                "wave_no": wave_no,
-                "status": text(row_get(row, mapping, "status")),
-                "carrier": text(row_get(row, mapping, "carrier")),
-                "group_no": text(row_get(row, mapping, "group_no")) or "",
-            }
-        )
-    return parsed
-
-
 # ---------------------------------------------------------------- 写入
 SHIP_UPSERT = """
 INSERT INTO ship_lines(
@@ -410,15 +391,6 @@ ON CONFLICT(wms_no, line_no) DO UPDATE SET
   erp_message=excluded.erp_message, erp_time=excluded.erp_time,
   src_file_id=excluded.src_file_id, updated_at=excluded.updated_at
 """
-
-TMS_UPSERT = """
-INSERT INTO tms_status(wave_no, status, carrier, group_no, src_file_id, imported_at)
-VALUES(?,?,?,?,?,?)
-ON CONFLICT(wave_no, group_no) DO UPDATE SET
-  status=excluded.status, carrier=excluded.carrier,
-  src_file_id=excluded.src_file_id, imported_at=excluded.imported_at
-"""
-
 
 # 变更检测：只关心会影响台账/进度/人效/ERP 的字段
 SHIP_FP_FIELDS = (
@@ -506,39 +478,6 @@ def _upsert_ship(conn, rows, file_id):
     return changes
 
 
-def _upsert_tms(conn, rows, file_id):
-    now = db.now_str()
-    existing = {}
-    waves = sorted({r["wave_no"] for r in rows if r["wave_no"]})
-    for start in range(0, len(waves), 400):
-        part = waves[start : start + 400]
-        marks = ",".join("?" * len(part))
-        for row in conn.execute(
-            "SELECT wave_no, group_no, status, carrier FROM tms_status WHERE wave_no IN (%s)" % marks,
-            part,
-        ):
-            existing[(str(row["wave_no"] or ""), str(row["group_no"] or ""))] = _fp(
-                [row["status"], row["carrier"]]
-            )
-    changes = {"added": 0, "changed": 0, "waves": set(), "pick_dates": set(), "check_dates": set()}
-    payload = []
-    for r in rows:
-        key = (str(r["wave_no"] or ""), str(r["group_no"] or ""))
-        fingerprint = _fp([r["status"], r["carrier"]])
-        previous = existing.get(key)
-        if previous is None:
-            changes["added"] += 1
-        elif previous != fingerprint:
-            changes["changed"] += 1
-        else:
-            payload.append((r["wave_no"], r["status"], r["carrier"], r["group_no"], file_id, now))
-            continue
-        changes["waves"].add(r["wave_no"])
-        payload.append((r["wave_no"], r["status"], r["carrier"], r["group_no"], file_id, now))
-    conn.executemany(TMS_UPSERT, payload)
-    return changes
-
-
 # ---------------------------------------------------------------- 扫描
 def resolve_dirs(config):
     dirs = []
@@ -596,6 +535,7 @@ def scan(conn, config, force=False, verbose=True, wait=True):
             "imported": 0,
             "updated": 0,
             "skipped": 0,
+            "skipped_tms": 0,
             "errors": [],
             "kinds": {},
         }
@@ -614,6 +554,7 @@ def _scan_locked(conn, config, force=False, verbose=True):
         "imported": 0,
         "updated": 0,
         "skipped": 0,
+        "skipped_tms": 0,
         "errors": [],
         "kinds": {},
         "added_rows": 0,
@@ -627,7 +568,7 @@ def _scan_locked(conn, config, force=False, verbose=True):
         "files": [],
     }
     change_acc = {"added": 0, "changed": 0, "waves": set(), "pick_dates": set(), "check_dates": set()}
-    archive_dates, archive_waves = set(), set()
+
     # 每个业务日期保留最新完整文件中的行；旧版本中已不存在的行在扫描末尾清理
     ship_snapshots = {}
     if not dirs:
@@ -673,6 +614,7 @@ def _scan_locked(conn, config, force=False, verbose=True):
         problems = []
         file_dates = set()
         ship_keys_by_date = {}
+        tms_seen = False
         for sheet_name, rows in sheets:
             if not rows:
                 continue
@@ -690,18 +632,12 @@ def _scan_locked(conn, config, force=False, verbose=True):
                     change_acc["check_dates"] |= changes["check_dates"]
                     for item in parsed:
                         if item.get("order_date"):
-                            archive_dates.add(item["order_date"])
                             file_dates.add(item["order_date"])
                             ship_keys_by_date.setdefault(item["order_date"], set()).add(_row_key(item))
                 elif kind == "tms":
-                    parsed = parse_tms(rows, header_idx, mapping)
-                    changes = _upsert_tms(conn, parsed, 0)
-                    change_acc["added"] += changes["added"]
-                    change_acc["changed"] += changes["changed"]
-                    change_acc["waves"] |= changes["waves"]
-                    for item in parsed:
-                        if item.get("wave_no"):
-                            archive_waves.add(item["wave_no"])
+                    # 运输单状态表已停止导入；历史 tms_status 数据继续保留。
+                    tms_seen = True
+                    continue
                 elif kind == "battery_dealer":
                     parsed = _import_battery_dealer_rows(conn, rows, header_idx, mapping)
                 else:
@@ -712,7 +648,12 @@ def _scan_locked(conn, config, force=False, verbose=True):
                 problems.append("%s 解析失败：%s" % (sheet_name, exc))
 
         if not kinds:
-            report["errors"].append("%s：未识别出表头（需要 发运表 或 运输单状态 的列名）" % os.path.basename(path))
+            if tms_seen:
+                report["skipped_tms"] += 1
+                if verbose:
+                    print("  已跳过 %-40s 运输单状态表（停止导入）" % os.path.basename(path))
+                continue
+            report["errors"].append("%s：未识别出表头（需要 发运表 的列名）" % os.path.basename(path))
             _save_file_row(conn, path, size, mtime, None, 0, "unknown", "未识别表头", row)
             continue
 
@@ -728,13 +669,10 @@ def _scan_locked(conn, config, force=False, verbose=True):
             if previous is None or mtime >= previous[0]:
                 ship_snapshots[day] = (mtime, keys)
         # 回填 src_file_id
-        for table, key in (("ship_lines", "wms_no"), ("tms_status", "wave_no")):
-            if table == "ship_lines" and "ship" in kinds:
-                conn.execute(
-                    "UPDATE ship_lines SET src_file_id=? WHERE src_file_id=0", (file_id,)
-                )
-            if table == "tms_status" and "tms" in kinds:
-                conn.execute("UPDATE tms_status SET src_file_id=? WHERE src_file_id=0", (file_id,))
+        if "ship" in kinds:
+            conn.execute(
+                "UPDATE ship_lines SET src_file_id=? WHERE src_file_id=0", (file_id,)
+            )
         try:
             if "ship" in kinds and "出库流程节点时间跟踪" in os.path.basename(path):
                 info = outbound_archive.save_from_sheets(
@@ -943,7 +881,6 @@ def check(conn):
     print("  状态分布：")
     for item in data["status"]:
         print("    %-8s %d" % (item["label"], item["value"]))
-    print("  TMS 命中波次  %d / %d" % (kpi["tms_waves"], kpi["waves"]))
 
 
 def register_waves(conn, path, biz_date, user_id=None):

@@ -21,7 +21,6 @@ interface WaveRow {
   done: boolean;
   pending: boolean;
   excluded_all: boolean;
-  tms_carrier: string | null;
 }
 
 interface CandidateRow {
@@ -31,6 +30,7 @@ interface CandidateRow {
   amount: number | null;
   order_date: string;
   wave_time: string;
+  note: string;
 }
 
 function Progress({ rate }: { rate: number }) {
@@ -62,6 +62,7 @@ export default function WavesPage() {
   const [editCarrier, setEditCarrier] = useState("");
   const [showCandidates, setShowCandidates] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  const [candidateNotes, setCandidateNotes] = useState<Record<string, string>>({});
 
   const waves = useQuery({
     queryKey: ["waves", date],
@@ -75,11 +76,16 @@ export default function WavesPage() {
     enabled: Boolean(date) && showCandidates,
   });
 
-  const register = async (payload: string | string[]) => {
+  const register = async (payload: string | string[], notes?: Record<string, string>) => {
     try {
+      const body: { date: string; waves: string | string[]; notes?: Record<string, string> } = {
+        date,
+        waves: payload,
+      };
+      if (notes && Object.keys(notes).length) body.notes = notes;
       const result = await api<{ added: string[]; skipped: { wave_no: string; reason: string }[]; pending: string[] }>(
         "/api/waves",
-        { method: "POST", body: { date, waves: payload } },
+        { method: "POST", body },
       );
       let message = `已登记 ${result.added.length} 个波次`;
       if (result.pending.length) message += `（其中 ${result.pending.length} 个待数据）`;
@@ -88,8 +94,26 @@ export default function WavesPage() {
       setAddOpen(false);
       setText("");
       setSelected([]);
+      if (result.added.length) {
+        setCandidateNotes((prev) => {
+          const next = { ...prev };
+          result.added.forEach((wave) => delete next[wave]);
+          return next;
+        });
+      }
       void waves.refetch();
       void candidates.refetch();
+    } catch (error) {
+      toast((error as Error).message, "err");
+    }
+  };
+
+  const saveCandidateNote = async (waveNo: string, value: string) => {
+    try {
+      await api(`/api/waves/candidates/${encodeURIComponent(waveNo)}`, {
+        method: "PUT",
+        body: { note: value.trim() || null },
+      });
     } catch (error) {
       toast((error as Error).message, "err");
     }
@@ -211,6 +235,7 @@ export default function WavesPage() {
                           <th className="num">金额(万)</th>
                           <th>订单日期</th>
                           <th>波次时间</th>
+                          <th style={{ width: 180 }}>备注</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -235,13 +260,36 @@ export default function WavesPage() {
                             <td className="num">{row.amount === null ? "-" : num(row.amount, 2)}</td>
                             <td>{row.order_date || ""}</td>
                             <td>{row.wave_time || ""}</td>
+                            <td>
+                              <input
+                                className="input"
+                                style={{ height: 28, minWidth: 140 }}
+                                placeholder="备注"
+                                value={candidateNotes[row.wave_no] ?? row.note ?? ""}
+                                onChange={(event) =>
+                                  setCandidateNotes((prev) => ({ ...prev, [row.wave_no]: event.target.value }))
+                                }
+                                onBlur={(event) => void saveCandidateNote(row.wave_no, event.target.value)}
+                              />
+                            </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                   <div className="pager">
-                    <button className="btn btn-sm" disabled={selected.length === 0} onClick={() => void register(selected)}>
+                    <button
+                      className="btn btn-sm"
+                      disabled={selected.length === 0}
+                      onClick={() => {
+                        const notes: Record<string, string> = {};
+                        selected.forEach((wave) => {
+                          const value = (candidateNotes[wave] ?? "").trim();
+                          if (value) notes[wave] = value;
+                        });
+                        void register(selected, notes);
+                      }}
+                    >
                       登记所选（{selected.length}）
                     </button>
                   </div>
@@ -277,7 +325,6 @@ export default function WavesPage() {
                   <th className="num">行数</th>
                   <th className="num">金额(万)</th>
                   <th>出库进度</th>
-                  <th>运输承运商</th>
                   <th>备注</th>
                   <th />
                 </tr>
@@ -285,7 +332,7 @@ export default function WavesPage() {
               <tbody>
                 {waves.data.rows.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="empty-cell"><Empty text="当天还没有登记波次" /></td>
+                    <td colSpan={7} className="empty-cell"><Empty text="当天还没有登记波次" /></td>
                   </tr>
                 )}
                 {waves.data.rows.map((row) => (
@@ -299,8 +346,7 @@ export default function WavesPage() {
                     <td className="num">{row.lines}</td>
                     <td className="num">{row.amount === null ? "-" : num(row.amount, 2)}</td>
                     <td><Progress rate={row.rate} /></td>
-                    <td>{row.tms_carrier || (row.pending ? "-" : "未匹配")}</td>
-                    <td className="small muted">{row.note || ""}</td>
+                    <td className="note-strong">{row.note || ""}</td>
                     <td className="nowrap">
                       <button className="btn btn-sm btn-ghost" onClick={() => navigate(`/orders?wave=${encodeURIComponent(row.wave_no)}`)}>
                         订单组

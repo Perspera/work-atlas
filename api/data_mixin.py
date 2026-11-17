@@ -129,6 +129,7 @@ class DataMixin:
                     "wave_time": r["wave_time"],
                     "order_date": r["order_date"],
                     "status": r["status"],
+                    "note": r.get("note") or "",
                 }
             )
         self.json_out({"biz_date": date, "rows": result})
@@ -145,32 +146,49 @@ class DataMixin:
         waves = [str(w).strip() for w in raw if str(w).strip()]
         if not waves:
             raise ApiError(400, "请提供波次号")
+        # 登记时可以把候选表里已保存的备注一起带进来；显式传 notes 时以请求为准。
+        notes = body.get("notes") if isinstance(body.get("notes"), dict) else {}
+        cand_notes = {
+            r["wave_no"]: r["note"]
+            for r in self.conn.execute("SELECT wave_no, note FROM wave_candidate_notes")
+        }
         added, skipped, pending = [], [], []
         for wave in waves:
             if len(wave) > 40 or not re.match(r"^[A-Za-z0-9_.\-]+$", wave):
                 skipped.append({"wave_no": wave, "reason": "波次号格式不正确"})
                 continue
             existing = self.conn.execute(
-                "SELECT id, deleted_at FROM wave_registry WHERE biz_date=? AND wave_no=?",
+                "SELECT id, deleted_at, note FROM wave_registry WHERE biz_date=? AND wave_no=?",
                 (date, wave),
             ).fetchone()
             if existing and not existing["deleted_at"]:
                 skipped.append({"wave_no": wave, "reason": "该波次已登记"})
                 continue
+            if wave in notes:
+                note = _clean_text(notes.get(wave))
+            else:
+                note = cand_notes.get(wave)
+                if note is None and existing:
+                    note = existing["note"]
             if existing:
                 self.conn.execute(
-                    "UPDATE wave_registry SET deleted_at=NULL, updated_by=?, updated_at=? WHERE id=?",
-                    (self.user["id"], db.now_str(), existing["id"]),
+                    "UPDATE wave_registry SET deleted_at=NULL, note=?, updated_by=?, updated_at=? WHERE id=?",
+                    (note, self.user["id"], db.now_str(), existing["id"]),
                 )
             else:
                 self.conn.execute(
-                    "INSERT INTO wave_registry(biz_date, wave_no, created_by, created_at, updated_by, updated_at) "
-                    "VALUES(?,?,?,?,?,?)",
-                    (date, wave, self.user["id"], db.now_str(), self.user["id"], db.now_str()),
+                    "INSERT INTO wave_registry(biz_date, wave_no, note, created_by, created_at, updated_by, updated_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (date, wave, note, self.user["id"], db.now_str(), self.user["id"], db.now_str()),
                 )
             added.append(wave)
             if not rules.wave_has_data(self.conn, wave):
                 pending.append(wave)
+        if added:
+            marks = ",".join("?" * len(added))
+            self.conn.execute(
+                "DELETE FROM wave_candidate_notes WHERE wave_no IN (%s)" % marks, added
+            )
         self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('data_version','1')")
         db.bump_version(self.conn)
         rules.rebuild_snapshots(self.conn)
@@ -207,6 +225,28 @@ class DataMixin:
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
 
+    def api_wave_candidate_note(self, match, _query):
+        self.require("action.waves.create")
+        wave_no = urllib.parse.unquote(match.group(1)).strip()
+        if len(wave_no) > 40 or not re.match(r"^[A-Za-z0-9_.\-]+$", wave_no):
+            raise ApiError(400, "波次号格式不正确")
+        body = self.read_json()
+        note = _clean_text(body.get("note"))
+        if note is None:
+            self.conn.execute("DELETE FROM wave_candidate_notes WHERE wave_no=?", (wave_no,))
+        else:
+            self.conn.execute(
+                "INSERT INTO wave_candidate_notes(wave_no, note, updated_by, updated_at) "
+                "VALUES(?,?,?,?) ON CONFLICT(wave_no) DO UPDATE SET "
+                "note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                (wave_no, note, self.user["id"], db.now_str()),
+            )
+        db.audit(
+            self.conn, self.user, self.client_ip(), "waves.candidate_note", wave_no,
+            json.dumps({"note": note}, ensure_ascii=False),
+        )
+        self.json_out({"ok": True, "note": note})
+
     def api_waves_delete(self, match, _query):
         self.require("action.waves.delete")
         wave_id = int(match.group(1))
@@ -224,7 +264,7 @@ class DataMixin:
         self.json_out({"ok": True})
 
     def api_wave_orders(self, match, _query):
-        self.require("page.waves", "page.progress")
+        self.require("page.waves")
         wave_id = int(match.group(1))
         row = self.conn.execute("SELECT * FROM wave_registry WHERE id=?", (wave_id,)).fetchone()
         if not row:

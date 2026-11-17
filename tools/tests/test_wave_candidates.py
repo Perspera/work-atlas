@@ -81,6 +81,25 @@ def main():
     check("候选带订单日期与状态字段",
           ok.get("order_date") == DAY and ok.get("status") == "已发运", dict(ok))
 
+    # 候选备注：独立保存，候选列表带出；清空后恢复空串。
+    conn.execute(
+        "INSERT INTO wave_candidate_notes(wave_no, note, updated_by, updated_at) VALUES(?,?,?,?)",
+        ("W-OK", "加急", 1, db.now_str()),
+    )
+    rows = rules.wave_candidates(conn)
+    ok = next((row for row in rows if row["wave_no"] == "W-OK"), {})
+    check("候选波次带出备注", ok.get("note") == "加急", dict(ok))
+    conn.execute(
+        "UPDATE wave_candidate_notes SET note=? WHERE wave_no=?", ("改期", "W-OK")
+    )
+    rows = rules.wave_candidates(conn)
+    ok = next((row for row in rows if row["wave_no"] == "W-OK"), {})
+    check("候选波次备注可修改", ok.get("note") == "改期", dict(ok))
+    conn.execute("DELETE FROM wave_candidate_notes WHERE wave_no=?", ("W-OK",))
+    rows = rules.wave_candidates(conn)
+    ok = next((row for row in rows if row["wave_no"] == "W-OK"), {})
+    check("清空备注后返回空串", ok.get("note") == "", dict(ok))
+
     # 空库不报错
     empty = _fresh_db()
     check("空库返回空列表", rules.wave_candidates(empty) == [])

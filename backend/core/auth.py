@@ -43,6 +43,15 @@ def password_problem(password):
     return None
 
 
+def random_password(length=10):
+    """生成符合策略的临时密码（去掉易混淆字符）。"""
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+    while True:
+        password = "".join(secrets.choice(alphabet) for _ in range(max(8, length)))
+        if password_problem(password) is None:
+            return password
+
+
 # ---------------------------------------------------------------- 用户
 def has_users(conn):
     row = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()
@@ -211,31 +220,6 @@ def has(user_perms, code):
     if "*" in user_perms:
         return True
     return code in user_perms
-
-
-def ensure_presets(conn):
-    """把"新增的权限点"补发给已存在用户。
-
-    权限是在建用户时按角色预设物化的；后续版本新增权限点（如 page.orders）时，
-    老用户不会被自动带上。这里按用户现有的权限画像推断角色，把预设里缺的
-    allow 行补上：显式 deny 仍优先（同主键存在 deny 行时 INSERT OR IGNORE 不生效）。
-    """
-    for row in conn.execute("SELECT id FROM users").fetchall():
-        uid = row["id"]
-        current = effective_permissions(conn, uid)
-        if not current:
-            continue
-        if "action.users.manage" in current:
-            role = "admin"
-        elif "action.waves.create" in current:
-            role = "editor"
-        else:
-            role = "viewer"
-        for code in perms.PRESETS.get(role, set()):
-            conn.execute(
-                "INSERT OR IGNORE INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'allow')",
-                (uid, code),
-            )
 
 
 def require(user_perms, *codes):

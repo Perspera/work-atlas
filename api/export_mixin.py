@@ -213,6 +213,7 @@ class ExportMixin:
         self._table_export(name, sheet, header, rows)
 
     def api_export_outbound_archive(self, _match, query):
+        self.require("page.outbound")
         self.require("action.export")
         filters = self._outbound_filters(query)
         date = (query.get("date") or [""])[0].strip()

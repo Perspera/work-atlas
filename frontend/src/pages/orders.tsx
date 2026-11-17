@@ -381,7 +381,7 @@ export default function OrdersPage() {
         {data && (
           <>
             <div className="table-wrap">
-              <table className="tbl" style={{ minWidth: 1180 }}>
+              <table className="tbl" style={{ minWidth: 1080 }}>
                 <thead>
                   <tr>
                     <th className="num">序号</th>
@@ -395,8 +395,6 @@ export default function OrdersPage() {
                     <th>区域</th>
                     <th>承运商</th>
                     <th>波次号</th>
-                    <th>清洗</th>
-                    <th>指派</th>
                     <th>备注</th>
                     {canEdit && filters.mode === "live" && <th>操作</th>}
                   </tr>
@@ -404,7 +402,7 @@ export default function OrdersPage() {
                 <tbody>
                   {data.rows.length === 0 && (
                     <tr>
-                      <td colSpan={15} className="empty-cell">
+                      <td colSpan={13} className="empty-cell">
                         <Empty
                           text={
                             filters.mode === "archive"
@@ -437,14 +435,6 @@ export default function OrdersPage() {
                         <td>{row.region || "未映射"}</td>
                         <td className="nowrap">{row.route || "未映射"}</td>
                         <td>{row.wave_no}</td>
-                        <td>
-                          {row.tms_status ? (
-                            <Badge kind={row.tms_status === "已释放" ? "ok" : "info"}>{row.tms_status}</Badge>
-                          ) : (
-                            <Badge kind="warn">未匹配</Badge>
-                          )}
-                        </td>
-                        <td>{row.assignee || "-"}</td>
                         <td className="small muted">{row.note || ""}</td>
                         {canEdit && filters.mode === "live" && (
                           <td className="nowrap">

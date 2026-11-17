@@ -114,6 +114,33 @@ def main():
               rules.order_groups(conn, DAY, None, True, q="金鑫", included="all")["total"] == 1,
               "q=金鑫")
 
+        # 移出订单组后，页面 KPI 用「已登记口径」，应立即不再计入该组。
+        conn.execute(
+            "UPDATE order_overrides SET include_flag=0 WHERE biz_date=? AND group_no=?",
+            (DAY, GROUP),
+        )
+        data = rules.order_groups(conn, DAY, None, True, included="all", page=1, size=100)
+        check("移出后台账全部视图仍能看到该组", data["total"] == 1, str(data["total"]))
+        check("移出后 KPI 订单组归零", data["summary"]["groups"] == 0, str(data["summary"]))
+        check("移出后 KPI 行数归零", data["summary"]["lines"] == 0, str(data["summary"]))
+        check("移出后 KPI 金额归零",
+              abs(data["summary"]["amount"]) < 0.001, str(data["summary"]))
+        conn.execute(
+            "INSERT INTO ship_lines(order_date, wave_no, wms_no, line_no, group_no, dealer_full, "
+            "zone, doc_type, qty, amount, status) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (DAY, WAVE, "WMS-OV-NEW", "99", "GROUP-OV-2", DEALER, "C", "普通出库", 1, 10.0, "已发运"),
+        )
+        data = rules.order_groups(conn, DAY, None, True, included="0", page=1, size=100)
+        check("只看已移出时 KPI 仍按计入合计（不含已移出组）",
+              data["summary"]["groups"] == 1 and data["summary"]["lines"] == 1
+              and abs(data["summary"]["amount"] - 10.0) < 0.001,
+              str(data["summary"]))
+        conn.execute("DELETE FROM ship_lines WHERE wms_no='WMS-OV-NEW'")
+        conn.execute(
+            "UPDATE order_overrides SET include_flag=1 WHERE biz_date=? AND group_no=?",
+            (DAY, GROUP),
+        )
+
         line_sql, lp = rules.lines_sql(conn, DAY, None)
         dealers = {
             r["dealer_short"]
