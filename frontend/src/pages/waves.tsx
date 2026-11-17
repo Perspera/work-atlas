@@ -112,8 +112,9 @@ export default function WavesPage() {
       await api(`/api/waves/${editing.id}`, {
         method: "PUT",
         body: {
-          note: editNote.trim(),
-          carrier_override: editCarrier.trim(),
+          note: editNote.trim() || null,
+          // 留空必须发 null：后端存空串会顶掉经销商线路映射，导致订单组承运商显示「未映射」
+          carrier_override: editCarrier.trim() || null,
           expected_updated_at: editing.updated_at,
         },
       });

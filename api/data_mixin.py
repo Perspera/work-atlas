@@ -60,6 +60,14 @@ def _override_amount(body, existing, key="amount_override", label="金额"):
     return round(number, 2)
 
 
+def _clean_text(value):
+    """文本型字段归一化：去首尾空白，空串统一落 NULL（空串不等于“未填”）。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
 class DataMixin:
 
     def api_waves_list(self, _match, query):
@@ -181,8 +189,9 @@ class DataMixin:
         if not row:
             raise ApiError(404, "波次登记不存在")
         body = self.read_json()
-        note = body.get("note", row["note"])
-        carrier = body.get("carrier_override", row["carrier_override"])
+        note = _clean_text(body.get("note", row["note"]))
+        # 前端编辑弹窗恒提交字符串，留空时应落 NULL 才能回落经销商映射，不能存空串
+        carrier = _clean_text(body.get("carrier_override", row["carrier_override"]))
         if body.get("expected_updated_at") and row["updated_at"] != body["expected_updated_at"]:
             raise ApiError(409, "该波次刚被别人修改，请刷新后再试")
         self.conn.execute(
