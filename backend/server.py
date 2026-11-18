@@ -544,8 +544,7 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
 
 
-    SCREEN_DEFAULT = {"items": ["overview", "progress", "labor", "volume", "trend"],
-                      "interval": 15, "sound": True}
+    # SCREEN_DEFAULT 已迁到 backend/domain/screen_config.py 的 DEFAULT。
 
 
 

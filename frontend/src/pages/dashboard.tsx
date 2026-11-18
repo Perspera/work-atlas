@@ -1,12 +1,21 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
+import type { ScreenCatalogEntry, ScreenConfig } from "../lib/types";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
+import ScreenSettings from "../features/screen-settings";
 import type { Layout } from "../features/dashboard";
+
+const AUDIO_LABELS: Record<string, string> = {
+  off: "无声音",
+  beep: "提示音",
+  speak: "语音播报",
+  both: "提示音+语音",
+};
 
 interface BoardPage {
   kind: "page";
@@ -36,7 +45,8 @@ interface BoardsData {
   pages: BoardPage[];
   dashboards: BoardDashboard[];
   orphans: { id: number; name: string }[];
-  screen: { items: string[]; interval: number; sound: boolean };
+  screen: ScreenConfig;
+  screen_catalog: ScreenCatalogEntry[];
   can_screen: boolean;
   can_create: boolean;
   can_publish: boolean;
@@ -68,7 +78,9 @@ export default function DashboardPage() {
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [name, setName] = useState("");
 
   const boards = useQuery({
@@ -80,6 +92,7 @@ export default function DashboardPage() {
   const data = boards.data;
   const screenItems = data?.screen.items || [];
   const canScreenConfig = hasPerm(me, "action.screen.config");
+  const screenInList = (id: string) => screenItems.some((item) => item.id === id);
 
   const publish = async (item: BoardPage | BoardDashboard) => {
     if (!window.confirm("把该看板当前布局发布给所有人？已自建布局的同事保留自己的。")) return;
@@ -143,16 +156,15 @@ export default function DashboardPage() {
 
   const toggleScreen = async (id: string) => {
     if (!data) return;
-    const items = [...screenItems];
-    const at = items.indexOf(id);
-    if (at >= 0) items.splice(at, 1);
-    else items.push(id);
+    const items = screenItems.some((item) => item.id === id)
+      ? screenItems.filter((item) => item.id !== id)
+      : [...screenItems, { id, dwell: null, hidden: [], period: null, offset: 0 }];
     try {
       await api("/api/screen", {
         method: "PUT",
-        body: { items, interval: data.screen.interval, sound: data.screen.sound },
+        body: { ...data.screen, items },
       });
-      toast(at >= 0 ? "已移出大屏" : "已加入大屏", "ok");
+      toast(screenInList(id) ? "已移出大屏" : "已加入大屏", "ok");
       refresh();
     } catch (error) {
       toast((error as Error).message, "err");
@@ -176,7 +188,7 @@ export default function DashboardPage() {
   const card = (item: BoardPage | BoardDashboard) => {
     const isPage = item.kind === "page";
     const screenId = isPage ? item.key : `dash:${item.id}`;
-    const inScreen = screenItems.includes(screenId);
+    const inScreen = screenInList(screenId);
     return (
       <div className="hub-card" key={isPage ? `page-${item.key}` : `dash-${item.id}`}>
         <div className="hub-card-head">
@@ -236,6 +248,9 @@ export default function DashboardPage() {
         {data?.can_create && (
           <button className="btn btn-primary" onClick={() => setCreateOpen(true)}>新建专题看板</button>
         )}
+        {canScreenConfig && data && (
+          <button className="btn" onClick={() => setSettingsOpen(true)}>大屏设置</button>
+        )}
         <button className="btn" onClick={refresh}>刷新</button>
       </PageHead>
 
@@ -243,7 +258,7 @@ export default function DashboardPage() {
       {boards.error && <Empty text={(boards.error as Error).message} />}
       {data && (
         <>
-          <KpiBand cols={3}>
+          <KpiBand cols={4}>
             <Kpi label="页面看板" value={num(data.pages.length)} unit="个"
               sub={data.pages.map((item) => item.name).join(" / ") || "—"} />
             <Kpi label="专题看板" value={num(data.dashboards.length)} unit="个"
@@ -251,6 +266,8 @@ export default function DashboardPage() {
             <Kpi label="孤儿看板" value={num(data.orphans.length)} unit="个"
               warn={data.orphans.length > 0}
               sub={data.orphans.length > 0 ? "所属账号已删除，建议清理" : "无"} />
+            <Kpi label="大屏播放" value={num(data.screen.items.length)} unit="页"
+              sub={`${data.screen.interval}s/页 · ${AUDIO_LABELS[data.screen.audio.mode] || data.screen.audio.mode} · 刷新 ${data.screen.refresh_seconds}s`} />
           </KpiBand>
 
           <Panel title="页面看板" sub="编辑后发布，所有人打开该页就是新样式">
@@ -308,6 +325,18 @@ export default function DashboardPage() {
               onChange={(event) => setName(event.target.value)} />
           </div>
         </Modal>
+      )}
+      {settingsOpen && data && (
+        <ScreenSettings
+          config={data.screen}
+          catalog={data.screen_catalog}
+          onClose={() => setSettingsOpen(false)}
+          onSaved={() => {
+            setSettingsOpen(false);
+            void queryClient.invalidateQueries({ queryKey: ["boards"] });
+            void queryClient.invalidateQueries({ queryKey: ["screen-data"] });
+          }}
+        />
       )}
     </>
   );

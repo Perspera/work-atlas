@@ -8,6 +8,7 @@ import json
 import re
 from backend.domain import rules
 from backend.core import templates
+from backend.domain import screen_config
 from backend.domain import widgets
 
 from api.boards_init import (
@@ -387,12 +388,14 @@ class DashboardMixin:
                 )
             ]
 
+        screen_catalog, _screen_by_id = self._screen_catalog()
         self.json_out(
             {
                 "pages": pages,
                 "dashboards": dashboards,
                 "orphans": orphans,
                 "screen": self._screen_config(),
+                "screen_catalog": screen_catalog,
                 "can_screen": "action.screen.config" in self.perms,
                 "can_create": "action.dashboard.edit" in self.perms,
                 "can_publish": "action.dashboard.publish" in self.perms,
@@ -441,19 +444,12 @@ class DashboardMixin:
 
     def api_screen(self, _match, _query):
         self.require("page.screen")
-        config = self._screen_config()
-        available = [
-            {"id": item["key"], "title": item["name"]}
-            for item in templates.PAGE_TEMPLATES
-        ]
-        for row in self.conn.execute(
-            "SELECT id, name FROM dashboards WHERE owner_user_id IS NULL AND page_key IS NULL ORDER BY id"
-        ):
-            available.append({"id": "dash:%d" % row["id"], "title": row["name"]})
+        catalog, _by_id = self._screen_catalog()
         self.json_out(
             {
-                "config": config,
-                "available": available,
+                "config": self._screen_config(),
+                "available": [{"id": e["id"], "title": e["title"]} for e in catalog],
+                "catalog": catalog,
                 "can_config": "action.screen.config" in self.perms,
                 "title": db.get_meta(self.conn, "site_title", "单量与作业进度看板"),
             }
@@ -462,19 +458,21 @@ class DashboardMixin:
     def api_screen_save(self, _match, _query):
         self.require("action.screen.config")
         body = self.read_json()
-        config = self._screen_config()
-        if isinstance(body.get("items"), list):
-            config["items"] = [str(x) for x in body["items"]][:20]
-        if body.get("interval") is not None:
-            try:
-                config["interval"] = max(5, min(300, int(body["interval"])))
-            except (TypeError, ValueError):
-                pass
-        if "sound" in body:
-            config["sound"] = bool(body["sound"])
+        catalog, by_id = self._screen_catalog()
+        config = screen_config.sanitize_save(
+            body,
+            self._screen_config(),
+            {item_id: entry["layout"] for item_id, entry in by_id.items()},
+            known_ids=set(by_id),
+        )
         db.set_meta(self.conn, "screen_config", json.dumps(config, ensure_ascii=False))
-        db.audit(self.conn, self.user, self.client_ip(), "screen.config", "大屏", json.dumps(config["items"]))
-        self.json_out({"ok": True, "config": config})
+        hidden_total = sum(len(item["hidden"]) for item in config["items"])
+        detail = "%d 页 / 隐藏 %d 个组件 / 声音=%s / 刷新 %ds" % (
+            len(config["items"]), hidden_total, config["audio"]["mode"],
+            config["refresh_seconds"],
+        )
+        db.audit(self.conn, self.user, self.client_ip(), "screen.config", "大屏", detail)
+        self.json_out({"ok": True, "config": config, "catalog": catalog})
 
     def api_screen_data(self, _match, query):
         self.require("page.screen")
@@ -487,33 +485,34 @@ class DashboardMixin:
             dates = rules.biz_dates(self.conn)
             date = today if registered_today or not dates else dates[0]["biz_date"]
         config = self._screen_config()
+        _catalog, by_id = self._screen_catalog()
         items = []
-        for item_id in config["items"]:
-            row = None
-            if item_id in PAGE_TEMPLATES:
-                row = self.conn.execute(
-                    "SELECT * FROM dashboards WHERE page_key=? AND owner_user_id IS NULL", (item_id,)
-                ).fetchone()
-            elif str(item_id).startswith("dash:"):
-                try:
-                    did = int(str(item_id).split(":", 1)[1])
-                except ValueError:
-                    did = 0
-                row = self.conn.execute(
-                    "SELECT * FROM dashboards WHERE id=? AND owner_user_id IS NULL", (did,)
-                ).fetchone()
-            if not row:
+        for entry in config["items"]:
+            found = by_id.get(entry["id"])
+            if not found:
                 continue
-            try:
-                layout = json.loads(row["layout_json"] or '{"widgets":[]}')
-            except ValueError:
-                layout = {"widgets": []}
-            items.append({"id": item_id, "title": row["name"], "layout": layout})
+            items.append(
+                {
+                    "id": entry["id"],
+                    "title": found["title"],
+                    "dwell": entry["dwell"],
+                    "hidden": list(entry["hidden"]),
+                    "period": entry["period"],
+                    "offset": entry["offset"],
+                    "layout": screen_config.filter_layout(found["layout"], entry["hidden"]),
+                }
+            )
+        audio = config["audio"]
         self.json_out(
             {
                 "items": items,
                 "interval": config["interval"],
-                "sound": config["sound"],
+                "refresh_seconds": config["refresh_seconds"],
+                "show_title": config["show_title"],
+                "show_clock": config["show_clock"],
+                "show_banner": config["show_banner"],
+                "audio": audio,
+                "sound": audio["mode"] != "off",
                 "date": date,
                 "state": alerts.screen_state(self.conn, date),
                 "unread": alerts.unread_count(self.conn, self.user["id"]),
@@ -671,15 +670,51 @@ class DashboardMixin:
             return {"widgets": []}
 
     def _screen_config(self):
-        raw = db.get_meta(self.conn, "screen_config")
-        config = {}
-        if raw:
-            try:
-                config = json.loads(raw) or {}
-            except ValueError:
-                config = {}
-        merged = dict(self.SCREEN_DEFAULT)
-        merged.update({k: v for k, v in config.items() if k in ("items", "interval", "sound")})
-        if not merged.get("items"):
-            merged["items"] = list(self.SCREEN_DEFAULT["items"])
-        return merged
+        return screen_config.load(self.conn)
+
+    def _screen_catalog(self):
+        """大屏可播放清单：公共页面看板 + 公共专题看板，附带每页的组件清单。
+
+        返回 (catalog, by_id)：
+          catalog 只带 id/title/kind/widgets，可直接下发给配置界面；
+          by_id 额外带 layout（完整布局），供保存时裁剪 hidden、下发给大屏。
+        """
+        titles = {item["key"]: item["name"] for item in templates.PAGE_TEMPLATES}
+        rows = self.conn.execute(
+            "SELECT id, name, page_key, layout_json FROM dashboards "
+            "WHERE owner_user_id IS NULL "
+            "ORDER BY (page_key IS NULL) ASC, id"
+        ).fetchall()
+        catalog = []
+        by_id = {}
+        for row in rows:
+            layout = self._layout_of(row)
+            if row["page_key"]:
+                item_id = str(row["page_key"])
+                title = titles.get(item_id) or row["name"]
+                kind = "page"
+            else:
+                item_id = "dash:%d" % row["id"]
+                title = row["name"]
+                kind = "dashboard"
+            if item_id in by_id:
+                continue
+            widgets_info = [
+                {
+                    "id": str(w.get("id")),
+                    "title": str(w.get("title") or w.get("id")),
+                    "type": str(w.get("type") or ""),
+                }
+                for w in (layout.get("widgets") or [])
+                if isinstance(w, dict) and w.get("id")
+            ]
+            by_id[item_id] = {
+                "id": item_id, "title": title, "kind": kind, "layout": layout,
+            }
+            catalog.append(
+                {
+                    "id": item_id, "title": title, "kind": kind,
+                    "widgets": widgets_info,
+                }
+            )
+        return catalog, by_id

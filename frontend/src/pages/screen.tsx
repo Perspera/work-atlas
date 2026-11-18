@@ -5,12 +5,19 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { clock } from "../lib/format";
 import { useBizDate } from "../lib/hooks";
+import { playAlert } from "../lib/screen-audio";
+import type { ScreenAudioConfig, ScreenAudioTrigger } from "../lib/types";
 import { Empty, Loading } from "../components/ui";
 import { WidgetGrid, type LayoutWidget } from "../features/dashboard";
 
 interface ScreenItem {
   id: string;
   title: string;
+  dwell: number | null;
+  hidden: string[];
+  /** 该页统计周期：只对人工作业量汇总页生效。 */
+  period: "week" | "month" | "quarter" | null;
+  offset: number;
   layout: { widgets: LayoutWidget[] };
 }
 
@@ -24,38 +31,29 @@ interface OverdueItem {
 interface ScreenData {
   items: ScreenItem[];
   interval: number;
-  sound: boolean;
+  refresh_seconds: number;
+  show_title: boolean;
+  show_clock: boolean;
+  show_banner: boolean;
+  audio: ScreenAudioConfig;
   date: string;
   state: { overdue: OverdueItem[]; due_soon: OverdueItem[] };
   unread: number;
+}
+
+interface Slide {
+  key: string;
+  title: string;
+  widgets: LayoutWidget[];
+  dwell: number | null;
+  period: "week" | "month" | "quarter" | null;
+  offset: number;
 }
 
 const SCREEN_ROW = 84;
 const SCREEN_GAP = 12;
 /** 大屏上内容不足一屏时，把行高放大到最多 140px，避免下半屏留白。 */
 const SCREEN_ROW_MAX = 140;
-
-function beep() {
-  try {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = 880;
-    gain.gain.value = 0.08;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    window.setTimeout(() => {
-      osc.stop();
-      void ctx.close();
-    }, 600);
-  } catch {
-    /* 浏览器未授权音频时忽略 */
-  }
-}
 
 /** 按行分页：整块组件不切半，所有组件至少出现一次。 */
 function paginate(widgets: LayoutWidget[], maxRows: number): LayoutWidget[][] {
@@ -91,22 +89,33 @@ function paginate(widgets: LayoutWidget[], maxRows: number): LayoutWidget[][] {
   return pages;
 }
 
+function clampDwell(value: number | null | undefined, fallback: number): number {
+  const base = Math.max(5, Math.min(600, Number(value) || fallback));
+  return base;
+}
+
 export default function ScreenPage() {
   const navigate = useNavigate();
   const date = useBizDate();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [runToken, setRunToken] = useState(0);
   const [soundOn, setSoundOn] = useState(false);
   const [now, setNow] = useState(clock());
   const [maxRows, setMaxRows] = useState(5);
   const [bodyHeight, setBodyHeight] = useState(0);
   const [idle, setIdle] = useState(false);
-  const overdueSeen = useRef(0);
+  const seen = useRef<{ overdue: Set<string>; dueSoon: Set<string>; unread: number }>({
+    overdue: new Set(),
+    dueSoon: new Set(),
+    unread: 0,
+  });
+  const lastAlertAt = useRef(0);
 
   const { data, isLoading, error, dataUpdatedAt } = useQuery({
     queryKey: ["screen-data", date],
     queryFn: () => api<ScreenData>("/api/screen/data", { query: { date } }),
-    refetchInterval: 60_000,
+    refetchInterval: (query) => Math.max(30, query.state.data?.refresh_seconds || 60) * 1000,
     enabled: Boolean(date),
   });
 
@@ -149,14 +158,27 @@ export default function ScreenPage() {
     };
   }, []);
 
-  const slides = useMemo(() => {
-    if (!data) return [] as { title: string; widgets: LayoutWidget[] }[];
+  const slides = useMemo<Slide[]>(() => {
+    if (!data) return [];
     return data.items.flatMap((item) =>
-      paginate(item.layout.widgets || [], maxRows).map((widgets) => ({ title: item.title, widgets })),
+      paginate(item.layout.widgets || [], maxRows).map((widgets, pageIndex) => ({
+        key: `${item.id}-${pageIndex}`,
+        title: item.title,
+        widgets,
+        dwell: item.dwell,
+        period: item.period,
+        offset: item.offset,
+      })),
     );
   }, [data, maxRows]);
 
   const current = slides[index];
+
+  // 当前页停留秒数：页面自带 dwell 优先，否则用全局 interval。
+  const currentDwell = useMemo(() => {
+    if (!data) return 15;
+    return clampDwell(current?.dwell, Math.max(5, data.interval || 15));
+  }, [current, data]);
 
   // 按当前页实际行数把行高撑满可视区（上限 140px），分页与组件数量都不变。
   const rowHeight = useMemo(() => {
@@ -172,26 +194,59 @@ export default function ScreenPage() {
     setIndex(0);
   }, [slides.length]);
 
+  // 每页独立停留时间：用 setTimeout 而不是固定 setInterval。
   useEffect(() => {
     if (!data || paused || slides.length <= 1) return;
-    const timer = window.setInterval(
+    const timer = window.setTimeout(
       () => setIndex((prev) => (prev + 1) % slides.length),
-      Math.max(5, data.interval || 15) * 1000,
+      currentDwell * 1000,
     );
-    return () => window.clearInterval(timer);
-  }, [data, paused, slides.length]);
+    return () => window.clearTimeout(timer);
+  }, [data, paused, slides.length, index, currentDwell]);
 
+  // 预警声音/语音：按配置的触发条件、最短间隔与持续提醒节奏播报。
   useEffect(() => {
     if (!soundOn || !data) return;
-    if (data.state.overdue.length > overdueSeen.current) beep();
-    overdueSeen.current = data.state.overdue.length;
+    const audio = data.audio;
+    if (!audio || audio.mode === "off") return;
+    const overdueIds = new Set(data.state.overdue.map((item) => `${item.route}|${item.deadline}`));
+    const dueSoonIds = new Set(data.state.due_soon.map((item) => `${item.route}|${item.deadline}`));
+    const freshOverdue = [...overdueIds].some((id) => !seen.current.overdue.has(id));
+    const freshDueSoon = [...dueSoonIds].some((id) => !seen.current.dueSoon.has(id));
+    const freshUnread = data.unread > seen.current.unread;
+    const triggers = new Set<ScreenAudioTrigger>(audio.triggers || []);
+    const nowMs = Date.now();
+    const sinceLast = (nowMs - lastAlertAt.current) / 1000;
+    const dueForRepeat =
+      triggers.has("overdue_repeat") &&
+      overdueIds.size > 0 &&
+      audio.repeat_seconds > 0 &&
+      sinceLast >= audio.repeat_seconds;
+
+    const wanted =
+      (freshOverdue && triggers.has("overdue_new")) ||
+      (freshDueSoon && triggers.has("due_soon_new")) ||
+      (freshUnread && triggers.has("unread_new")) ||
+      dueForRepeat;
+
+    seen.current = { overdue: overdueIds, dueSoon: dueSoonIds, unread: data.unread };
+    if (!wanted) return;
+    if (sinceLast < Math.max(0, audio.min_gap_seconds || 0)) return;
+    lastAlertAt.current = nowMs;
+    playAlert(audio, data.state);
   }, [data, soundOn]);
+
+  // 暂停/继续时重置进度条与停留计时，让两者始终同步。
+  const togglePause = () => {
+    setPaused((prev) => !prev);
+    setRunToken((prev) => prev + 1);
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "ArrowRight") setIndex((prev) => (slides.length ? (prev + 1) % slides.length : 0));
       else if (event.key === "ArrowLeft") setIndex((prev) => (slides.length ? (prev - 1 + slides.length) % slides.length : 0));
-      else if (event.key === " ") setPaused((prev) => !prev);
+      else if (event.key === " ") togglePause();
       else if (event.key === "Escape") {
         if (document.fullscreenElement) void document.exitFullscreen();
         else navigate("/overview");
@@ -214,6 +269,7 @@ export default function ScreenPage() {
   const updatedLabel = dataUpdatedAt
     ? new Date(dataUpdatedAt).toLocaleTimeString("zh-CN", { hour12: false })
     : "";
+  const soundLabel = data.audio?.mode === "speak" || data.audio?.mode === "both" ? "声音与播报" : "声音";
   const toggleFullscreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void document.documentElement.requestFullscreen?.();
@@ -222,26 +278,32 @@ export default function ScreenPage() {
   return (
     <>
       <div className={`screen-head${idle ? " idle" : ""}`}>
-        <div className="screen-title">单量与作业进度看板</div>
-        {current && (
-          <div className="screen-slide">
-            {current.title} · {index + 1}/{slides.length}
+        {data.show_title && (
+          <>
+            <div className="screen-title">单量与作业进度看板</div>
+            {current && (
+              <div className="screen-slide">
+                {current.title} · {index + 1}/{slides.length}
+              </div>
+            )}
+          </>
+        )}
+        {data.show_banner && (
+          <div className={`screen-banner${overdue.length ? " danger" : data.state.due_soon.length ? " warn" : ""}`}>
+            <div className="marquee">
+              <span>{banner}</span>
+            </div>
           </div>
         )}
-        <div className={`screen-banner${overdue.length ? " danger" : data.state.due_soon.length ? " warn" : ""}`}>
-          <div className="marquee">
-            <span>{banner}</span>
-          </div>
-        </div>
         <div className="screen-right">
           <span className="screen-meta">{data.date}</span>
-          <span className="screen-meta">{now}</span>
-          {updatedLabel && <span className="screen-meta">更新于 {updatedLabel}</span>}
+          {data.show_clock && <span className="screen-meta">{now}</span>}
+          {data.show_clock && updatedLabel && <span className="screen-meta">更新于 {updatedLabel}</span>}
           {error && <span className="screen-alert">刷新失败</span>}
-          <button className="btn btn-sm" onClick={() => { setSoundOn((prev) => !prev); if (!soundOn) beep(); }}>
-            {soundOn ? "关闭声音" : "启用声音"}
+          <button className="btn btn-sm" onClick={() => setSoundOn((prev) => !prev)}>
+            {soundOn ? `关闭${soundLabel}` : `启用${soundLabel}`}
           </button>
-          <button className="btn btn-sm" onClick={() => setPaused((prev) => !prev)}>
+          <button className="btn btn-sm" onClick={togglePause}>
             {paused ? "继续" : "暂停"}
           </button>
           <button className="btn btn-sm" onClick={toggleFullscreen}>全屏</button>
@@ -250,7 +312,7 @@ export default function ScreenPage() {
       </div>
 
       <div className="screen-body" id="sc-body">
-        {slides.length === 0 && <Empty text="大屏还没有配置看板（在「看板总台」把看板加入大屏）" />}
+        {slides.length === 0 && <Empty text="大屏还没有配置看板（在「看板总台 → 大屏设置」里加入）" />}
         {current && (
           <div className="screen-page-host">
             <WidgetGrid
@@ -258,6 +320,11 @@ export default function ScreenPage() {
               date={data.date}
               rowHeight={rowHeight}
               fontSize={chartFontSize}
+              context={
+                current.period
+                  ? { period: current.period, offset: current.offset || 0 }
+                  : undefined
+              }
             />
           </div>
         )}
@@ -266,10 +333,10 @@ export default function ScreenPage() {
       {slides.length > 1 && (
         <div className="screen-progress">
           <span
-            key={`${index}-${paused ? "p" : "r"}`}
+            key={`${index}-${runToken}`}
             className="screen-progress-bar"
             style={{
-              animationDuration: `${Math.max(5, data.interval || 15)}s`,
+              animationDuration: `${currentDwell}s`,
               animationPlayState: paused ? "paused" : "running",
             }}
           />
@@ -279,7 +346,7 @@ export default function ScreenPage() {
       <div className="screen-dots">
         {slides.map((slide, slideIndex) => (
           <span
-            key={`${slide.title}-${slideIndex}`}
+            key={slide.key}
             className={`sc-dot${slideIndex === index ? " active" : ""}`}
             onClick={() => setIndex(slideIndex)}
             title={slide.title}

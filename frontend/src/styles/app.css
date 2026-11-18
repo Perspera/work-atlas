@@ -438,6 +438,18 @@ body.screen-mode .kpi-sub { font-size: 12px; }
   justify-content: center; color: #98a2b3; font-size: 12px; }
 .hub-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 
+/* ---------------- 大屏设置弹窗 ---------------- */
+.ss-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.ss-sec { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; background: #fff; }
+.ss-sec h4 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: #1f2a37; }
+.ss-item { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; background: #fbfcfe; }
+.ss-item-head { display: flex; align-items: center; gap: 6px; }
+.ss-item-title { font-weight: 600; font-size: 13px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ss-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+.ss-hint { font-size: 12px; color: var(--muted); }
+.ss-widgets { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 2px 10px; margin-top: 8px; max-height: 168px; overflow: auto; }
+@media (max-width: 900px) { .ss-grid { grid-template-columns: 1fr; } }
+
 /* ---------------- 组件配置向导 / 模板库 ---------------- */
 .help { font-size: 12px; color: var(--faint); line-height: 1.45; margin-top: 5px; }
 .metric-group { margin-bottom: 10px; }
