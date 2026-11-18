@@ -8,7 +8,13 @@ import json
 from datetime import date, datetime, timedelta
 
 from backend.core import auth
+from backend.core import cache
 from backend.core import db
+
+# 人效聚合结果缓存：键里带 db.get_version，数据一变就换键（见 backend/core/cache.py）。
+_LABOR_STATS_CACHE = cache.TtlCache(ttl=30.0, maxsize=256)
+_PREV_DATE_CACHE = cache.TtlCache(ttl=60.0, maxsize=128)
+_LABOR_SUMMARY_CACHE = cache.TtlCache(ttl=30.0, maxsize=128)
 
 BASE_LINES = """
 SELECT s.id AS line_id,
@@ -496,48 +502,66 @@ WORK_ROLE = {
     "check": ("s.check_person", "s.check_time", "check_person", "check_time"),
 }
 
-LABOR_GROUP_TITLE = {"pick": "拣货组", "check": "复核组"}
+LABOR_GROUPS = ("pick", "check", "receive", "flexible")
+LABOR_GROUP_TITLE = {"pick": "拣货组", "check": "复核组", "receive": "收货组", "flexible": "机动组"}
+
+# 作业类型：拣货/复核来自发运表，收货/上架来自「收货上架跟踪」。组只做归类，不限制作业类型。
+WORK_KINDS = ("pick", "check", "receive", "putaway")
+WORK_KIND_TITLE = {"pick": "拣货", "check": "复核", "receive": "收货", "putaway": "上架"}
 
 
 def labor_roster_map(conn):
-    """人员名单映射 {person: 'pick'|'check'} 与是否已配置。
+    """人员名单映射 {person: 组} 与是否已配置。
 
-    一人只归一个组；名单为空表示未配置（不按作业记录猜分组）。
+    一人只归一个组（pick/check/receive/flexible）；名单为空表示未配置（不按作业记录猜分组）。
     """
     mapping = {}
     for row in conn.execute("SELECT person, group_key FROM labor_group_members"):
         person = str(row["person"] or "").strip()
         group = str(row["group_key"] or "").strip()
-        if person and group in ("pick", "check"):
+        if person and group in LABOR_GROUPS:
             mapping[person] = group
     return mapping, bool(mapping)
 
 
 def labor_person_candidates(conn):
-    """数据中出现过的姓名 + 拣/复行数 + 最近作业日 + 当前分组。"""
+    """数据中出现过的姓名 + 拣/复/收/上作业行数 + 最近作业日 + 当前分组。"""
     mapping, _ = labor_roster_map(conn)
     sql = """
-        SELECT TRIM(person) AS person, SUM(pick_rows) AS pick_rows, SUM(check_rows) AS check_rows,
+        SELECT TRIM(person) AS person,
+               SUM(pick_rows) AS pick_rows, SUM(check_rows) AS check_rows,
+               SUM(receive_rows) AS receive_rows, SUM(putaway_rows) AS putaway_rows,
                MAX(last_work) AS last_work, MAX(wave_flag) AS wave_flag
         FROM (
           SELECT TRIM(pick_person) AS person, COUNT(*) AS pick_rows, 0 AS check_rows,
+                 0 AS receive_rows, 0 AS putaway_rows,
                  MAX(substr(pick_time, 1, 10)) AS last_work, 0 AS wave_flag
             FROM ship_lines
            WHERE pick_person IS NOT NULL AND TRIM(pick_person) <> ''
            GROUP BY TRIM(pick_person)
           UNION ALL
-          SELECT TRIM(check_person), 0, COUNT(*), MAX(substr(check_time, 1, 10)), 0
+          SELECT TRIM(check_person), 0, COUNT(*), 0, 0, MAX(substr(check_time, 1, 10)), 0
             FROM ship_lines
            WHERE check_person IS NOT NULL AND TRIM(check_person) <> ''
            GROUP BY TRIM(check_person)
           UNION ALL
-          SELECT TRIM(wave_person), 0, 0, NULL, 1
+          SELECT TRIM(wave_person), 0, 0, 0, 0, NULL, 1
             FROM ship_lines
            WHERE wave_person IS NOT NULL AND TRIM(wave_person) <> ''
            GROUP BY TRIM(wave_person)
+          UNION ALL
+          SELECT TRIM(recv_person), 0, 0, COUNT(*), 0, MAX(substr(recv_time, 1, 10)), 0
+            FROM inbound_lines
+           WHERE recv_person IS NOT NULL AND TRIM(recv_person) <> ''
+           GROUP BY TRIM(recv_person)
+          UNION ALL
+          SELECT TRIM(put_person), 0, 0, 0, COUNT(*), MAX(substr(put_time, 1, 10)), 0
+            FROM inbound_lines
+           WHERE put_person IS NOT NULL AND TRIM(put_person) <> ''
+           GROUP BY TRIM(put_person)
         )
         GROUP BY person
-        ORDER BY (SUM(pick_rows) + SUM(check_rows)) DESC
+        ORDER BY (SUM(pick_rows) + SUM(check_rows) + SUM(receive_rows) + SUM(putaway_rows)) DESC
     """
     result = []
     for row in conn.execute(sql):
@@ -546,11 +570,15 @@ def labor_person_candidates(conn):
             continue
         pick_rows = int(row["pick_rows"] or 0)
         check_rows = int(row["check_rows"] or 0)
+        receive_rows = int(row["receive_rows"] or 0)
+        putaway_rows = int(row["putaway_rows"] or 0)
         result.append(
             {
                 "person": person,
                 "pick_rows": pick_rows,
                 "check_rows": check_rows,
+                "receive_rows": receive_rows,
+                "putaway_rows": putaway_rows,
                 "last_work": row["last_work"] or "",
                 "wave_person": bool(row["wave_flag"]),
                 "group": mapping.get(person),
@@ -561,11 +589,11 @@ def labor_person_candidates(conn):
 
 
 def labor_roster_update(conn, groups, user_id=None):
-    """整体替换名单（一人一组，两组不得重叠）。返回各组人数。"""
+    """整体替换名单（一人一组，四组不得重叠）。返回各组人数。"""
     if not isinstance(groups, dict):
         raise ValueError("参数格式不正确")
     cleaned = {}
-    for role in ("pick", "check"):
+    for role in LABOR_GROUPS:
         items = groups.get(role) or []
         if not isinstance(items, (list, tuple)):
             raise ValueError("人员名单格式不正确")
@@ -586,20 +614,27 @@ def labor_roster_update(conn, groups, user_id=None):
         if len(names) > 300:
             raise ValueError("每组最多 300 人")
         cleaned[role] = names
-    overlap = sorted(set(cleaned["pick"]) & set(cleaned["check"]))
+    seen_person = {}
+    overlap = []
+    for role in LABOR_GROUPS:
+        for name in cleaned[role]:
+            if name in seen_person:
+                overlap.append(name)
+            else:
+                seen_person[name] = role
     if overlap:
-        raise ValueError("同一人只能归一个组：" + "、".join(overlap[:5]))
+        raise ValueError("同一人只能归一个组：" + "、".join(sorted(set(overlap))[:5]))
     now = db.now_str()
     with db.transaction(conn):
         conn.execute("DELETE FROM labor_group_members")
-        for role in ("pick", "check"):
+        for role in LABOR_GROUPS:
             for name in cleaned[role]:
                 conn.execute(
                     "INSERT INTO labor_group_members(person, group_key, created_by, created_at) "
                     "VALUES(?,?,?,?)",
                     (name, role, user_id, now),
                 )
-    return {"pick": len(cleaned["pick"]), "check": len(cleaned["check"])}
+    return {role: len(cleaned[role]) for role in LABOR_GROUPS}
 
 
 def work_lines_sql(conn, biz_date, user_id=None, role="pick", filters=None,
@@ -662,6 +697,64 @@ def labor_gap_minutes(conn):
         return 30
 
 
+def inbound_day_stats(conn, biz_date):
+    """当天收货/上架作业：{kind: {person: {"rows", "times", "amount"}}}。
+
+    行数按报表行数照算（虚拟库拆行也算）；同一人同一作业可有多行。
+    金额 = 数量 × 备件主数据调拨价（part_master 缺失时按 0 计），单位元。
+    收货上架报表没有线路/组号，因此不受数据范围过滤。
+    """
+    out = {"receive": {}, "putaway": {}}
+    for kind, person_col, time_col, date_col, qty_col in (
+        ("receive", "recv_person", "recv_time", "recv_date", "qty_recv"),
+        ("putaway", "put_person", "put_time", "put_date", "qty_put"),
+    ):
+        sql = (
+            "SELECT TRIM(l.%s) AS person, l.%s AS t, "
+            "COALESCE(l.%s, 0) * COALESCE(p.price, 0) AS amount "
+            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE l.%s=? AND l.%s IS NOT NULL AND TRIM(l.%s)<>'' ORDER BY person, t"
+            % (person_col, time_col, qty_col, date_col, person_col, person_col)
+        )
+        for row in conn.execute(sql, (biz_date,)):
+            person = str(row["person"] or "").strip()
+            if not person:
+                continue
+            info = out[kind].setdefault(person, {"rows": 0, "times": [], "amount": 0.0})
+            info["rows"] += 1
+            info["amount"] += float(row["amount"] or 0)
+            if row["t"]:
+                info["times"].append(str(row["t"]))
+    return out
+
+
+def labor_remarks_map(conn, biz_date):
+    """当天每人的备注 {person: {note, updated_at}}。"""
+    return {
+        str(row["person"]): {"note": row["note"] or "", "updated_at": row["updated_at"]}
+        for row in conn.execute(
+            "SELECT person, note, updated_at FROM labor_remarks WHERE biz_date=?", (biz_date,)
+        )
+    }
+
+
+def labor_remark_set(conn, biz_date, person, note, user_id=None):
+    """写/删备注（空备注=删除）。返回是否还保留备注。"""
+    note = str(note or "").strip()[:200]
+    if not note:
+        conn.execute(
+            "DELETE FROM labor_remarks WHERE biz_date=? AND person=?", (biz_date, person)
+        )
+        return False
+    conn.execute(
+        "INSERT INTO labor_remarks(biz_date, person, note, updated_by, updated_at) "
+        "VALUES(?,?,?,?,?) ON CONFLICT(biz_date, person) DO UPDATE SET "
+        "note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+        (biz_date, person, note, user_id, db.now_str()),
+    )
+    return True
+
+
 def _parse_dt(text):
     if not text:
         return None
@@ -698,122 +791,294 @@ def work_minutes(points, gap_cap=30, breaks=None):
     return total
 
 
-def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True):
-    """按人 × 工种统计当天作业量（拣货 / 复核分开）。
+def _roster_signature(conn):
+    """人员名单指纹：名单变了，只按数据版本失效的缓存也要立刻换键。"""
+    try:
+        mapping, _configured = labor_roster_map(conn)
+    except Exception:  # noqa: BLE001 - 名单表异常时退回只用数据版本
+        return ()
+    return tuple(sorted(mapping.items()))
+
+
+def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True, include_all=False):
+    """按人 × 作业类型统计当天作业量（拣货 / 复核 / 收货 / 上架分开）。
+
+    结果按「作业日 + 数据范围 + 数据版本」缓存 30 秒，并且同一个键同时只允许一个
+    线程真正计算——人工作业量一页有十几个组件都会要这份数据，避免重复算十几遍。
+    显式传入 roster 时不走缓存，避免与库内名单混用。
+    include_all=True 时，名单内当天没有作业行的人也会返回（人员明细页用）。
+    """
+    if roster is not None:
+        return _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_all)
+    key = (
+        "labor_stats", biz_date, user_id, bool(apply_roster), bool(include_all),
+        _roster_signature(conn), db.get_version(conn),
+    )
+    return _LABOR_STATS_CACHE.get_or_compute(
+        key,
+        lambda: _labor_stats_compute(conn, biz_date, user_id, None, apply_roster, include_all),
+        copy_value=True,
+    )
+
+
+def _labor_person_slot(person, group):
+    """一个人的结果槽：四种作业 + 合计，主页面/明细页/归档共用同一结构。"""
+    return {
+        "person": person,
+        "group": group,
+        "pick_rows": 0, "pick_groups": 0, "pick_hours": 0.0, "pick_amount": 0.0,
+        "pick_hours_auto": 0.0, "pick_adjusted": None, "pick_rate": None,
+        "check_rows": 0, "check_groups": 0, "check_hours": 0.0, "check_amount": 0.0,
+        "check_hours_auto": 0.0, "check_adjusted": None, "check_rate": None,
+        "receive_rows": 0, "receive_hours": 0.0, "receive_hours_auto": 0.0,
+        "receive_adjusted": None, "receive_rate": None, "receive_amount": 0.0,
+        "putaway_rows": 0, "putaway_hours": 0.0, "putaway_hours_auto": 0.0,
+        "putaway_adjusted": None, "putaway_rate": None, "putaway_amount": 0.0,
+        "amount": 0.0,
+        "rows": 0, "rows_total": 0, "hours_total": 0.0, "rate_total": None,
+    }
+
+
+def _labor_finish_person(item):
+    """把每种作业的行数/工时/人效归位，并算出「合计」列。"""
+    total_rows = 0
+    total_hours = 0.0
+    for kind in WORK_KINDS:
+        rows_count = item.get(kind + "_rows") or 0
+        auto = item.get(kind + "_hours_auto")
+        if auto is None:
+            auto = item.get(kind + "_hours") or 0.0
+        used = item.get(kind + "_hours") or 0.0
+        item[kind + "_hours_auto"] = round(auto, 2)
+        item[kind + "_hours"] = round(used, 2)
+        item[kind + "_rate"] = (
+            round(rows_count / used, 1) if used and used > 0 and rows_count else None
+        )
+        total_rows += rows_count
+        total_hours += used
+    amount_total = 0.0
+    for kind in WORK_KINDS:
+        amount_total += float(item.get(kind + "_amount") or 0)
+    item["amount"] = round(amount_total, 2)
+    item["pick_check_amount"] = round(
+        float(item.get("pick_amount") or 0) + float(item.get("check_amount") or 0), 2
+    )
+    item["rows"] = total_rows
+    item["rows_total"] = total_rows
+    item["hours_total"] = round(total_hours, 2)
+    item["rate_total"] = (
+        round(total_rows / total_hours, 1) if total_hours > 0 and total_rows else None
+    )
+    return item
+
+
+def _labor_totals(result):
+    """合计行：四种作业完全计入（拣货 + 复核 + 收货 + 上架）。"""
+    totals = {
+        "people": len(result),
+        "rows": sum(item["rows_total"] for item in result),
+        "pick_check_rows": sum((item["pick_rows"] + item["check_rows"]) for item in result),
+        "pick_rows": sum(item["pick_rows"] for item in result),
+        "check_rows": sum(item["check_rows"] for item in result),
+        "receive_rows": sum(item["receive_rows"] for item in result),
+        "putaway_rows": sum(item["putaway_rows"] for item in result),
+        "pick_groups": sum(item.get("pick_groups") or 0 for item in result),
+        "check_groups": sum(item.get("check_groups") or 0 for item in result),
+        "pick_people": sum(1 for item in result if item["pick_rows"]),
+        "check_people": sum(1 for item in result if item["check_rows"]),
+        "receive_people": sum(1 for item in result if item["receive_rows"]),
+        "putaway_people": sum(1 for item in result if item["putaway_rows"]),
+        "pick_hours": round(sum(item["pick_hours"] for item in result), 2),
+        "check_hours": round(sum(item["check_hours"] for item in result), 2),
+        "receive_hours": round(sum(item["receive_hours"] for item in result), 2),
+        "putaway_hours": round(sum(item["putaway_hours"] for item in result), 2),
+        "hours_total": round(sum(item["hours_total"] for item in result), 2),
+        "amount": round(sum(item.get("amount") or 0 for item in result), 2),
+        "pick_check_amount": round(
+            sum(
+                (item.get("pick_amount") or 0) + (item.get("check_amount") or 0)
+                for item in result
+            ),
+            2,
+        ),
+        "pick_amount": round(sum(item.get("pick_amount") or 0 for item in result), 2),
+        "check_amount": round(sum(item.get("check_amount") or 0 for item in result), 2),
+        "receive_amount": round(sum(item.get("receive_amount") or 0 for item in result), 2),
+        "putaway_amount": round(sum(item.get("putaway_amount") or 0 for item in result), 2),
+    }
+    for kind in WORK_KINDS:
+        rows_count = totals[kind + "_rows"]
+        hours = totals[kind + "_hours"]
+        totals[kind + "_rate"] = round(rows_count / hours, 1) if hours and rows_count else None
+    totals["rate_total"] = (
+        round(totals["rows"] / totals["hours_total"], 1)
+        if totals["hours_total"] and totals["rows"] else None
+    )
+    return totals
+
+
+def _labor_roster_payload(mapping):
+    data = {"configured": bool(mapping), "size": len(mapping)}
+    for group in LABOR_GROUPS:
+        data[group] = sum(1 for g in mapping.values() if g == group)
+    return data
+
+
+def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_all=False):
+    """按人 × 作业类型统计当天作业量。
 
     口径：
-      - 日期归属：作业时间日期（拣货看 pick_time、复核看 check_time）
-      - 名单：一人只归一个组；名单内人员**拣货行与复核行都计入**（不按组过滤工种）
-      - 有效作业小时：按「人 × 工种」作业时间点相邻间隔累计，再扣休息时段
+      - 日期归属：作业时间日期（拣货 pick_time / 复核 check_time / 收货 recv_time / 上架 put_time）
+      - 名单：一人只归一个组；组只做归类，不限制作业类型（组内谁干了什么就记什么）
+      - 有效作业小时：按「人 × 作业类型」相邻时间点累计，再扣休息时段；行数按报表行数照算
       - 人效 = 行数 ÷ 有效作业小时；人工校正优先
-      - 名单已配置时返回 ungrouped（名单外人数/行数）；未配置按全部人员统计
+      - 名单已配置时名单外人员进 ungrouped；include_all=True 时名单内零作业人员也返回
     """
     mapping = roster if roster is not None else labor_roster_map(conn)[0]
     configured = bool(mapping)
     allowed = sorted(mapping) if (apply_roster and configured) else None
+    allowed_set = set(allowed) if allowed is not None else None
     people = {}
     hourly = {}
     hourly_people = {}
     role_stats = {}
-    ungrouped_people = {"pick": set(), "check": set()}
-    ungrouped_rows = {"pick": 0, "check": 0}
-    ungrouped_amount = {"pick": 0.0, "check": 0.0}
+    ungrouped_people = {kind: set() for kind in WORK_KINDS}
+    ungrouped_rows = {kind: 0 for kind in WORK_KINDS}
+    ungrouped_amount = {kind: 0.0 for kind in WORK_KINDS}
 
     def slot(person):
-        return people.setdefault(
-            person,
+        return people.setdefault(person, _labor_person_slot(person, mapping.get(person)))
+
+    def hour_bucket(t):
+        hour = str(t or "")[11:13] or "未记录"
+        bucket = hourly.setdefault(
+            hour,
             {
-                "person": person,
-                "group": mapping.get(person),
-                "pick_rows": 0, "pick_groups": 0, "pick_hours": 0.0, "pick_amount": 0.0,
-                "pick_adjusted": None, "pick_rate": None,
-                "check_rows": 0, "check_groups": 0, "check_hours": 0.0, "check_amount": 0.0,
-                "check_adjusted": None, "check_rate": None,
+                "hour": hour,
+                "pick_rows": 0, "check_rows": 0, "receive_rows": 0, "putaway_rows": 0,
+                "pick_people": 0, "check_people": 0, "receive_people": 0, "putaway_people": 0,
+                "group_pick_rows": 0, "group_check_rows": 0,
+                "group_receive_rows": 0, "group_flexible_rows": 0,
             },
         )
+        hourly_people.setdefault(hour, {kind: set() for kind in WORK_KINDS})
+        return bucket
 
     gap_cap = labor_gap_minutes(conn)
     breaks = work_break_ranges(conn, biz_date)
+    role_group_sets = {}
+
 
     for role in ("pick", "check"):
-        sql, params = work_lines_sql(
-            conn, biz_date, user_id, role, person_allow=allowed
-        )
         person_expr = "pick_person" if role == "pick" else "check_person"
         time_expr = "pick_time" if role == "pick" else "check_time"
-        rows = conn.execute(
-            "SELECT %s AS person, COUNT(*) AS rows, "
-            "COUNT(DISTINCT group_no) AS groups, COALESCE(SUM(amount),0) AS amount "
-            "FROM (%s) f GROUP BY person" % (person_expr, sql),
-            params,
-        ).fetchall()
-        time_rows = conn.execute(
-            "SELECT %s AS person, %s AS t FROM (%s) f ORDER BY person, t"
+        # 一次取回该角色当天全部明细行，行数/组数/金额/时间点都在 Python 里聚合：
+        # 原来 4 条 SQL（行数、时间点、合计、名单外）各扫一遍 ship_lines，合并成 1 条。
+        sql, params = work_lines_sql(conn, biz_date, user_id, role)
+        detail = conn.execute(
+            "SELECT %s AS person, %s AS t, group_no, amount FROM (%s) x"
             % (person_expr, time_expr, sql),
             params,
         ).fetchall()
-        per_person = {}
-        for tr in time_rows:
-            point = _parse_dt(tr["t"])
-            if point is None:
+        role_group_sets[role] = set()
+        rows_by_person = {}
+        amount_by_person = {}
+        groups_by_person = {}
+        points_by_person = {}
+        role_rows = 0
+        role_amount = 0.0
+        role_people = set()
+        role_groups = set()
+        for row in detail:
+            person = row["person"]
+            if allowed_set is not None and str(person or "").strip() not in allowed_set:
+                if person:
+                    ungrouped_people[role].add(person)
+                ungrouped_rows[role] += 1
+                ungrouped_amount[role] += float(row["amount"] or 0)
                 continue
-            person = tr["person"]
-            per_person.setdefault(person, []).append(point)
-            hour = str(tr["t"])[11:13] or "未记录"
-            bucket = hourly.setdefault(
-                hour,
-                {"hour": hour, "pick_rows": 0, "check_rows": 0,
-                 "pick_people": 0, "check_people": 0,
-                 "group_pick_rows": 0, "group_check_rows": 0},
-            )
+            group_no = row["group_no"]
+            amount = float(row["amount"] or 0)
+            role_rows += 1
+            role_amount += amount
+            if person is not None:
+                role_people.add(person)
+            if group_no is not None:
+                role_groups.add(group_no)
+                role_group_sets[role].add(group_no)
+                groups_by_person.setdefault(person, set()).add(group_no)
+            rows_by_person[person] = rows_by_person.get(person, 0) + 1
+            amount_by_person[person] = amount_by_person.get(person, 0.0) + amount
+            point = _parse_dt(row["t"])
+            if point is None:
+                # 时间记不出来的行仍算作业行，但不参与工时/小时趋势（与旧口径一致）。
+                continue
+            points_by_person.setdefault(person, []).append(point)
+            bucket = hour_bucket(row["t"])
             bucket[role + "_rows"] += 1
-            hourly_people.setdefault(hour, {"pick": set(), "check": set()})[role].add(person)
+            hourly_people[bucket["hour"]][role].add(person)
             group = mapping.get(person)
-            if group == "pick":
-                bucket["group_pick_rows"] += 1
-            elif group == "check":
-                bucket["group_check_rows"] += 1
-        for row in rows:
-            item = slot(row["person"])
-            item[role + "_rows"] = row["rows"] or 0
-            item[role + "_groups"] = row["groups"] or 0
-            item[role + "_amount"] = round(float(row["amount"] or 0) / 10000.0, 2)
-            minutes = work_minutes(per_person.get(row["person"], []), gap_cap, breaks)
+            if group in LABOR_GROUPS:
+                bucket["group_%s_rows" % group] += 1
+
+        for person, rows_count in rows_by_person.items():
+            item = slot(person)
+            item[role + "_rows"] = rows_count
+            item[role + "_groups"] = len(groups_by_person.get(person) or ())
+            item[role + "_amount"] = round(amount_by_person.get(person, 0.0) / 10000.0, 2)
+            points = points_by_person.get(person) or []
+            points.sort()
+            minutes = work_minutes(points, gap_cap, breaks)
             item[role + "_hours"] = round(minutes / 60.0, 4)
 
-        total = conn.execute(
-            "SELECT COUNT(*) AS rows, COUNT(DISTINCT group_no) AS groups, "
-            "COUNT(DISTINCT %s) AS people, COALESCE(SUM(amount),0) AS amount "
-            "FROM (%s) f" % (person_expr, sql),
-            params,
-        ).fetchone()
         role_stats[role] = {
-            "rows": total["rows"] or 0,
-            "groups": total["groups"] or 0,
-            "people": total["people"] or 0,
-            "amount": round(float(total["amount"] or 0) / 10000.0, 2),
+            "rows": role_rows,
+            "groups": len(role_groups),
+            "people": len(role_people),
+            "amount": round(role_amount / 10000.0, 2),
         }
 
-        if allowed is not None:
-            sql2, params2 = work_lines_sql(
-                conn, biz_date, user_id, role, person_exclude=allowed
-            )
-            for row in conn.execute(
-                "SELECT %s AS person, COUNT(*) AS rows, COALESCE(SUM(amount),0) AS amount "
-                "FROM (%s) f GROUP BY person" % (person_expr, sql2),
-                params2,
-            ):
-                person = row["person"]
-                if not person:
-                    continue
-                ungrouped_people[role].add(person)
-                ungrouped_rows[role] += row["rows"] or 0
-                ungrouped_amount[role] += float(row["amount"] or 0)
+    # 收货 / 上架来自「收货上架跟踪」，行数按报表行数照算，工时与拣货/复核同口径
+    inbound = inbound_day_stats(conn, biz_date)
+    for kind in ("receive", "putaway"):
+        kind_rows = 0
+        kind_people = set()
+        for person, info in (inbound.get(kind) or {}).items():
+            amount_yuan = float(info.get("amount") or 0)
+            if allowed_set is not None and person not in allowed_set:
+                ungrouped_people[kind].add(person)
+                ungrouped_rows[kind] += int(info["rows"] or 0)
+                ungrouped_amount[kind] += amount_yuan
+                continue
+            item = slot(person)
+            item[kind + "_rows"] = int(info["rows"] or 0)
+            item[kind + "_groups"] = 0
+            item[kind + "_amount"] = round(amount_yuan / 10000.0, 2)
+            points = []
+            for raw in info["times"]:
+                bucket = hour_bucket(raw)
+                bucket[kind + "_rows"] += 1
+                hourly_people[bucket["hour"]][kind].add(person)
+                group = mapping.get(person)
+                if group in LABOR_GROUPS:
+                    bucket["group_%s_rows" % group] += 1
+                point = _parse_dt(raw)
+                if point is not None:
+                    points.append(point)
+            points.sort()
+            item[kind + "_hours"] = round(work_minutes(points, gap_cap, breaks) / 60.0, 4)
+            kind_rows += item[kind + "_rows"]
+            kind_people.add(person)
+        role_stats[kind] = {
+            "rows": kind_rows, "groups": 0,
+            "people": len(kind_people),
+            "amount": round(sum(i.get(kind + "_amount") or 0 for i in people.values()), 2),
+        }
 
     for hour, bucket in hourly.items():
         sets = hourly_people.get(hour) or {}
-        bucket["pick_people"] = len(sets.get("pick") or ())
-        bucket["check_people"] = len(sets.get("check") or ())
+        for kind in WORK_KINDS:
+            bucket[kind + "_people"] = len(sets.get(kind) or ())
 
     adjust = {}
     for row in conn.execute(
@@ -822,48 +1087,48 @@ def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True):
     ):
         adjust[(row["person"], row["role"])] = float(row["hours"])
 
+    if include_all:
+        # 人员明细页要看到名单内「当天没有作业行」的人；只补名单内人员，避免把
+        # 全公司历史人名都列出来。
+        for person in (allowed if allowed is not None else []):
+            slot(person)
+        for person, _role in list(adjust):
+            if allowed_set is None or person in allowed_set:
+                slot(person)
+
     result = []
     for item in people.values():
-        for role in ("pick", "check"):
-            rows_count = item[role + "_rows"]
-            auto = item[role + "_hours"]
-            adjusted = adjust.get((item["person"], role))
-            if adjusted is None:
+        for kind in WORK_KINDS:
+            auto = item.get(kind + "_hours") or 0.0
+            item[kind + "_hours_auto"] = round(auto, 2)
+            adjusted = adjust.get((item["person"], kind))
+            if adjusted is None and kind in ("pick", "check"):
+                # 老数据的 role='all' 只覆盖拣货/复核，不扩散到收货/上架
                 adjusted = adjust.get((item["person"], "all"))
-            used = adjusted if adjusted is not None else auto
-            item[role + "_adjusted"] = adjusted
-            item[role + "_hours_auto"] = round(auto, 2)
-            item[role + "_hours"] = round(used, 2)
-            item[role + "_rate"] = (
-                round(rows_count / used, 1) if used and used > 0 and rows_count else None
-            )
-        item["rows"] = item["pick_rows"] + item["check_rows"]
-        item["amount"] = round(item["pick_amount"] + item["check_amount"], 2)
+            item[kind + "_adjusted"] = adjusted is not None
+            if adjusted is not None:
+                item[kind + "_hours"] = adjusted
+        item["amount"] = round(
+            sum(item.get(kind + "_amount") or 0 for kind in WORK_KINDS), 2
+        )
+        _labor_finish_person(item)
         result.append(item)
-    result.sort(key=lambda x: (x["rows"], x["check_rows"], x["pick_rows"]), reverse=True)
+    result.sort(key=lambda x: (x["rows_total"], x["check_rows"], x["pick_rows"]), reverse=True)
 
-    ungrouped_union = ungrouped_people["pick"] | ungrouped_people["check"]
-    totals = {
-        "people": len(result),
-        "rows": sum(item["rows"] for item in result),
-        "pick_rows": role_stats["pick"]["rows"],
-        "check_rows": role_stats["check"]["rows"],
-        "pick_groups": role_stats["pick"]["groups"],
-        "check_groups": role_stats["check"]["groups"],
-        "pick_people": role_stats["pick"]["people"],
-        "check_people": role_stats["check"]["people"],
-        "pick_hours": round(sum(item["pick_hours"] for item in result), 2),
-        "check_hours": round(sum(item["check_hours"] for item in result), 2),
-        "pick_amount": role_stats["pick"]["amount"],
-        "check_amount": role_stats["check"]["amount"],
-        "amount": round(role_stats["pick"]["amount"] + role_stats["check"]["amount"], 2),
-    }
-    totals["pick_rate"] = (
-        round(totals["pick_rows"] / totals["pick_hours"], 1) if totals["pick_hours"] else None
-    )
-    totals["check_rate"] = (
-        round(totals["check_rows"] / totals["check_hours"], 1) if totals["check_hours"] else None
-    )
+    totals = _labor_totals(result)
+    # 组数沿用旧口径：按角色统计当天出现过的订单组号，而不是把人头上的组数相加。
+    totals["pick_groups"] = len(role_group_sets.get("pick") or ())
+    totals["check_groups"] = len(role_group_sets.get("check") or ())
+    totals["receive_groups"] = 0
+    totals["putaway_groups"] = 0
+    ungrouped_union = set().union(*(ungrouped_people[kind] for kind in WORK_KINDS))
+    ungrouped_payload = {"people": len(ungrouped_union)}
+    for kind in WORK_KINDS:
+        ungrouped_payload[kind] = {
+            "people": len(ungrouped_people[kind]),
+            "rows": ungrouped_rows[kind],
+            "amount": round(ungrouped_amount[kind] / 10000.0, 2),
+        }
 
     hourly_list = [hourly[h] for h in sorted(hourly)]
     return {
@@ -872,19 +1137,9 @@ def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True):
         "rows": result,
         "totals": totals,
         "hourly": hourly_list,
-        "roster": {
-            "configured": configured,
-            "pick": sum(1 for g in mapping.values() if g == "pick"),
-            "check": sum(1 for g in mapping.values() if g == "check"),
-            "size": len(mapping),
-        },
-        "ungrouped": {
-            "people": len(ungrouped_union),
-            "pick": {"people": len(ungrouped_people["pick"]), "rows": ungrouped_rows["pick"],
-                     "amount": round(ungrouped_amount["pick"] / 10000.0, 2)},
-            "check": {"people": len(ungrouped_people["check"]), "rows": ungrouped_rows["check"],
-                      "amount": round(ungrouped_amount["check"] / 10000.0, 2)},
-        },
+        "roster": _labor_roster_payload(mapping),
+        "ungrouped": ungrouped_payload,
+        "include_all": bool(include_all),
     }
 
 
@@ -893,16 +1148,19 @@ def labor_archive_rows(conn, biz_date, user_id=None):
     data = labor_stats(conn, biz_date, user_id, apply_roster=False)
     rows = []
     for item in data["rows"]:
-        for role in ("pick", "check"):
+        for role in WORK_KINDS:
+            if not item.get(role + "_rows") and not item.get(role + "_hours"):
+                continue
             rows.append(
                 {
                     "person": item["person"],
                     "role": role,
                     "rows": item[role + "_rows"],
-                    "groups": item[role + "_groups"],
+                    "groups": item.get(role + "_groups") or 0,
                     "hours_auto": item[role + "_hours_auto"],
                     "hours_used": item[role + "_hours"],
                     "rate": item[role + "_rate"],
+                    "amount": item.get(role + "_amount") or 0.0,
                 }
             )
     return rows
@@ -918,60 +1176,37 @@ def labor_archive_stats(conn, biz_date, roster=None, apply_roster=True):
     raw_rows = labor_archive_get(conn, biz_date)
     people = {}
     meta = raw_rows[0]["archived_at"] if raw_rows else None
-    ungrouped = {"pick": {"people": set(), "rows": 0}, "check": {"people": set(), "rows": 0}}
+    ungrouped = {
+        role: {"people": set(), "rows": 0, "amount": 0.0} for role in WORK_KINDS
+    }
     for row in raw_rows:
         role = row["role"]
-        if role not in ("pick", "check"):
+        if role not in WORK_KINDS:
             continue
+        amount = float(row.get("amount") or 0) if "amount" in row.keys() else 0.0
         group = mapping.get(row["person"])
         if apply_roster and configured and not group:
             ungrouped[role]["people"].add(row["person"])
             ungrouped[role]["rows"] += row["rows"] or 0
+            ungrouped[role]["amount"] += amount
             continue
         item = people.setdefault(
             row["person"],
-            {
-                "person": row["person"],
-                "group": group,
-                "pick_rows": 0, "pick_groups": 0, "pick_hours": 0.0, "pick_amount": 0.0,
-                "pick_hours_auto": 0.0, "pick_adjusted": None, "pick_rate": None,
-                "check_rows": 0, "check_groups": 0, "check_hours": 0.0, "check_amount": 0.0,
-                "check_hours_auto": 0.0, "check_adjusted": None, "check_rate": None,
-            },
+            _labor_person_slot(row["person"], group),
         )
         item[role + "_rows"] = row["rows"] or 0
         item[role + "_groups"] = row["groups"] or 0
         item[role + "_hours"] = row["hours_used"] or 0
         item[role + "_hours_auto"] = row["hours_auto"] or 0
         item[role + "_rate"] = row["rate"]
+        if role in ("pick", "check", "receive", "putaway"):
+            item[role + "_amount"] = round(amount, 2)
     result = sorted(
-        people.values(), key=lambda x: (x["pick_rows"] + x["check_rows"]), reverse=True
+        people.values(), key=lambda x: (x["rows_total"], x["check_rows"], x["pick_rows"]), reverse=True
     )
     for item in result:
-        item["rows"] = item["pick_rows"] + item["check_rows"]
-        item["amount"] = 0.0
-    totals = {
-        "people": len(result),
-        "rows": sum(item["rows"] for item in result),
-        "pick_rows": sum(item["pick_rows"] for item in result),
-        "check_rows": sum(item["check_rows"] for item in result),
-        "pick_groups": sum(item["pick_groups"] for item in result),
-        "check_groups": sum(item["check_groups"] for item in result),
-        "pick_people": sum(1 for item in result if item["pick_rows"]),
-        "check_people": sum(1 for item in result if item["check_rows"]),
-        "pick_hours": round(sum(item["pick_hours"] for item in result), 2),
-        "check_hours": round(sum(item["check_hours"] for item in result), 2),
-        "pick_amount": 0.0,
-        "check_amount": 0.0,
-        "amount": 0.0,
-    }
-    totals["pick_rate"] = (
-        round(totals["pick_rows"] / totals["pick_hours"], 1) if totals["pick_hours"] else None
-    )
-    totals["check_rate"] = (
-        round(totals["check_rows"] / totals["check_hours"], 1) if totals["check_hours"] else None
-    )
-    union = ungrouped["pick"]["people"] | ungrouped["check"]["people"]
+        _labor_finish_person(item)
+    totals = _labor_totals(result)
     return {
         "biz_date": biz_date,
         "date": biz_date,
@@ -981,16 +1216,19 @@ def labor_archive_stats(conn, biz_date, roster=None, apply_roster=True):
         "totals": totals,
         "archived_at": meta,
         "archived_rows": len(raw_rows),
-        "roster": {
-            "configured": configured,
-            "pick": sum(1 for g in mapping.values() if g == "pick"),
-            "check": sum(1 for g in mapping.values() if g == "check"),
-            "size": len(mapping),
-        },
+        "roster": _labor_roster_payload(mapping),
         "ungrouped": {
-            "people": len(union),
-            "pick": {"people": len(ungrouped["pick"]["people"]), "rows": ungrouped["pick"]["rows"]},
-            "check": {"people": len(ungrouped["check"]["people"]), "rows": ungrouped["check"]["rows"]},
+            "people": len(set().union(*(ungrouped[r]["people"] for r in WORK_KINDS))),
+            "pick": {"people": len(ungrouped["pick"]["people"]), "rows": ungrouped["pick"]["rows"],
+                     "amount": round(ungrouped["pick"]["amount"], 2)},
+            "check": {"people": len(ungrouped["check"]["people"]), "rows": ungrouped["check"]["rows"],
+                      "amount": round(ungrouped["check"]["amount"], 2)},
+            "receive": {"people": len(ungrouped["receive"]["people"]),
+                        "rows": ungrouped["receive"]["rows"],
+                        "amount": round(ungrouped["receive"]["amount"], 2)},
+            "putaway": {"people": len(ungrouped["putaway"]["people"]),
+                        "rows": ungrouped["putaway"]["rows"],
+                        "amount": round(ungrouped["putaway"]["amount"], 2)},
         },
     }
 
@@ -1124,84 +1362,140 @@ def _labor_records(conn, start, end, user_id=None):
                 points = []
             points.append(point)
         flush()
+
+    # 收货 / 上架：来自「收货上架跟踪」，行数按报表行数照算，工时与拣货/复核同口径
+    for role, person_col, time_col, date_col, qty_col in (
+        ("receive", "recv_person", "recv_time", "recv_date", "qty_recv"),
+        ("putaway", "put_person", "put_time", "put_date", "qty_put"),
+    ):
+        where = "%s BETWEEN ? AND ? AND TRIM(%s) <> ''" % (date_col, person_col)
+        params_in = [start_s, end_s]
+        for row in conn.execute(
+            "SELECT l.%s AS day, TRIM(l.%s) AS person, COUNT(*) AS rows, "
+            "COALESCE(SUM(COALESCE(l.%s, 0) * COALESCE(p.price, 0)), 0) AS amount "
+            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE l.%s GROUP BY day, person"
+            % (date_col, person_col, qty_col, where),
+            params_in,
+        ):
+            person = str(row["person"] or "").strip()
+            if not person:
+                continue
+            records[(row["day"], person, role)] = {
+                "day": row["day"], "person": person, "role": role,
+                "rows": int(row["rows"] or 0), "hours": 0.0,
+                "amount": round(float(row["amount"] or 0), 2),
+            }
+
+        current_key, points = None, []
+
+        def flush_inbound(key, pts):
+            rec = records.get(key)
+            if rec is not None:
+                minutes = work_minutes(pts, gap_cap, breaks_for(key[0]))
+                rec["hours"] = round(minutes / 60.0, 4)
+
+        for row in conn.execute(
+            "SELECT %s AS day, TRIM(%s) AS person, %s AS t FROM inbound_lines "
+            "WHERE %s ORDER BY person, day, t" % (date_col, person_col, time_col, where),
+            params_in,
+        ):
+            point = _parse_dt(row["t"])
+            if point is None:
+                continue
+            key = (row["day"], row["person"], role)
+            if key != current_key:
+                if current_key is not None:
+                    flush_inbound(current_key, points)
+                current_key, points = key, []
+            points.append(point)
+        if current_key is not None:
+            flush_inbound(current_key, points)
     return list(records.values())
 
 
 def _labor_new_group():
-    return {
-        "people": set(), "days": set(),
-        "rows": 0, "pick_rows": 0, "check_rows": 0,
-        "hours": 0.0, "pick_hours": 0.0, "check_hours": 0.0,
-        "amount": 0.0, "pick_amount": 0.0, "check_amount": 0.0,
-    }
+    data = {"people": set(), "days": set(), "amount": 0.0}
+    for kind in WORK_KINDS:
+        data[kind + "_rows"] = 0
+        data[kind + "_hours"] = 0.0
+        data[kind + "_amount"] = 0.0
+    data["rows"] = 0
+    data["hours"] = 0.0
+    data["rows_total"] = 0
+    data["hours_total"] = 0.0
+    return data
 
 
 def _labor_new_daily():
-    return {"rows": 0, "pick_rows": 0, "check_rows": 0, "amount": 0.0}
+    data = {"rows": 0, "amount": 0.0}
+    for kind in WORK_KINDS:
+        data[kind + "_rows"] = 0
+    return data
+
+
+def _labor_sum_kinds(data):
+    """把四种作业的行数/工时汇总到「合计」字段。"""
+    data["rows_total"] = sum(data.get(kind + "_rows") or 0 for kind in WORK_KINDS)
+    data["hours_total"] = sum(data.get(kind + "_hours") or 0.0 for kind in WORK_KINDS)
+    data["rows"] = data["rows_total"]
+    data["hours"] = data["hours_total"]
+    return data
 
 
 def _labor_aggregate(records, start_s, end_s, mapping):
-    groups = {"pick": _labor_new_group(), "check": _labor_new_group()}
+    groups = {group: _labor_new_group() for group in LABOR_GROUPS}
     people = {}
     daily = {}
-    ungrouped = {"people": set(), "pick_rows": 0, "check_rows": 0, "amount": 0.0}
+    ungrouped = {"people": set(), "amount": 0.0}
+    for kind in WORK_KINDS:
+        ungrouped[kind + "_rows"] = 0
+        ungrouped[kind + "_amount"] = 0.0
     for rec in records:
         if rec["day"] < start_s or rec["day"] > end_s:
             continue
+        role = rec["role"] if rec["role"] in WORK_KINDS else "pick"
         group = mapping.get(rec["person"])
         if not group:
             ungrouped["people"].add(rec["person"])
             ungrouped["amount"] += rec["amount"]
-            if rec["role"] == "pick":
-                ungrouped["pick_rows"] += rec["rows"]
-            else:
-                ungrouped["check_rows"] += rec["rows"]
+            ungrouped[role + "_rows"] += rec["rows"]
+            ungrouped[role + "_amount"] += rec["amount"]
             continue
         G = groups[group]
         G["people"].add(rec["person"])
         G["days"].add(rec["day"])
-        G["rows"] += rec["rows"]
-        G["hours"] += rec["hours"]
+        G[role + "_rows"] += rec["rows"]
+        G[role + "_hours"] += rec["hours"]
+        G[role + "_amount"] += rec["amount"]
         G["amount"] += rec["amount"]
-        if rec["role"] == "pick":
-            G["pick_rows"] += rec["rows"]
-            G["pick_hours"] += rec["hours"]
-            G["pick_amount"] += rec["amount"]
-        else:
-            G["check_rows"] += rec["rows"]
-            G["check_hours"] += rec["hours"]
-            G["check_amount"] += rec["amount"]
         P = people.setdefault(
             rec["person"],
             {
-                "person": rec["person"], "group": group,
-                "days": set(), "rows": 0, "hours": 0.0, "amount": 0.0,
-                "pick_rows": 0, "pick_hours": 0.0, "pick_amount": 0.0,
-                "check_rows": 0, "check_hours": 0.0, "check_amount": 0.0,
+                "person": rec["person"], "group": group, "days": set(),
+                "amount": 0.0,
+                **{k + "_rows": 0 for k in WORK_KINDS},
+                **{k + "_hours": 0.0 for k in WORK_KINDS},
+                **{k + "_amount": 0.0 for k in WORK_KINDS},
             },
         )
         P["days"].add(rec["day"])
-        P["rows"] += rec["rows"]
-        P["hours"] += rec["hours"]
+        P[role + "_rows"] += rec["rows"]
+        P[role + "_hours"] += rec["hours"]
+        P[role + "_amount"] += rec["amount"]
         P["amount"] += rec["amount"]
-        if rec["role"] == "pick":
-            P["pick_rows"] += rec["rows"]
-            P["pick_hours"] += rec["hours"]
-            P["pick_amount"] += rec["amount"]
-        else:
-            P["check_rows"] += rec["rows"]
-            P["check_hours"] += rec["hours"]
-            P["check_amount"] += rec["amount"]
         D = daily.setdefault(
-            rec["day"], {"date": rec["day"], "pick": _labor_new_daily(), "check": _labor_new_daily()}
+            rec["day"],
+            {"date": rec["day"], **{g: _labor_new_daily() for g in LABOR_GROUPS}},
         )
         S = D[group]
         S["rows"] += rec["rows"]
+        S[role + "_rows"] += rec["rows"]
         S["amount"] += rec["amount"]
-        if rec["role"] == "pick":
-            S["pick_rows"] += rec["rows"]
-        else:
-            S["check_rows"] += rec["rows"]
+    for G in groups.values():
+        _labor_sum_kinds(G)
+    for P in people.values():
+        _labor_sum_kinds(P)
     return groups, list(people.values()), [daily[k] for k in sorted(daily)], ungrouped
 
 
@@ -1212,78 +1506,118 @@ def _labor_person_rate(rows, hours):
 
 
 def _labor_group_payload(group):
-    hours = round(group["hours"], 2)
-    return {
+    hours = round(group["hours_total"], 2)
+    rows = group["rows_total"]
+    payload = {
         "people": len(group["people"]),
         "days": len(group["days"]),
-        "rows": group["rows"],
-        "pick_rows": group["pick_rows"],
-        "check_rows": group["check_rows"],
+        "rows": rows,
         "hours": hours,
-        "pick_hours": round(group["pick_hours"], 2),
-        "check_hours": round(group["check_hours"], 2),
-        "amount": round(group["amount"], 2),
-        "pick_amount": round(group["pick_amount"], 2),
-        "check_amount": round(group["check_amount"], 2),
-        "rate": round(group["rows"] / hours, 1) if hours > 0 and group["rows"] else None,
-        "avg_daily": round(group["rows"] / len(group["days"]), 1) if group["days"] else 0.0,
+        "amount": round(group["amount"] / 10000.0, 2),
+        "rate": round(rows / hours, 1) if hours > 0 and rows else None,
+        "avg_daily": round(rows / len(group["days"]), 1) if group["days"] else 0.0,
     }
+    for kind in WORK_KINDS:
+        payload[kind + "_rows"] = group.get(kind + "_rows") or 0
+        payload[kind + "_hours"] = round(group.get(kind + "_hours") or 0.0, 2)
+        payload[kind + "_amount"] = round((group.get(kind + "_amount") or 0.0) / 10000.0, 2)
+    payload["pick_check_amount"] = round(
+        payload["pick_amount"] + payload["check_amount"], 2
+    )
+    return payload
 
 
 def _labor_person_payload(person):
-    return {
+    rows = person["rows_total"]
+    hours = round(person["hours_total"], 2)
+    payload = {
         "person": person["person"],
         "group": person["group"],
-        "pick_rows": person["pick_rows"],
-        "pick_hours": round(person["pick_hours"], 2),
-        "pick_rate": _labor_person_rate(person["pick_rows"], person["pick_hours"]),
-        "pick_amount": round(person["pick_amount"], 2),
-        "check_rows": person["check_rows"],
-        "check_hours": round(person["check_hours"], 2),
-        "check_rate": _labor_person_rate(person["check_rows"], person["check_hours"]),
-        "check_amount": round(person["check_amount"], 2),
         "days": len(person["days"]),
-        "rows": person["rows"],
-        "hours": round(person["hours"], 2),
-        "rate": _labor_person_rate(person["rows"], person["hours"]),
-        "amount": round(person["amount"], 2),
+        "rows": rows,
+        "hours": hours,
+        "rate": _labor_person_rate(rows, person["hours_total"]),
+        "amount": round(person["amount"] / 10000.0, 2),
     }
+    for kind in WORK_KINDS:
+        kind_rows = person.get(kind + "_rows") or 0
+        kind_hours = person.get(kind + "_hours") or 0.0
+        payload[kind + "_rows"] = kind_rows
+        payload[kind + "_hours"] = round(kind_hours, 2)
+        payload[kind + "_rate"] = _labor_person_rate(kind_rows, kind_hours)
+        payload[kind + "_amount"] = round((person.get(kind + "_amount") or 0.0) / 10000.0, 2)
+    payload["pick_check_amount"] = round(
+        payload["pick_amount"] + payload["check_amount"], 2
+    )
+    return payload
 
 
 def _labor_daily_payload(day):
-    return {
-        "date": day["date"],
-        "pick": {k: (round(v, 2) if k == "amount" else v) for k, v in day["pick"].items()},
-        "check": {k: (round(v, 2) if k == "amount" else v) for k, v in day["check"].items()},
-    }
+    payload = {"date": day["date"]}
+    for group in LABOR_GROUPS:
+        data = day.get(group) or _labor_new_daily()
+        item = {"rows": data["rows"], "amount": round(data["amount"] / 10000.0, 2)}
+        for kind in WORK_KINDS:
+            item[kind + "_rows"] = data.get(kind + "_rows") or 0
+        payload[group] = item
+    return payload
 
 
 def _labor_hide_amounts(payload):
     """无金额权限时把金额字段置 None（前端统一隐藏）。"""
+    amount_keys = (
+        "amount", "pick_amount", "check_amount", "receive_amount",
+        "putaway_amount", "pick_check_amount",
+    )
+
+    def hide(item):
+        for key in amount_keys:
+            if key in item:
+                item[key] = None
+
     for group in (payload.get("groups") or {}).values():
-        for key in ("amount", "pick_amount", "check_amount"):
-            group[key] = None
+        hide(group)
     for group in (payload.get("prev", {}).get("groups") or {}).values():
-        for key in ("amount", "pick_amount", "check_amount"):
-            group[key] = None
+        hide(group)
     for person in payload.get("people") or []:
-        for key in ("amount", "pick_amount", "check_amount"):
-            person[key] = None
+        hide(person)
     for day in payload.get("daily") or []:
-        for role in ("pick", "check"):
-            day[role]["amount"] = None
+        for group in LABOR_GROUPS:
+            day[group]["amount"] = None
     for strip in payload.get("strip") or []:
         for group in (strip.get("groups") or {}).values():
-            for key in ("amount", "pick_amount", "check_amount"):
-                group[key] = None
+            hide(group)
     if payload.get("totals"):
-        payload["totals"]["amount"] = None
-    if payload.get("ungrouped"):
-        payload["ungrouped"]["amount"] = None
+        hide(payload["totals"])
+    ungrouped = payload.get("ungrouped")
+    if isinstance(ungrouped, dict):
+        ungrouped["amount"] = None
+        for kind in WORK_KINDS:
+            if isinstance(ungrouped.get(kind), dict):
+                ungrouped[kind]["amount"] = None
     payload["with_amount"] = False
 
 
 def labor_summary(conn, anchor, period="week", offset=0, user_id=None, with_amount=True):
+    """周 / 月 / 季度的组工作量汇总（按当前发运明细实时计算，含金额）。
+
+    结果按「锚点 + 周期 + 偏移 + 数据范围 + 数据版本」缓存 30 秒：汇总页的周/月/季
+    三条趋势和各 KPI 组件反复要同一份区间数据，一次计算（原来 1.2s）够用一阵。
+    """
+    key = (
+        "labor_summary", anchor, period, offset, user_id, bool(with_amount),
+        _roster_signature(conn), db.get_version(conn),
+    )
+    return _LABOR_SUMMARY_CACHE.get_or_compute(
+        key,
+        lambda: _labor_summary_uncached(
+            conn, anchor, period, offset, user_id, with_amount
+        ),
+        copy_value=True,
+    )
+
+
+def _labor_summary_uncached(conn, anchor, period="week", offset=0, user_id=None, with_amount=True):
     """周 / 月 / 季度的组工作量汇总（按当前发运明细实时计算，含金额）。"""
     period = period if period in ("week", "month", "quarter") else "week"
     try:
@@ -1334,28 +1668,45 @@ def labor_summary(conn, anchor, period="week", offset=0, user_id=None, with_amou
                 "label": _labor_period_label(s, e, p),
                 "start": s.isoformat(),
                 "end": e.isoformat(),
-                "groups": {
-                    "pick": _labor_group_payload(gg["pick"]),
-                    "check": _labor_group_payload(gg["check"]),
-                },
+                "groups": {group: _labor_group_payload(gg[group]) for group in LABOR_GROUPS},
             }
         )
 
-    groups = {
-        "pick": _labor_group_payload(g_cur["pick"]),
-        "check": _labor_group_payload(g_cur["check"]),
-    }
-    prev_groups = {
-        "pick": _labor_group_payload(g_prev["pick"]),
-        "check": _labor_group_payload(g_prev["check"]),
-    }
+    groups = {group: _labor_group_payload(g_cur[group]) for group in LABOR_GROUPS}
+    prev_groups = {group: _labor_group_payload(g_prev[group]) for group in LABOR_GROUPS}
     people = [_labor_person_payload(p) for p in p_cur]
-    people.sort(key=lambda x: (0 if x["group"] == "pick" else 1, -x["rows"], x["person"]))
+    people.sort(
+        key=lambda x: (
+            LABOR_GROUPS.index(x["group"]) if x["group"] in LABOR_GROUPS else 9,
+            -x["rows"],
+            x["person"],
+        )
+    )
     daily = [_labor_daily_payload(d) for d in d_cur]
-    total_rows = groups["pick"]["rows"] + groups["check"]["rows"]
-    total_hours = groups["pick"]["hours"] + groups["check"]["hours"]
-    total_amount = groups["pick"]["amount"] + groups["check"]["amount"]
-    total_people = len(g_cur["pick"]["people"] | g_cur["check"]["people"])
+    group_values = list(groups.values())
+    total_rows = sum(g["rows"] for g in group_values)
+    total_hours = round(sum(g["hours"] for g in group_values), 2)
+    total_amount = round(sum(g["amount"] or 0 for g in group_values), 2)
+    people_union = set()
+    for group in LABOR_GROUPS:
+        people_union |= g_cur[group]["people"]
+    totals = {
+        "people": len(people_union),
+        "rows": total_rows,
+        "hours": total_hours,
+        "amount": total_amount,
+        "rate": round(total_rows / total_hours, 1) if total_hours > 0 and total_rows else None,
+    }
+    for kind in WORK_KINDS:
+        totals[kind + "_rows"] = sum(g[kind + "_rows"] for g in group_values)
+        totals[kind + "_hours"] = round(sum(g[kind + "_hours"] for g in group_values), 2)
+        totals[kind + "_amount"] = round(
+            sum(g[kind + "_amount"] or 0 for g in group_values), 2
+        )
+    totals["pick_check_rows"] = totals["pick_rows"] + totals["check_rows"]
+    totals["pick_check_amount"] = round(
+        totals["pick_amount"] + totals["check_amount"], 2
+    )
     payload = {
         "configured": True,
         "period": period,
@@ -1374,29 +1725,20 @@ def labor_summary(conn, anchor, period="week", offset=0, user_id=None, with_amou
         },
         "groups": groups,
         "prev": {"groups": prev_groups},
-        "totals": {
-            "people": total_people,
-            "rows": total_rows,
-            "pick_rows": groups["pick"]["pick_rows"] + groups["check"]["pick_rows"],
-            "check_rows": groups["pick"]["check_rows"] + groups["check"]["check_rows"],
-            "hours": round(total_hours, 2),
-            "amount": round(total_amount, 2),
-            "rate": round(total_rows / total_hours, 1) if total_hours > 0 and total_rows else None,
-        },
+        "totals": totals,
         "people": people,
         "daily": daily,
         "strip": strips,
-        "roster": {
-            "configured": True,
-            "pick": sum(1 for g in mapping.values() if g == "pick"),
-            "check": sum(1 for g in mapping.values() if g == "check"),
-            "size": len(mapping),
-        },
+        "roster": _labor_roster_payload(mapping),
         "ungrouped": {
             "people": len(u_cur["people"]),
-            "pick_rows": u_cur["pick_rows"],
-            "check_rows": u_cur["check_rows"],
-            "amount": round(u_cur["amount"], 2),
+            "pick_rows": u_cur.get("pick_rows") or 0,
+            "check_rows": u_cur.get("check_rows") or 0,
+            "receive_rows": u_cur.get("receive_rows") or 0,
+            "putaway_rows": u_cur.get("putaway_rows") or 0,
+            "amount": round(u_cur["amount"] / 10000.0, 2),
+            "receive_amount": round((u_cur.get("receive_amount") or 0) / 10000.0, 2),
+            "putaway_amount": round((u_cur.get("putaway_amount") or 0) / 10000.0, 2),
         },
         "coverage": {
             "days": len(daily),
@@ -1410,7 +1752,17 @@ def labor_summary(conn, anchor, period="week", offset=0, user_id=None, with_amou
 
 
 def previous_labor_date(conn, biz_date):
-    """该作业日期之前最近一个有作业记录的日期（用于“较上一作业日”）。"""
+    """该作业日期之前最近一个有作业记录的日期（用于“较上一作业日”）。
+
+    结果按「基准日 + 数据版本」缓存 60 秒：人效页每个“较上一作业日”的 KPI 都会要它。
+    """
+    key = ("prev_labor_date", biz_date, db.get_version(conn))
+    return _PREV_DATE_CACHE.get_or_compute(
+        key, lambda: _previous_labor_date_uncached(conn, biz_date)
+    )
+
+
+def _previous_labor_date_uncached(conn, biz_date):
     row = conn.execute(
         """
         SELECT MAX(d) AS d FROM (

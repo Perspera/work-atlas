@@ -411,12 +411,17 @@ CREATE TABLE IF NOT EXISTS labor_adjust (
 CREATE TABLE IF NOT EXISTS labor_archive (
   biz_date TEXT NOT NULL,
   person TEXT NOT NULL,
-  role TEXT NOT NULL,                 -- pick | check
+  role TEXT NOT NULL,                 -- pick | check | receive | putaway
   rows INTEGER DEFAULT 0,
   groups INTEGER DEFAULT 0,
   hours_auto REAL DEFAULT 0,
   hours_used REAL DEFAULT 0,
   rate REAL,
+  pick_amount REAL DEFAULT 0,         -- 金额单位：元（展示时换算万元）
+  check_amount REAL DEFAULT 0,
+  receive_amount REAL DEFAULT 0,
+  putaway_amount REAL DEFAULT 0,
+  amount REAL DEFAULT 0,
   archived_at TEXT,
   archived_by INTEGER,
   PRIMARY KEY (biz_date, person, role)
@@ -433,15 +438,64 @@ CREATE TABLE IF NOT EXISTS work_breaks (
   updated_at TEXT
 );
 
--- 人工作业量人员分组：一人只能归一个组（pick=拣货组 / check=复核组）
+-- 人工作业量人员分组：一人只能归一个组（pick=拣货组 / check=复核组 / receive=收货组 / flexible=机动组）
 CREATE TABLE IF NOT EXISTS labor_group_members (
-  person TEXT PRIMARY KEY,           -- 与 ship_lines 的拣货人/复核人一致
-  group_key TEXT NOT NULL,           -- pick | check
+  person TEXT PRIMARY KEY,           -- 与 ship_lines / inbound_lines 的作业人一致
+  group_key TEXT NOT NULL,           -- pick | check | receive | flexible
   note TEXT,
   created_by INTEGER,
   created_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_labor_group_members_group ON labor_group_members(group_key);
+
+-- 人工作业量备注：按 日期 × 人 一格，只做手工说明，不参与计算
+CREATE TABLE IF NOT EXISTS labor_remarks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  biz_date TEXT NOT NULL,
+  person TEXT NOT NULL,
+  note TEXT,
+  updated_by INTEGER,
+  updated_at TEXT,
+  UNIQUE(biz_date, person)
+);
+
+-- 入库收货/上架跟踪：一行 = 收货单的一个备件行（同一行同时带收货与上架两段）
+CREATE TABLE IF NOT EXISTS inbound_lines (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  src_file_id INTEGER DEFAULT 0,
+  recv_no TEXT,                      -- 收货单号
+  batch_no TEXT,                     -- 批次号
+  part_code TEXT,                    -- 备件编码
+  part_name TEXT,                    -- 备件名称
+  lpn TEXT,                          -- lpn
+  erp_wh TEXT,                       -- erp仓库名称（虚拟库拆行靠它区分）
+  order_type TEXT,                   -- 订单类型
+  qty_recv REAL DEFAULT 0,           -- 收货量
+  qty_put REAL DEFAULT 0,            -- 上架量
+  recv_person TEXT,                  -- 收货人（直发库为空）
+  recv_time TEXT,                    -- 收货日期（datetime）
+  recv_date TEXT,                    -- 收货日期（YYYY-MM-DD，查统计用）
+  put_person TEXT,                   -- 上架人（直发库为空）
+  put_time TEXT,                     -- 上架时间（datetime）
+  put_date TEXT,                     -- 上架日期（YYYY-MM-DD，查统计用）
+  put_location TEXT,                 -- 上架库位
+  pms_no TEXT,                       -- pms单号
+  erp_status TEXT,                   -- erp回传状态
+  line_key TEXT UNIQUE               -- 同一物理行的稳定指纹，重复下载 UPSERT
+);
+CREATE INDEX IF NOT EXISTS ix_inbound_recv ON inbound_lines(recv_date);
+CREATE INDEX IF NOT EXISTS ix_inbound_put ON inbound_lines(put_date);
+CREATE INDEX IF NOT EXISTS ix_inbound_recv_person ON inbound_lines(recv_person);
+CREATE INDEX IF NOT EXISTS ix_inbound_put_person ON inbound_lines(put_person);
+
+-- 备件主数据：sku → 调拨价（用于收货/上架金额 = 数量 × 调拨价）
+CREATE TABLE IF NOT EXISTS part_master (
+  sku TEXT PRIMARY KEY,               -- 备件编码
+  part_name TEXT,                     -- 备件名称
+  price REAL NOT NULL DEFAULT 0,      -- 调拨价（元/件）
+  src_file_id INTEGER DEFAULT 0,
+  updated_at TEXT
+);
 
 -- 库区显示名：只影响展示，不参与分组/筛选口径
 CREATE TABLE IF NOT EXISTS zone_names (
@@ -700,6 +754,12 @@ def _migrate(conn):
     _ensure_column(conn, "ship_lines", "wave_person", "TEXT")
     _ensure_column(conn, "dashboards", "page_key", "TEXT")
     _ensure_column(conn, "users", "pwd_is_default", "INTEGER DEFAULT 0")
+    # 人工作业量归档：补「收货/上架」四类作业的金额列（老库升级）
+    _ensure_column(conn, "labor_archive", "pick_amount", "REAL DEFAULT 0")
+    _ensure_column(conn, "labor_archive", "check_amount", "REAL DEFAULT 0")
+    _ensure_column(conn, "labor_archive", "receive_amount", "REAL DEFAULT 0")
+    _ensure_column(conn, "labor_archive", "putaway_amount", "REAL DEFAULT 0")
+    _ensure_column(conn, "labor_archive", "amount", "REAL DEFAULT 0")
     # v18：dealers.xlsx 增加「动力电池」sheet，旧文件台账会因未变化跳过，强制重扫一次
     try:
         if get_meta(conn, "battery_dealer_import_v1") != "1":

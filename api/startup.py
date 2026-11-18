@@ -376,6 +376,111 @@ def ensure_page_layouts_v11(conn):
     db.set_meta(conn, "page_layout_version", "11")
 
 
+def ensure_page_layouts_v12(conn):
+    """v12：人工作业量页面补收货/上架金额组件，汇总页补收货/机动组金额组件。
+
+    只动公共页面布局（owner_user_id IS NULL），按组件 id 判重追加，不覆盖已有组件；
+    表格/周期图的 metrics 与模板取并集，保留管理员已有的指标顺序。
+    """
+    if _page_layout_version(conn) >= 12:
+        return 0
+    ensure_page_dashboards(conn)
+    targets = {
+        "labor": templates.PAGE_LABOR,
+        "labor_summary": templates.PAGE_LABOR_SUMMARY,
+    }
+    merge_metrics = {"pg-lb-table", "pg-ls-table", "pg-ls-period-rows", "pg-ls-period-amount"}
+    added_total = 0
+    for key, template in targets.items():
+        row = conn.execute(
+            "SELECT id, layout_json FROM dashboards WHERE page_key=? AND owner_user_id IS NULL",
+            (key,),
+        ).fetchone()
+        if not row:
+            continue
+        try:
+            layout = json.loads(row["layout_json"] or "{}")
+        except ValueError:
+            layout = {}
+        widgets = layout.get("widgets") or []
+        existing = {w.get("id") for w in widgets if isinstance(w, dict)}
+        template_by_id = {w.get("id"): w for w in template}
+        # 表格/周期图：指标并集（模板新增的收货/上架指标追加到末尾）
+        changed = False
+        for widget in widgets:
+            if not isinstance(widget, dict):
+                continue
+            widget_id = widget.get("id")
+            if widget_id not in merge_metrics:
+                continue
+            source = template_by_id.get(widget_id)
+            if not source:
+                continue
+            spec = widget.get("spec") or {}
+            current = spec.get("metrics") or []
+            wanted = (source.get("spec") or {}).get("metrics") or []
+            merged = list(current) + [m for m in wanted if m not in current]
+            if merged != current:
+                spec["metrics"] = merged
+                widget["spec"] = spec
+                changed = True
+        # 缺失组件：按模板的整体排布追加到现有布局下方
+        missing = [w for w in template if w.get("id") not in existing]
+        if missing:
+            bottom = max(
+                [int(w.get("y") or 0) + int(w.get("h") or 0) for w in widgets if isinstance(w, dict)]
+                or [0]
+            )
+            top = min(int(w.get("y") or 0) for w in missing)
+            shift = bottom - top
+            for source in missing:
+                item = dict(source)
+                item["y"] = int(source.get("y") or 0) + shift
+                widgets.append(item)
+                added_total += 1
+                changed = True
+        if changed:
+            layout["widgets"] = widgets
+            conn.execute(
+                "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+                (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+            )
+    db.set_meta(conn, "page_layout_version", "12")
+    return added_total
+
+
+NEW_PERMISSION_GRANTS = (
+    ("action.labor.remark", "action.labor.adjust"),
+    ("action.parts.import", "action.scan"),
+)
+
+
+def ensure_new_permissions(conn):
+    """把新权限点补给已经持有对应旧权限的组/用户（幂等；已有记录不覆盖）。"""
+    added = 0
+    for new_code, base_code in NEW_PERMISSION_GRANTS:
+        for table, owner in (("group_permissions", "group_id"), ("user_permissions", "user_id")):
+            rows = conn.execute(
+                "SELECT DISTINCT %s FROM %s WHERE perm_code=? AND effect='allow'" % (owner, table),
+                (base_code,),
+            ).fetchall()
+            for row in rows:
+                exists = conn.execute(
+                    "SELECT 1 FROM %s WHERE %s=? AND perm_code=?" % (table, owner),
+                    (row[0], new_code),
+                ).fetchone()
+                if exists:
+                    continue
+                conn.execute(
+                    "INSERT INTO %s(%s, perm_code, effect) VALUES(?,?,'allow')" % (table, owner),
+                    (row[0], new_code),
+                )
+                added += 1
+    if added:
+        conn.commit()
+    return added
+
+
 def _page_layout_version(conn):
     try:
         return int(db.get_meta(conn, "page_layout_version") or 0)

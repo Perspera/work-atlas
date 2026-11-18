@@ -32,9 +32,8 @@ class LaborMixin:
                 (date,),
             )
         }
-        meta = [
-            m for m in rules.labor_archive_dates(self.conn) if m["biz_date"] == date
-        ]
+        archive_dates = rules.labor_archive_dates(self.conn)
+        meta = [m for m in archive_dates if m["biz_date"] == date]
         self.json_out(
             {
                 **data,
@@ -43,7 +42,7 @@ class LaborMixin:
                 "archived": bool(meta),
                 "archived_at": meta[0]["archived_at"] if meta else None,
                 "archived_rows": meta[0]["rows"] if meta else 0,
-                "archive_dates": rules.labor_archive_dates(self.conn),
+                "archive_dates": archive_dates,
                 "can_adjust": "action.labor.adjust" in self.perms,
                 "can_archive": "action.labor.archive" in self.perms,
                 "can_settings": "action.labor.settings" in self.perms,
@@ -83,7 +82,8 @@ class LaborMixin:
                 "SELECT person, created_at FROM labor_group_members"
             )
         }
-        payload = {"pick": [], "check": [], "candidates": rules.labor_person_candidates(self.conn)}
+        payload = {group: [] for group in rules.LABOR_GROUPS}
+        payload["candidates"] = rules.labor_person_candidates(self.conn)
         for person, group in mapping.items():
             payload[group].append({"person": person, "added_at": added.get(person) or ""})
         payload["configured"] = configured
@@ -99,7 +99,7 @@ class LaborMixin:
             raise ApiError(400, str(exc))
         db.audit(
             self.conn, self.user, self.client_ip(), "labor.groups", "",
-            "pick=%s check=%s" % (counts["pick"], counts["check"]),
+            " / ".join("%s=%s" % (group, counts[group]) for group in rules.LABOR_GROUPS),
         )
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
@@ -198,7 +198,7 @@ class LaborMixin:
         date = (body.get("date") or db.today_str()).strip()
         person = (body.get("person") or "").strip()
         role = (body.get("role") or "all").strip()
-        if role not in ("pick", "check", "all"):
+        if role not in ("pick", "check", "receive", "putaway", "all"):
             role = "all"
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date) or not person:
             raise ApiError(400, "参数不完整")
@@ -230,6 +230,75 @@ class LaborMixin:
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
+
+    def api_labor_detail(self, _match, query):
+        """人员明细与工时：名单内全部人员（含当天无作业的人）+ 校正 + 备注。"""
+        self.require("page.labor")
+        date = (query.get("date") or [""])[0].strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            date = rules.default_biz_date(self.conn)
+        data = rules.labor_stats(self.conn, date, self.user["id"], include_all=True)
+        if not self.with_amount():
+            amount_keys = (
+                "amount", "pick_amount", "check_amount", "receive_amount",
+                "putaway_amount", "pick_check_amount",
+            )
+            for item in data.get("rows") or []:
+                for key in amount_keys:
+                    if key in item:
+                        item[key] = None
+            for key in amount_keys:
+                if key in (data.get("totals") or {}):
+                    data["totals"][key] = None
+            ungrouped = data.get("ungrouped") or {}
+            for kind in ("receive", "putaway"):
+                if isinstance(ungrouped.get(kind), dict):
+                    ungrouped[kind]["amount"] = None
+            data["with_amount"] = False
+        order = {group: index for index, group in enumerate(rules.LABOR_GROUPS)}
+        data["rows"].sort(
+            key=lambda item: (
+                order.get(item.get("group"), len(order)),
+                -int(item.get("rows_total") or 0),
+                str(item.get("person") or ""),
+            )
+        )
+        adjustments = {
+            "%s|%s" % (r["person"], r["role"]): {
+                "hours": r["hours"], "note": r["note"], "updated_at": r["updated_at"],
+            }
+            for r in self.conn.execute(
+                "SELECT person, role, hours, note, updated_at FROM labor_adjust WHERE biz_date=?",
+                (date,),
+            )
+        }
+        self.json_out(
+            {
+                **data,
+                "date": date,
+                "adjustments": adjustments,
+                "remarks": rules.labor_remarks_map(self.conn, date),
+                "can_adjust": "action.labor.adjust" in self.perms,
+                "can_remark": "action.labor.remark" in self.perms,
+                "can_groups": "action.labor.groups" in self.perms,
+                "gap_minutes": rules.labor_gap_minutes(self.conn),
+            }
+        )
+
+    def api_labor_remark(self, _match, _query):
+        self.require("action.labor.remark")
+        body = self.read_json()
+        date = (body.get("date") or db.today_str()).strip()
+        person = (body.get("person") or "").strip()
+        note = (body.get("note") or "").strip()[:200]
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date) or not person:
+            raise ApiError(400, "参数不完整")
+        saved = rules.labor_remark_set(self.conn, date, person, note, self.user["id"])
+        db.audit(
+            self.conn, self.user, self.client_ip(), "labor.remark",
+            "%s %s" % (date, person), "已保存" if saved else "已清空",
+        )
+        self.json_out({"ok": True, "note": note if saved else ""})
 
     def _labor_settings_payload(self):
         breaks = [

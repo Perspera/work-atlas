@@ -25,18 +25,25 @@ def snapshot(conn, biz_date, user=None, force=False):
 
     now = db.now_str()
     uid = user["id"] if user else None
-    payload = [
-        (
-            biz_date, r["person"], r["role"], r["rows"] or 0, r["groups"] or 0,
+    payload = []
+    for r in rows:
+        amount = float(r.get("amount") or 0)
+        role = r["role"]
+        payload.append((
+            biz_date, r["person"], role, r["rows"] or 0, r["groups"] or 0,
             r["hours_auto"] or 0, r["hours_used"] or 0, r["rate"], now, uid,
-        )
-        for r in rows
-    ]
+            amount if role == "pick" else 0.0,
+            amount if role == "check" else 0.0,
+            amount if role == "receive" else 0.0,
+            amount if role == "putaway" else 0.0,
+            amount,
+        ))
     with db.transaction(conn):
         conn.execute("DELETE FROM labor_archive WHERE biz_date=?", (biz_date,))
         conn.executemany(
             "INSERT INTO labor_archive(biz_date, person, role, rows, groups, hours_auto, "
-            "hours_used, rate, archived_at, archived_by) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "hours_used, rate, archived_at, archived_by, pick_amount, check_amount, "
+            "receive_amount, putaway_amount, amount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             payload,
         )
     db.bump_version(conn)

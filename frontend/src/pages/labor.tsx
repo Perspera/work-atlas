@@ -5,55 +5,12 @@ import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { useBizDate } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
+import type { LaborData, LaborGroup } from "../lib/types";
 import { Empty, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
 import { WidgetGrid, usePageLayout } from "../features/dashboard";
+import LaborDetailPanel from "../features/labor-detail";
 import { LaborGroupsDialog } from "../features/labor-groups";
 import { LaborSummaryPanel } from "../features/labor-summary";
-
-interface LaborRow {
-  person: string;
-  group: "pick" | "check" | null;
-  pick_rows: number;
-  pick_hours: number;
-  pick_rate: number | null;
-  pick_adjusted: number | null;
-  check_rows: number;
-  check_hours: number;
-  check_rate: number | null;
-  check_adjusted: number | null;
-  rows: number;
-}
-
-interface LaborData {
-  date: string;
-  rows: LaborRow[];
-  totals: {
-    people: number;
-    rows: number;
-    pick_rows: number;
-    check_rows: number;
-    pick_hours: number;
-    check_hours: number;
-    pick_rate: number | null;
-    check_rate: number | null;
-  };
-  roster: { configured: boolean; pick: number; check: number; size: number };
-  ungrouped: {
-    people: number;
-    pick: { people: number; rows: number; amount?: number };
-    check: { people: number; rows: number; amount?: number };
-  };
-  adjustments: Record<string, { hours: number | null }>;
-  archived: boolean;
-  archived_at: string | null;
-  archived_rows: number;
-  can_adjust: boolean;
-  can_archive: boolean;
-  can_settings: boolean;
-  can_groups: boolean;
-  gap_minutes: number;
-  break_count: number;
-}
 
 interface BreakRow {
   start: string;
@@ -68,9 +25,15 @@ interface SettingsData {
   can_edit: boolean;
 }
 
-function groupBadge(group: "pick" | "check" | null) {
-  if (group === "pick") return <span className="badge pick">拣货组</span>;
-  if (group === "check") return <span className="badge check">复核组</span>;
+export const GROUP_LABELS: Record<LaborGroup, string> = {
+  pick: "拣货组",
+  check: "复核组",
+  receive: "收货组",
+  flexible: "机动组",
+};
+
+export function groupBadge(group: LaborGroup | null) {
+  if (group) return <span className={`badge ${group}`}>{GROUP_LABELS[group]}</span>;
   return <span className="badge">未分组</span>;
 }
 
@@ -216,70 +179,25 @@ function SettingsDialog({
   );
 }
 
-function AdjustCell({ row, date, onSaved }: { row: LaborRow; date: string; onSaved: () => void }) {
-  const toast = useApp((state) => state.toast);
-  const [pick, setPick] = useState(row.pick_adjusted === null ? "" : String(row.pick_adjusted));
-  const [check, setCheck] = useState(row.check_adjusted === null ? "" : String(row.check_adjusted));
-
-  const put = async (role: string, value: string) => {
-    await api("/api/labor/adjust", {
-      method: "PUT",
-      body: { date, person: row.person, role, hours: value.trim() === "" ? null : Number(value) },
-    });
-  };
-
-  const save = async () => {
-    try {
-      await Promise.all([put("pick", pick), put("check", check)]);
-      toast(`已保存 ${row.person} 的工时`, "ok");
-      onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
-    }
-  };
-
-  const clear = async () => {
-    try {
-      await Promise.all([put("pick", ""), put("check", "")]);
-      toast("已恢复自动工时", "ok");
-      onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
-    }
-  };
-
-  return (
-    <td className="nowrap">
-      <input className="input" style={{ width: 64, height: 24 }} value={pick} placeholder={num(row.pick_hours, 2)}
-        onChange={(event) => setPick(event.target.value)} />{" "}
-      <input className="input" style={{ width: 64, height: 24 }} value={check} placeholder={num(row.check_hours, 2)}
-        onChange={(event) => setCheck(event.target.value)} />{" "}
-      <button className="btn btn-sm btn-primary" onClick={save}>保存</button>{" "}
-      <button className="btn btn-sm btn-ghost" onClick={clear}>恢复自动</button>
-    </td>
-  );
-}
-
 export default function LaborPage() {
   const date = useBizDate();
   const me = useApp((state) => state.me);
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"live" | "summary">("live");
+  const [tab, setTab] = useState<"live" | "summary" | "detail">("live");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [groupsOpen, setGroupsOpen] = useState(false);
 
   const layout = usePageLayout("labor");
-  const { data, isLoading, error, refetch } = useQuery({
+  const { data, error, refetch } = useQuery({
     queryKey: ["labor", date],
     queryFn: () => api<LaborData>("/api/labor", { query: { date } }),
     enabled: Boolean(date) && tab === "live",
   });
 
-  const canAdjust = hasPerm(me, "action.labor.adjust") && data?.can_adjust;
   const canSettings = hasPerm(me, "action.labor.settings");
-
   const roster = data?.roster;
   const configured = roster?.configured === true;
+  const ungrouped = data?.ungrouped;
 
   return (
     <>
@@ -287,14 +205,17 @@ export default function LaborPage() {
         title="人工作业量"
         sub={
           tab === "live"
-            ? `按作业日期统计 ${data?.date || date} · 一人一组、双角色两种作业都计入 · 人效 = 行数 ÷ 有效作业工时`
-            : "按作业日期统计 · 仅统计名单内人员 · 周 / 月 / 季度汇总（含金额与上期对比）"
+            ? `按作业日期统计 ${data?.date || date} · 一人一组、拣货/复核/收货/上架四类作业都计入 · 人效 = 行数 ÷ 有效作业工时`
+            : tab === "summary"
+              ? "按作业日期统计 · 仅统计名单内人员 · 周 / 月 / 季度汇总（含金额与上期对比）"
+              : "名单内全部人员的四类作业行数 / 工时 / 人效 / 金额；工时可直接校正，并填写当天备注"
         }
       >
         <Seg
           items={[
             { key: "live", label: "实时" },
             { key: "summary", label: "汇总" },
+            { key: "detail", label: "人员明细" },
           ]}
           value={tab}
           onChange={setTab}
@@ -304,6 +225,10 @@ export default function LaborPage() {
         <button className="btn" onClick={() => {
           if (tab === "live") {
             void refetch();
+            void queryClient.invalidateQueries({ queryKey: ["widget"] });
+          } else if (tab === "detail") {
+            void queryClient.invalidateQueries({ queryKey: ["labor-detail"] });
+            void queryClient.invalidateQueries({ queryKey: ["labor"] });
             void queryClient.invalidateQueries({ queryKey: ["widget"] });
           } else {
             void queryClient.invalidateQueries({ queryKey: ["labor-summary"] });
@@ -319,13 +244,20 @@ export default function LaborPage() {
         <div className={`banner${configured ? "" : " warn"}`}>
           {configured ? (
             <>
-              仅统计 <b>拣货组 {roster?.pick} 人</b> / <b>复核组 {roster?.check} 人</b>（一人一组，双角色两种作业都计入）
-              {(data.ungrouped.people > 0 || data.ungrouped.pick.rows > 0 || data.ungrouped.check.rows > 0) && (
-                <> · 已排除 {data.ungrouped.people} 人（拣货 {num(data.ungrouped.pick.rows)} 行 / 复核 {num(data.ungrouped.check.rows)} 行）</>
+              仅统计{" "}
+              {(["pick", "check", "receive", "flexible"] as LaborGroup[]).map((group, index) => (
+                <span key={group}>
+                  {index > 0 && " / "}
+                  <b>{GROUP_LABELS[group]} {roster?.[group] ?? 0} 人</b>
+                </span>
+              ))}{" "}
+              （一人一组；四类作业按作业人计入本人所属组）
+              {ungrouped && ungrouped.people > 0 && (
+                <> · 已排除 {ungrouped.people} 人（拣货 {num(ungrouped.pick.rows)} 行 / 复核 {num(ungrouped.check.rows)} 行 / 收货 {num(ungrouped.receive.rows)} 行 / 上架 {num(ungrouped.putaway.rows)} 行）</>
               )}
             </>
           ) : (
-            <>人员名单未配置：暂按全部人员统计。配置后只统计拣货组 / 复核组名单内人员。</>
+            <>人员名单未配置：暂按全部人员统计。配置后只统计名单内人员。</>
           )}
           <button className="btn btn-sm" onClick={() => setGroupsOpen(true)}>查看名单</button>
         </div>
@@ -334,6 +266,8 @@ export default function LaborPage() {
       {tab === "summary" && (
         <LaborSummaryPanel date={date} onOpenGroups={() => setGroupsOpen(true)} />
       )}
+
+      {tab === "detail" && <LaborDetailPanel date={date} />}
 
       {tab === "live" && (
         <>
@@ -346,68 +280,22 @@ export default function LaborPage() {
             </div>
           )}
 
-          <Panel
-            title="人员明细与工时校正"
-            sub="同一人既有拣货又有复核时，两种作业都列出；工时默认自动计算，可手工改成实际工时"
-            flush
-          >
-            {isLoading && <Loading />}
-            {error && <Empty text={(error as Error).message} />}
-            {data && data.rows.length === 0 && (
-              <Empty text="该作业日期没有人员作业数据（人员字段从 2026-11-03 起采集）" />
-            )}
-            {data && data.rows.length > 0 && (
-              <div className="table-wrap" style={{ maxHeight: 520 }}>
-                <table className="tbl">
-                  <thead>
-                    <tr>
-                      <th>分组</th>
-                      <th>人员</th>
-                      <th className="num">拣货行</th>
-                      <th className="num">拣货小时</th>
-                      <th className="num">拣货人效</th>
-                      <th className="num">复核行</th>
-                      <th className="num">复核小时</th>
-                      <th className="num">复核人效</th>
-                      {canAdjust && <th>校正（拣货/复核 小时）</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.rows.map((row) => {
-                      const adjusted = row.pick_adjusted !== null || row.check_adjusted !== null;
-                      return (
-                        <tr key={row.person}>
-                          <td>{groupBadge(row.group)}</td>
-                          <td>
-                            {row.person}
-                            {adjusted && <> <span className="badge warn">已校正</span></>}
-                          </td>
-                          <td className="num">{row.pick_rows}</td>
-                          <td className="num">{num(row.pick_hours, 2)}</td>
-                          <td className="num">{row.pick_rate === null ? "-" : num(row.pick_rate, 1)}</td>
-                          <td className="num">{row.check_rows}</td>
-                          <td className="num">{num(row.check_hours, 2)}</td>
-                          <td className="num">{row.check_rate === null ? "-" : num(row.check_rate, 1)}</td>
-                          {canAdjust && <AdjustCell row={row} date={date} onSaved={() => void refetch()} />}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Panel>
+          {error && <Empty text={(error as Error).message} />}
 
-          {data && configured && (
-            <Panel title="被排除人员（不在名单内）" sub="这些人的作业量不计入上方与汇总；若属于拣货组/复核组请加入名单">
+          {data && configured && ungrouped && (
+            <Panel title="被排除人员（不在名单内）" sub="这些人的作业量不计入上方与汇总；若属于某个组请加入名单">
               <div className="small" style={{ lineHeight: 1.9 }}>
-                共 <b>{data.ungrouped.people}</b> 人：
-                拣货 {data.ungrouped.pick.people} 人 / {num(data.ungrouped.pick.rows)} 行；
-                复核 {data.ungrouped.check.people} 人 / {num(data.ungrouped.check.rows)} 行。
+                共 <b>{ungrouped.people}</b> 人：
+                拣货 {ungrouped.pick.people} 人 / {num(ungrouped.pick.rows)} 行；
+                复核 {ungrouped.check.people} 人 / {num(ungrouped.check.rows)} 行；
+                收货 {ungrouped.receive.people} 人 / {num(ungrouped.receive.rows)} 行；
+                上架 {ungrouped.putaway.people} 人 / {num(ungrouped.putaway.rows)} 行。
                 <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => setGroupsOpen(true)}>去配置名单</button>
               </div>
             </Panel>
           )}
+
+          {!data && !error && <Loading />}
         </>
       )}
 

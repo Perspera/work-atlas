@@ -287,125 +287,153 @@ class ExportMixin:
         ws["A3"] = "对比区间"
         ws["B3"] = data["range"]["prev_label"]
         ws["A4"] = "名单"
-        ws["B4"] = "拣货组 %s 人 / 复核组 %s 人" % (
-            data["roster"]["pick"], data["roster"]["check"]
+        ws["B4"] = " / ".join(
+            "%s %s 人" % (rules.LABOR_GROUP_TITLE[group], data["roster"].get(group) or 0)
+            for group in rules.LABOR_GROUPS
         )
-        head = ["分组", "作业行数", "拣货行", "复核行", "有效工时(h)", "人效(行/小时)", "人数", "作业天数"]
+        head = ["分组", "作业行数", "拣货行", "复核行", "收货行", "上架行",
+                "有效工时(h)", "人效(行/小时)", "人数", "作业天数"]
         if with_amount:
-            head.append("金额(元)")
+            head.extend(["金额(万元)", "收货金额(万元)", "上架金额(万元)"])
         head.append("上期行数")
         if with_amount:
-            head.append("上期金额(元)")
+            head.append("上期金额(万元)")
         head.append("环比")
         header(ws, 6, head)
         groups = data["groups"]
         prev_groups = data["prev"]["groups"]
-        prev_total_rows = (prev_groups.get("pick", {}).get("rows") or 0) + (
-            prev_groups.get("check", {}).get("rows") or 0
-        )
-        prev_total_amount = (prev_groups.get("pick", {}).get("amount") or 0) + (
-            prev_groups.get("check", {}).get("amount") or 0
-        )
+        prev_total_rows = sum((prev_groups.get(group) or {}).get("rows") or 0
+                              for group in rules.LABOR_GROUPS)
+        prev_total_amount = sum((prev_groups.get(group) or {}).get("amount") or 0
+                                for group in rules.LABOR_GROUPS)
         rows_data = [
-            ("拣货组", groups["pick"], prev_groups.get("pick") or {}),
-            ("复核组", groups["check"], prev_groups.get("check") or {}),
-            ("合计", {
-                "rows": data["totals"]["rows"],
-                "pick_rows": data["totals"]["pick_rows"],
-                "check_rows": data["totals"]["check_rows"],
-                "hours": data["totals"]["hours"],
-                "rate": data["totals"]["rate"],
-                "people": data["totals"]["people"],
-                "days": data["coverage"]["days"],
-                "amount": data["totals"]["amount"],
-            }, {"rows": prev_total_rows, "amount": prev_total_amount}),
+            (rules.LABOR_GROUP_TITLE[group], groups[group], prev_groups.get(group) or {})
+            for group in rules.LABOR_GROUPS
         ]
+        totals = data["totals"]
+        rows_data.append(
+            (
+                "合计",
+                {
+                    "rows": totals["rows"],
+                    "pick_rows": totals["pick_rows"],
+                    "check_rows": totals["check_rows"],
+                    "receive_rows": totals.get("receive_rows") or 0,
+                    "putaway_rows": totals.get("putaway_rows") or 0,
+                    "hours": totals["hours"],
+                    "rate": totals["rate"],
+                    "people": totals["people"],
+                    "days": data["coverage"]["days"],
+                    "amount": totals["amount"],
+                    "receive_amount": totals.get("receive_amount"),
+                    "putaway_amount": totals.get("putaway_amount"),
+                },
+                {"rows": prev_total_rows, "amount": prev_total_amount},
+            )
+        )
         current_row = 7
         for label, group, prev in rows_data:
             values = [
                 label, group["rows"], group["pick_rows"], group["check_rows"],
+                group.get("receive_rows") or 0, group.get("putaway_rows") or 0,
                 group["hours"], group["rate"], group["people"], group["days"],
             ]
             if with_amount:
-                values.append(group["amount"])
+                values.extend([
+                    group.get("amount"),
+                    group.get("receive_amount"),
+                    group.get("putaway_amount"),
+                ])
             prev_rows = prev.get("rows") or 0
             values.append(prev_rows)
             if with_amount:
                 values.append(prev.get("amount") if prev.get("amount") is not None else None)
             values.append(((group["rows"] - prev_rows) / prev_rows) if prev_rows else None)
-            amount_col = 9 if with_amount else None
-            prev_amount_col = 10 if with_amount else None
-            delta_col = len(values)
             for col, value in enumerate(values, 1):
                 cell = ws.cell(row=current_row, column=col, value=value)
-                if col in (2, 3, 4, 7, 8):
+                name = head[col - 1]
+                if name in ("作业行数", "拣货行", "复核行", "收货行", "上架行", "人数", "作业天数", "上期行数"):
                     cell.number_format = int_fmt
-                elif col == 5:
+                elif name == "有效工时(h)":
                     cell.number_format = "0.00"
-                elif col == 6:
+                elif name == "人效(行/小时)":
                     cell.number_format = "0.0"
-                elif amount_col and col == amount_col:
+                elif "金额" in name:
                     cell.number_format = money_fmt
-                elif prev_amount_col and col == prev_amount_col:
-                    cell.number_format = money_fmt
-                elif col == delta_col:
+                elif name == "环比":
                     cell.number_format = pct_fmt
             current_row += 1
-        widths(ws, {"A": 12, "B": 12, "C": 12, "D": 12, "E": 13, "F": 16,
-                    "G": 10, "H": 10, "I": 16, "J": 13, "K": 13, "L": 10})
+        letters = [chr(ord("A") + i) for i in range(len(head))]
+        widths(ws, {letter: wide for letter, wide in zip(letters, [
+            12, 12, 11, 11, 11, 11, 13, 16, 10, 10, 14, 15, 15, 12, 15, 10,
+        ])})
         ws.freeze_panes = "A7"
 
         ws2 = wb.create_sheet("每人明细")
-        head2 = ["分组", "人员", "拣货行", "拣货工时", "拣货人效", "拣货金额(元)",
-                 "复核行", "复核工时", "复核人效", "复核金额(元)", "出勤天数", "合计行", "合计金额(元)"]
+        head2 = ["分组", "人员",
+                 "拣货行", "拣货工时", "拣货人效", "拣货金额(万元)",
+                 "复核行", "复核工时", "复核人效", "复核金额(万元)",
+                 "收货行", "收货工时", "收货人效", "收货金额(万元)",
+                 "上架行", "上架工时", "上架人效", "上架金额(万元)",
+                 "出勤天数", "合计行", "合计金额(万元)"]
         if not with_amount:
             head2 = [h for h in head2 if "金额" not in h]
         header(ws2, 1, head2)
         row_no = 2
         for person in data["people"]:
             values = [
-                "拣货组" if person["group"] == "pick" else "复核组",
-                person["person"], person["pick_rows"], person["pick_hours"], person["pick_rate"],
-                person["pick_amount"], person["check_rows"], person["check_hours"], person["check_rate"],
-                person["check_amount"], person["days"], person["rows"], person["amount"],
+                rules.LABOR_GROUP_TITLE.get(person["group"], person["group"] or "未分组"),
+                person["person"],
+                person["pick_rows"], person["pick_hours"], person["pick_rate"], person["pick_amount"],
+                person["check_rows"], person["check_hours"], person["check_rate"], person["check_amount"],
+                person.get("receive_rows") or 0, person.get("receive_hours") or 0,
+                person.get("receive_rate"), person.get("receive_amount"),
+                person.get("putaway_rows") or 0, person.get("putaway_hours") or 0,
+                person.get("putaway_rate"), person.get("putaway_amount"),
+                person["days"], person["rows"], person["amount"],
             ]
-            values = [
-                value for idx, value in enumerate(values)
-                if with_amount or idx not in (5, 9, 12)
-            ]
+            values = [value for value, name in zip(values, head2)]
             for col, value in enumerate(values, 1):
                 cell = ws2.cell(row=row_no, column=col, value=value)
-                if "金额" in head2[col - 1]:
+                name = head2[col - 1]
+                if "金额" in name:
                     cell.number_format = money_fmt
-                elif "人效" in head2[col - 1]:
+                elif "人效" in name:
                     cell.number_format = "0.0"
-                elif "工时" in head2[col - 1]:
+                elif "工时" in name:
                     cell.number_format = "0.00"
-                elif col in (3, 7, 11, 12):
+                elif name in ("拣货行", "复核行", "收货行", "上架行", "出勤天数", "合计行"):
                     cell.number_format = int_fmt
             row_no += 1
-        widths(ws2, {"A": 10, "B": 12, "C": 10, "D": 11, "E": 11, "F": 15,
-                     "G": 10, "H": 11, "I": 11, "J": 15, "K": 10, "L": 10, "M": 15})
+        letters2 = [chr(ord("A") + i) for i in range(len(head2))]
+        widths(ws2, {letter: wide for letter, wide in zip(letters2, [
+            10, 12, 10, 11, 11, 15, 10, 11, 11, 15,
+            10, 11, 11, 15, 10, 11, 11, 15, 10, 10, 15,
+        ])})
         ws2.freeze_panes = "A2"
 
         ws3 = wb.create_sheet("每日明细")
-        head3 = ["日期", "拣货组行数", "其中拣货", "其中复核"]
-        if with_amount:
-            head3.append("拣货组金额(元)")
-        head3.extend(["复核组行数", "其中拣货", "其中复核"])
-        if with_amount:
-            head3.append("复核组金额(元)")
+        head3 = ["日期"]
+        for group in rules.LABOR_GROUPS:
+            title = rules.LABOR_GROUP_TITLE[group]
+            head3.extend(["%s行数" % title, "%s拣货行" % title, "%s复核行" % title
+                          if False else "%s其中拣货" % title, "%s其中复核" % title,
+                          "%s收货行" % title, "%s上架行" % title])
+            if with_amount:
+                head3.append("%s金额(万元)" % title)
         header(ws3, 1, head3)
         row_no = 2
         for day in data["daily"]:
-            values = [day["date"], day["pick"]["rows"], day["pick"]["pick_rows"], day["pick"]["check_rows"]]
-            if with_amount:
-                values.append(day["pick"]["amount"])
-            values.extend([
-                day["check"]["rows"], day["check"]["pick_rows"], day["check"]["check_rows"],
-            ])
-            if with_amount:
-                values.append(day["check"]["amount"])
+            values = [day["date"]]
+            for group in rules.LABOR_GROUPS:
+                payload = day.get(group) or {}
+                values.extend([
+                    payload.get("rows") or 0, payload.get("pick_rows") or 0,
+                    payload.get("check_rows") or 0, payload.get("receive_rows") or 0,
+                    payload.get("putaway_rows") or 0,
+                ])
+                if with_amount:
+                    values.append(payload.get("amount"))
             for col, value in enumerate(values, 1):
                 cell = ws3.cell(row=row_no, column=col, value=value)
                 if "金额" in head3[col - 1]:
@@ -413,8 +441,7 @@ class ExportMixin:
                 elif col > 1:
                     cell.number_format = int_fmt
             row_no += 1
-        widths(ws3, {"A": 12, "B": 12, "C": 10, "D": 10, "E": 15,
-                     "F": 12, "G": 10, "H": 10, "I": 15})
+        widths(ws3, {"A": 12})
         ws3.freeze_panes = "A2"
 
         buffer = _io.BytesIO()

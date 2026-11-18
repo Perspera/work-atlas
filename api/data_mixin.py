@@ -12,6 +12,7 @@ import os
 import re
 from backend.domain import rules
 import tempfile
+import threading
 import urllib.parse
 
 from api.runtime import CONFIG, HUB, ApiError
@@ -19,6 +20,64 @@ from api.runtime import CONFIG, HUB, ApiError
 #: 订单组手工覆盖字段的合法范围（防止误输入把台账/看板做成天文数字）
 MAX_OVERRIDE_LINES = 1000000
 MAX_OVERRIDE_AMOUNT = 1e12
+
+#: 备件主数据导入是长任务（60MB / 约 28 万行 / 解析 2 分钟），走后台线程 + 轮询状态。
+PART_IMPORT_STATE = {
+    "state": "idle",          # idle | running | done | error
+    "imported": 0,
+    "skipped": 0,
+    "total_skus": 0,
+    "error": None,
+    "source": None,
+    "started_at": None,
+    "finished_at": None,
+    "user_id": None,
+}
+PART_IMPORT_LOCK = threading.Lock()
+
+
+def _part_import_progress(payload):
+    PART_IMPORT_STATE["imported"] = int(payload.get("imported") or 0)
+    PART_IMPORT_STATE["skipped"] = int(payload.get("skipped") or 0)
+
+
+def _part_import_worker(path, source, user_id, username, ip, remove_after=False):
+    """后台导入备件主数据：独立连接，结束后 bump 版本 + 广播。"""
+    conn = None
+    try:
+        conn = db.connect()
+        result = ingest.import_part_master(conn, path, progress=_part_import_progress)
+        db.bump_version(conn)
+        db.audit(
+            conn, {"id": user_id, "username": username}, ip, "part.import", source,
+            "导入 %d 行 / 跳过 %d / 库内 %d 个 SKU"
+            % (result["imported"], result["skipped"], result["total_skus"]),
+        )
+        HUB.broadcast(db.get_version(conn))
+        PART_IMPORT_STATE.update({
+            "state": "done",
+            "imported": result["imported"],
+            "skipped": result["skipped"],
+            "total_skus": result["total_skus"],
+            "finished_at": db.now_str(),
+        })
+    except Exception as exc:  # noqa: BLE001
+        PART_IMPORT_STATE.update({
+            "state": "error",
+            "error": str(exc),
+            "finished_at": db.now_str(),
+        })
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if remove_after:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 def _override_int(body, existing, key, label, minimum=0, maximum=MAX_OVERRIDE_LINES):
@@ -536,7 +595,6 @@ class DataMixin:
         self.require("page.sources", "action.dealers.manage")
         rows = self._unmapped_dealers()
         self.json_out({"count": len(rows), "rows": rows[:300]})
-
     def _unmapped_dealers(self):
         rows = self.conn.execute(
             "SELECT s.dealer_full AS full_name, COUNT(*) AS lines, COALESCE(SUM(s.amount),0) AS amount "
@@ -555,3 +613,124 @@ class DataMixin:
                 }
             )
         return result
+
+    # ------------------------------------------------------------ 备件主数据（调拨价）
+    def api_parts(self, _match, _query):
+        """备件主数据概况：SKU 数、有价数、单据命中率。"""
+        self.require("page.sources")
+        total = int(self.conn.execute("SELECT COUNT(*) AS n FROM part_master").fetchone()["n"] or 0)
+        priced = int(
+            self.conn.execute(
+                "SELECT COUNT(*) AS n FROM part_master WHERE price > 0"
+            ).fetchone()["n"] or 0
+        )
+        zero = int(
+            self.conn.execute(
+                "SELECT COUNT(*) AS n FROM part_master WHERE price <= 0"
+            ).fetchone()["n"] or 0
+        )
+        updated = self.conn.execute(
+            "SELECT MAX(updated_at) AS ts FROM part_master"
+        ).fetchone()["ts"]
+        report_parts = int(
+            self.conn.execute(
+                "SELECT COUNT(DISTINCT part_code) AS n FROM inbound_lines "
+                "WHERE part_code IS NOT NULL AND TRIM(part_code) <> ''"
+            ).fetchone()["n"] or 0
+        )
+        matched = int(
+            self.conn.execute(
+                "SELECT COUNT(*) AS n FROM ("
+                "  SELECT DISTINCT TRIM(i.part_code) AS sku FROM inbound_lines i"
+                "  WHERE i.part_code IS NOT NULL AND TRIM(i.part_code) <> ''"
+                "    AND EXISTS (SELECT 1 FROM part_master p WHERE p.sku = TRIM(i.part_code))"
+                ")"
+            ).fetchone()["n"] or 0
+        )
+        unmatched_rows = self.conn.execute(
+            "SELECT TRIM(i.part_code) AS sku, COUNT(*) AS lines FROM inbound_lines i "
+            "WHERE i.part_code IS NOT NULL AND TRIM(i.part_code) <> '' "
+            "AND NOT EXISTS (SELECT 1 FROM part_master p WHERE p.sku = TRIM(i.part_code)) "
+            "GROUP BY sku ORDER BY lines DESC LIMIT 20"
+        ).fetchall()
+        price_visible = "field.part_cost" in self.perms
+        self.json_out({
+            "ok": True,
+            "total_skus": total,
+            "priced_skus": priced,
+            "zero_price_skus": zero,
+            "updated_at": updated,
+            "report_parts": report_parts,
+            "matched_parts": matched,
+            "unmatched_parts": max(0, report_parts - matched),
+            "unmatched_rows": [
+                {"sku": r["sku"], "lines": r["lines"]} for r in unmatched_rows
+            ],
+            "import": dict(PART_IMPORT_STATE),
+            "price_visible": price_visible,
+        })
+
+    def api_parts_import(self, _match, query):
+        """导入备件主数据：?scan=1 读源目录最新「备件主数据*.xlsx」，否则用请求体上传的 xlsx。
+
+        解析耗时 1~2 分钟，放到后台线程，立刻返回 started，前端轮询 /api/parts/import/status。
+        """
+        self.require("action.parts.import")
+        scan = (query.get("scan") or ["0"])[0] == "1"
+        raw = b""
+        if not scan:
+            raw = self.read_body(limit=256 * 1024 * 1024)
+            if raw[:1] == b"{":
+                try:
+                    body = json.loads(raw.decode("utf-8"))
+                except Exception:  # noqa: BLE001
+                    body = {}
+                if isinstance(body, dict) and body.get("scan"):
+                    scan = True
+                    raw = b""
+        if PART_IMPORT_STATE["state"] == "running":
+            raise ApiError(409, "备件主数据正在导入，请稍候")
+        path = None
+        source = ""
+        remove_after = False
+        if scan:
+            dirs = ingest.resolve_dirs(CONFIG)
+            path = ingest.find_part_master_file(dirs)
+            if not path:
+                raise ApiError(400, "源目录里没找到「备件主数据*.xlsx」，请先放到 Z 盘测试目录")
+            source = os.path.basename(path)
+        else:
+            if not raw:
+                raise ApiError(400, "没有内容")
+            if raw[:4] != b"PK\x03\x04":
+                raise ApiError(400, "备件主数据需要 xlsx 文件（CSV 不支持，单价表通常是多 sheet）")
+            tmp = tempfile.NamedTemporaryFile(prefix="parts_", suffix=".xlsx", delete=False)
+            tmp.write(raw)
+            tmp.close()
+            path = tmp.name
+            remove_after = True
+            source = (self.headers.get("X-Filename") or "上传文件").strip()[:120]
+        PART_IMPORT_STATE.update({
+            "state": "running",
+            "imported": 0,
+            "skipped": 0,
+            "error": None,
+            "source": source,
+            "started_at": db.now_str(),
+            "finished_at": None,
+            "user_id": self.user["id"],
+        })
+        worker = threading.Thread(
+            target=_part_import_worker,
+            args=(path, source, self.user["id"], self.user["username"], self.client_ip()),
+            kwargs={"remove_after": remove_after},
+            daemon=True,
+            name="part-import",
+        )
+        with PART_IMPORT_LOCK:
+            worker.start()
+        self.json_out({"ok": True, "started": True, "source": source, "status": dict(PART_IMPORT_STATE)})
+
+    def api_parts_import_status(self, _match, _query):
+        self.require("page.sources")
+        self.json_out({"ok": True, **{k: v for k, v in PART_IMPORT_STATE.items() if k != "user_id"}})

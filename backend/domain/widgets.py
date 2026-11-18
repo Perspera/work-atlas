@@ -147,6 +147,20 @@ METRIC_META = {
     "check_amount": {"label": "复核金额", "unit": "万元", "kind": "money"},
     "group_pick_rows": {"label": "拣货组作业量(行)", "unit": "行", "kind": "int"},
     "group_check_rows": {"label": "复核组作业量(行)", "unit": "行", "kind": "int"},
+    "group_receive_rows": {"label": "收货组作业量(行)", "unit": "行", "kind": "int"},
+    "group_flexible_rows": {"label": "机动组作业量(行)", "unit": "行", "kind": "int"},
+    # 收货 / 上架（按作业类型各自记）
+    "receive_people": {"label": "收货人数", "unit": "人", "kind": "int"},
+    "putaway_people": {"label": "上架人数", "unit": "人", "kind": "int"},
+    "receive_rows": {"label": "收货行数", "unit": "行", "kind": "int"},
+    "putaway_rows": {"label": "上架行数", "unit": "行", "kind": "int"},
+    "receive_hours": {"label": "收货有效小时", "unit": "h", "kind": "hours"},
+    "putaway_hours": {"label": "上架有效小时", "unit": "h", "kind": "hours"},
+    "receive_rate": {"label": "收货人效(行/小时)", "unit": "行/小时", "kind": "num"},
+    "putaway_rate": {"label": "上架人效(行/小时)", "unit": "行/小时", "kind": "num"},
+    "receive_amount": {"label": "收货金额", "unit": "万元", "kind": "money"},
+    "putaway_amount": {"label": "上架金额", "unit": "万元", "kind": "money"},
+    "pick_check_amount": {"label": "拣货+复核金额", "unit": "万元", "kind": "money"},
     # 周 / 月 / 季度汇总（组级）
     "pick_group_people": {"label": "拣货组人数", "unit": "人", "kind": "int"},
     "pick_group_days": {"label": "拣货组作业天数", "unit": "天", "kind": "int"},
@@ -164,6 +178,18 @@ METRIC_META = {
     "check_group_hours": {"label": "复核组有效工时", "unit": "h", "kind": "hours"},
     "check_group_rate": {"label": "复核组人效", "unit": "行/小时", "kind": "num"},
     "check_group_amount": {"label": "复核组金额", "unit": "万元", "kind": "money"},
+    "receive_group_people": {"label": "收货组人数", "unit": "人", "kind": "int"},
+    "receive_group_days": {"label": "收货组作业天数", "unit": "天", "kind": "int"},
+    "receive_group_rows": {"label": "收货组作业行数", "unit": "行", "kind": "int"},
+    "receive_group_hours": {"label": "收货组有效工时", "unit": "h", "kind": "hours"},
+    "receive_group_rate": {"label": "收货组人效", "unit": "行/小时", "kind": "num"},
+    "receive_group_amount": {"label": "收货组金额", "unit": "万元", "kind": "money"},
+    "flexible_group_people": {"label": "机动组人数", "unit": "人", "kind": "int"},
+    "flexible_group_days": {"label": "机动组作业天数", "unit": "天", "kind": "int"},
+    "flexible_group_rows": {"label": "机动组作业行数", "unit": "行", "kind": "int"},
+    "flexible_group_hours": {"label": "机动组有效工时", "unit": "h", "kind": "hours"},
+    "flexible_group_rate": {"label": "机动组人效", "unit": "行/小时", "kind": "num"},
+    "flexible_group_amount": {"label": "机动组金额", "unit": "万元", "kind": "money"},
     # 趋势
     "ship_rate": {"label": "发运完成率", "unit": "", "kind": "pct"},
 }
@@ -185,31 +211,52 @@ COVERAGE_METRICS = [
     "unregistered_lines", "unregistered_amount", "coverage_rate",
 ]
 LABOR_METRICS = [
-    "pick_people", "check_people", "pick_rows", "check_rows",
-    "pick_hours", "check_hours", "pick_rate", "check_rate", "rows",
-    "pick_amount", "check_amount", "amount",
+    "pick_people", "check_people", "receive_people", "putaway_people",
+    "pick_rows", "check_rows", "receive_rows", "putaway_rows",
+    "pick_hours", "check_hours", "receive_hours", "putaway_hours",
+    "pick_rate", "check_rate", "receive_rate", "putaway_rate", "rows",
+    "pick_amount", "check_amount", "receive_amount", "putaway_amount",
+    "pick_check_amount", "amount",
 ]
 LABOR_HOUR_METRICS = [
-    "pick_rows", "check_rows", "pick_people", "check_people",
-    "group_pick_rows", "group_check_rows",
+    "pick_rows", "check_rows", "receive_rows", "putaway_rows",
+    "pick_people", "check_people", "receive_people", "putaway_people",
+    "group_pick_rows", "group_check_rows", "group_receive_rows", "group_flexible_rows",
 ]
 LABOR_SUMMARY_METRICS = [
+    # 作业类型合计（跨组）
+    "rows", "hours", "pick_rows", "check_rows", "receive_rows", "putaway_rows",
+    "pick_amount", "check_amount", "receive_amount", "putaway_amount",
+    "pick_check_amount", "amount",
+    # 分组
     "pick_group_people", "pick_group_days", "pick_group_rows",
     "pick_group_pick_rows", "pick_group_check_rows",
     "pick_group_hours", "pick_group_rate", "pick_group_amount",
     "check_group_people", "check_group_days", "check_group_rows",
     "check_group_pick_rows", "check_group_check_rows",
     "check_group_hours", "check_group_rate", "check_group_amount",
+    "receive_group_people", "receive_group_days", "receive_group_rows",
+    "receive_group_hours", "receive_group_rate", "receive_group_amount",
+    "flexible_group_people", "flexible_group_days", "flexible_group_rows",
+    "flexible_group_hours", "flexible_group_rate", "flexible_group_amount",
 ]
-LABOR_SUMMARY_VALUE_METRICS = ["pick_rows", "check_rows", "pick_amount", "check_amount"]
+LABOR_SUMMARY_VALUE_METRICS = [
+    "pick_rows", "check_rows", "receive_rows", "putaway_rows",
+    "pick_amount", "check_amount", "receive_amount", "putaway_amount",
+    "pick_check_amount", "amount", "hours",
+]
 LABOR_SUMMARY_DAILY_METRICS = [
-    "pick_group_rows", "check_group_rows", "pick_group_amount", "check_group_amount",
+    "pick_group_rows", "check_group_rows", "receive_group_rows", "flexible_group_rows",
+    "pick_group_amount", "check_group_amount",
+    "receive_group_amount", "flexible_group_amount",
     "pick_group_pick_rows", "pick_group_check_rows",
     "check_group_pick_rows", "check_group_check_rows",
 ]
 LABOR_SUMMARY_PERSON_METRICS = [
     "pick_rows", "pick_hours", "pick_rate", "pick_amount",
     "check_rows", "check_hours", "check_rate", "check_amount",
+    "receive_rows", "receive_hours", "receive_rate", "receive_amount",
+    "putaway_rows", "putaway_hours", "putaway_rate", "putaway_amount",
     "days", "rows", "hours", "rate", "amount",
 ]
 
@@ -306,13 +353,15 @@ DATASET_UI = {
         "filters": ["route", "zone", "region", "doc_type"],
     },
     "labor": {
-        "group": "作业与人效", "desc": "按作业人员汇总的拣货/复核人数、行数、有效工时与人效",
+        "group": "作业与人效", "desc": "按作业人员汇总的拣货/复核/收货/上架人数、行数、有效工时与人效",
         "supports": ["kpi", "bar", "line", "table", "detail"],
         "default_dimension": "person", "default_metrics": ["pick_rate"],
         "filters": [{"key": "group", "label": "人员分组", "type": "radio",
                      "options": [{"value": "all", "label": "全部"},
                                  {"value": "pick", "label": "拣货组"},
-                                 {"value": "check", "label": "复核组"}],
+                                 {"value": "check", "label": "复核组"},
+                                 {"value": "receive", "label": "收货组"},
+                                 {"value": "flexible", "label": "机动组"}],
                      "default": "all"}],
     },
     "labor_hour": {
@@ -340,13 +389,15 @@ DATASET_UI = {
         "filters": [],
     },
     "labor_summary_person": {
-        "group": "作业与人效", "desc": "汇总周期内名单人员的拣货/复核行、工时、人效与金额",
+        "group": "作业与人效", "desc": "汇总周期内名单人员的拣货/复核/收货/上架行、工时、人效与金额",
         "supports": ["bar", "table", "detail"],
         "default_dimension": "person", "default_metrics": ["pick_rows", "check_rows"],
         "filters": [{"key": "group", "label": "人员分组", "type": "radio",
                      "options": [{"value": "all", "label": "全部"},
                                  {"value": "pick", "label": "拣货组"},
-                                 {"value": "check", "label": "复核组"}],
+                                 {"value": "check", "label": "复核组"},
+                                 {"value": "receive", "label": "收货组"},
+                                 {"value": "flexible", "label": "机动组"}],
                      "default": "all"}],
     },
     "erp_detail": {
@@ -499,7 +550,7 @@ def normalize_spec(spec):
             filters[key] = value
     if dataset in ("labor", "labor_summary_person"):
         group = str((spec.get("filter") or {}).get("group") or "").strip().lower()
-        if group in ("pick", "check"):
+        if group in rules.LABOR_GROUPS:
             filters["group"] = group
     if dataset == "erp_detail":
         dimension = ""
@@ -790,7 +841,7 @@ def _labor_series(conn, biz_date, user_id, spec, archive=False, with_amount=True
     data = _labor_payload(conn, biz_date, user_id, archive)
     rows = data["rows"]
     group = (spec.get("filter") or {}).get("group")
-    if group in ("pick", "check"):
+    if group in rules.LABOR_GROUPS:
         rows = [row for row in rows if row.get("group") == group]
     order_col = "rows" if spec["sort"]["by"] == "label" else spec["sort"]["by"]
     reverse = spec["sort"]["dir"] != "asc"
@@ -852,6 +903,34 @@ _SUMMARY_GROUP_FIELDS = {
     "check_group_hours": ("check", "hours"),
     "check_group_rate": ("check", "rate"),
     "check_group_amount": ("check", "amount"),
+    "receive_group_people": ("receive", "people"),
+    "receive_group_days": ("receive", "days"),
+    "receive_group_rows": ("receive", "rows"),
+    "receive_group_hours": ("receive", "hours"),
+    "receive_group_rate": ("receive", "rate"),
+    "receive_group_amount": ("receive", "amount"),
+    "flexible_group_people": ("flexible", "people"),
+    "flexible_group_days": ("flexible", "days"),
+    "flexible_group_rows": ("flexible", "rows"),
+    "flexible_group_hours": ("flexible", "hours"),
+    "flexible_group_rate": ("flexible", "rate"),
+    "flexible_group_amount": ("flexible", "amount"),
+}
+
+# 汇总 KPI 里按「作业类型合计」而不是按组取的指标
+_SUMMARY_TOTAL_FIELDS = {
+    "rows": "rows",
+    "hours": "hours",
+    "pick_rows": "pick_rows",
+    "check_rows": "check_rows",
+    "receive_rows": "receive_rows",
+    "putaway_rows": "putaway_rows",
+    "pick_amount": "pick_amount",
+    "check_amount": "check_amount",
+    "receive_amount": "receive_amount",
+    "putaway_amount": "putaway_amount",
+    "pick_check_amount": "pick_check_amount",
+    "amount": "amount",
 }
 
 
@@ -898,11 +977,19 @@ def prime_summary_cache(conn, biz_date, user_id, context, with_amount, data):
 
 
 def _summary_group_value(data, metric, with_amount=True):
+    if metric in _SUMMARY_TOTAL_FIELDS:
+        totals = data.get("totals") or {}
+        value = totals.get(_SUMMARY_TOTAL_FIELDS[metric])
+        if METRIC_META.get(metric, {}).get("kind") == "money":
+            return None if not with_amount else round(float(value or 0), 2)
+        return value
     groups = data.get("groups") or {}
     return _summary_group_field(groups, metric, with_amount)
 
 
 def _summary_prev_group_value(data, metric, with_amount=True):
+    if metric in _SUMMARY_TOTAL_FIELDS:
+        return None
     groups = (data.get("prev") or {}).get("groups") or {}
     return _summary_group_field(groups, metric, with_amount)
 
@@ -914,7 +1001,8 @@ def _summary_group_field(groups, metric, with_amount=True):
     if field == "amount":
         if not with_amount:
             return None
-        return round(float(value or 0) / 10000.0, 2)
+        # 汇总 payload 里的金额已经是万元，这里不再换算
+        return round(float(value or 0), 2)
     return value
 
 
@@ -930,23 +1018,31 @@ def _summary_period_series(conn, biz_date, user_id, spec, context, with_amount):
     categories = [labels.get(item.get("period"), item.get("period") or "") for item in strips]
     series = []
     for metric in spec["metrics"]:
-        group, field = _SUMMARY_GROUP_FIELDS.get(
-            "pick_group_amount" if metric == "pick_amount" else
-            "check_group_amount" if metric == "check_amount" else
-            "pick_group_rows" if metric == "pick_rows" else
-            "check_group_rows" if metric == "check_rows" else metric,
-            (None, None),
-        )
-        if not group:
-            continue
         values = []
         for item in strips:
-            group_payload = (item.get("groups") or {}).get(group) or {}
-            value = group_payload.get(field)
-            if field == "amount":
-                value = round(float(value or 0) / 10000.0, 2) if with_amount else None
+            groups_payload = item.get("groups") or {}
+            if metric in ("rows", "pick_rows", "check_rows", "receive_rows", "putaway_rows"):
+                value = sum(int((g or {}).get(metric) or 0) for g in groups_payload.values())
+            elif metric == "hours":
+                value = round(sum(float((g or {}).get("hours") or 0) for g in groups_payload.values()), 2)
+            elif METRIC_META.get(metric, {}).get("kind") == "money":
+                # 组 payload 的金额已是万元
+                value = (
+                    round(sum(float((g or {}).get(metric) or 0) for g in groups_payload.values()), 2)
+                    if with_amount else None
+                )
+            else:
+                group, field = _SUMMARY_GROUP_FIELDS.get(metric, (None, None))
+                if not group:
+                    value = None
+                else:
+                    payload = groups_payload.get(group) or {}
+                    value = payload.get(field)
+                    if field == "amount":
+                        value = round(float(value or 0), 2) if with_amount else None
             values.append(value)
-        series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
+        if any(value is not None for value in values) or metric not in _SUMMARY_GROUP_FIELDS:
+            series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
     return {
         "kind": "series", "dataset": "labor_summary_period", "dimension": "period",
         "categories": categories, "series": series, "spec": spec,
@@ -958,12 +1054,9 @@ def _summary_daily_series(conn, biz_date, user_id, spec, context, with_amount):
     data = _summary_payload(conn, biz_date, user_id, context, with_amount)
     daily = data.get("daily") or [] if data.get("configured") else []
     metric_map = {}
-    for group in ("pick", "check"):
-        for suffix, field in (
-            ("rows", "rows"), ("pick_rows", "pick_rows"), ("check_rows", "check_rows"),
-            ("amount", "amount"),
-        ):
-            metric_map["%s_group_%s" % (group, suffix)] = (group, field)
+    for group in rules.LABOR_GROUPS:
+        for suffix in ("rows", "pick_rows", "check_rows", "receive_rows", "putaway_rows", "amount"):
+            metric_map["%s_group_%s" % (group, suffix)] = (group, suffix)
     series = []
     for metric in spec["metrics"]:
         group, field = metric_map.get(metric, (None, None))
@@ -974,7 +1067,8 @@ def _summary_daily_series(conn, biz_date, user_id, spec, context, with_amount):
             payload = (item.get(group) or {})
             value = payload.get(field)
             if field == "amount":
-                value = round(float(value or 0) / 10000.0, 2) if with_amount else None
+                # 每日明细的金额已是万元
+                value = round(float(value or 0), 2) if with_amount else None
             values.append(value)
         series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
     return {
@@ -988,21 +1082,22 @@ def _summary_person_series(conn, biz_date, user_id, spec, context, with_amount):
     data = _summary_payload(conn, biz_date, user_id, context, with_amount)
     people = list(data.get("people") or []) if data.get("configured") else []
     group = (spec.get("filter") or {}).get("group")
-    if group in ("pick", "check"):
+    if group in rules.LABOR_GROUPS:
         people = [item for item in people if item.get("group") == group]
     order_col = "rows" if spec["sort"]["by"] == "label" else spec["sort"]["by"]
     reverse = spec["sort"]["dir"] != "asc"
     people.sort(key=lambda item: item.get(order_col) if item.get(order_col) is not None else -1,
                 reverse=reverse)
     people = people[: spec["limit"]]
-    label = {"pick": "拣货组", "check": "复核组"}
+    label = {"pick": "拣货组", "check": "复核组", "receive": "收货组", "flexible": "机动组"}
     series = []
     for metric in spec["metrics"]:
         values = []
         for item in people:
             value = item.get(metric)
             if METRIC_META.get(metric, {}).get("kind") == "money":
-                value = round(float(value or 0) / 10000.0, 2) if with_amount else None
+                # 人员 payload 的金额已是万元
+                value = round(float(value or 0), 2) if with_amount else None
             values.append(value)
         series.append({"name": METRIC_META[metric]["label"], "values": values, "metric": metric})
     return {
@@ -1344,12 +1439,26 @@ def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, arch
             "check_rows": totals.get("check_rows"),
             "pick_hours": totals.get("pick_hours"),
             "check_hours": totals.get("check_hours"),
+            "receive_people": totals.get("receive_people"),
+            "putaway_people": totals.get("putaway_people"),
+            "receive_rows": totals.get("receive_rows"),
+            "putaway_rows": totals.get("putaway_rows"),
+            "receive_hours": totals.get("receive_hours"),
+            "putaway_hours": totals.get("putaway_hours"),
+            "receive_rate": totals.get("receive_rate"),
+            "putaway_rate": totals.get("putaway_rate"),
+            "hours": totals.get("hours_total"),
             "pick_rate": totals.get("pick_rate"),
             "check_rate": totals.get("check_rate"),
             "pick_amount": totals.get("pick_amount"),
             "check_amount": totals.get("check_amount"),
+            "receive_amount": totals.get("receive_amount"),
+            "putaway_amount": totals.get("putaway_amount"),
+            "pick_check_amount": totals.get("pick_check_amount"),
             "amount": totals.get("amount"),
         }
+        if METRIC_META.get(metric, {}).get("kind") == "money" and not with_amount:
+            values[metric] = None
         return {"value": values.get(metric), "metric": metric,
                 "label": METRIC_META[metric]["label"], "unit": METRIC_META[metric].get("unit", "")}
     if dataset == "labor_summary":

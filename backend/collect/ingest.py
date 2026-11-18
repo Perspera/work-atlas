@@ -5,6 +5,7 @@
     任意文件名.xlsx / .xlsm / .csv
     靠表头识别类型，不依赖文件名：
       发运表：含 订单日期、波次号、订单组号、备件编码、出库时间
+      收货上架跟踪：含 收货单号、备件编码、收货人、上架人、收货日期、上架时间
       运输单：含 外部单号（波次号）、状态、承运商、订单组号
               （已停止导入，扫描时识别后跳过；历史 tms_status 数据保留）
 
@@ -15,6 +16,7 @@
     python ingest.py --register-waves F.txt --date 2026-09-05   # 批量登记波次
 """
 import csv
+import hashlib
 import io
 import json
 import os
@@ -91,6 +93,38 @@ BATTERY_DEALER_HEADERS = {
     "carrier": ["承运商", "线路"],
     "dest_city": ["送达城市"],
     "address": ["地址"],
+}
+
+# 收货上架跟踪（WMS「【入库】收货上架跟踪」导出）：一行 = 收货单的一个备件行，
+# 同一行同时带「收货」与「上架」两段作业；虚拟库会按 erp仓库名称 拆成多行。
+INBOUND_HEADERS = {
+    "recv_no": ["收货单号"],
+    "batch_no": ["批次号"],
+    "part_code": ["备件编码"],
+    "part_name": ["备件名称"],
+    "lpn": ["lpn", "LPN"],
+    "erp_wh": ["erp仓库名称", "ERP仓库名称"],
+    "order_type": ["订单类型"],
+    "qty_recv": ["收货量"],
+    "qty_put": ["上架量"],
+    "recv_person": ["收货人"],
+    "recv_time": ["收货日期"],
+    "recv_day": ["收货日期按天"],
+    "put_person": ["上架人"],
+    "put_time": ["上架时间"],
+    "put_day": ["上架日期"],
+    "put_location": ["上架库位"],
+    "pms_no": ["pms单号", "PMS单号"],
+    "erp_status": ["erp回传状态", "ERP回传状态"],
+}
+
+# 备件主数据（ERP 导出）：用「调拨价」当单价，收货/上架金额 = 数量 × 调拨价。
+# 实际文件 60MB / 6 个 sheet / 约 28 万个 SKU，且 <dimension> 声明是错的（A1），
+# 所以走流式读取，不整表 materialize。
+PART_HEADERS = {
+    "sku": ["备件编码", "SKU", "物料编码"],
+    "part_name": ["备件名称", "物料名称"],
+    "price": ["调拨价", "单价", "含税单价", "价格"],
 }
 
 
@@ -201,6 +235,12 @@ def _read_xlsx(path):
     try:
         out = []
         for ws in wb.worksheets:
+            # 有些系统导出的 xlsx 把 <dimension> 写成 A1，openpyxl read_only 会
+            # 据此只返回表头一行；reset_dimensions 后才会按实际 XML 流式返回。
+            try:
+                ws.reset_dimensions()
+            except AttributeError:
+                pass
             rows = []
             for row in ws.iter_rows(values_only=True):
                 rows.append(list(row))
@@ -261,10 +301,11 @@ def find_header(rows, wanted_groups):
 
 
 def detect_kind(rows):
-    """返回 ('ship'|'tms'|'dealer'|None, header_row, mapping, hits)。"""
+    """返回 ('ship'|'tms'|'dealer'|'inbound'|None, header_row, mapping, hits)。"""
     candidates = []
     for kind, spec, must in (
         ("ship", SHIP_HEADERS, ("order_date", "wave_no", "group_no")),
+        ("inbound", INBOUND_HEADERS, ("recv_no", "part_code")),
         ("tms", TMS_HEADERS, ("wave_no", "status")),
         ("dealer", DEALER_HEADERS, ("full_name",)),
         ("battery_dealer", BATTERY_DEALER_HEADERS, ("dealer",)),
@@ -368,6 +409,67 @@ def parse_ship(rows, header_idx, mapping):
 
 
 # ---------------------------------------------------------------- 写入
+def _inbound_line_key(item):
+    raw = "|".join(
+        [
+            str(item.get("recv_no") or ""),
+            str(item.get("batch_no") or ""),
+            str(item.get("part_code") or ""),
+            str(item.get("lpn") or ""),
+            str(item.get("erp_wh") or ""),
+            str(item.get("recv_time") or ""),
+            "%.4f" % float(item.get("qty_recv") or 0.0),
+        ]
+    )
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def parse_inbound(rows, header_idx, mapping):
+    """解析「收货上架跟踪」：一行同时带收货与上架两段作业。
+
+    行数口径按报表行数照算（虚拟库按 erp仓库名称 拆成多行也照算），
+    但 line_key 保证重复下载同一行只更新、不重复计数。
+    """
+    parsed = []
+    header_row = rows[header_idx] if 0 <= header_idx < len(rows) else []
+    for row in rows[header_idx + 1 :]:
+        if is_repeated_header(row, header_row, mapping):
+            continue
+        recv_no = text(row_get(row, mapping, "recv_no"))
+        part_code = text(row_get(row, mapping, "part_code"))
+        if not recv_no and not part_code:
+            continue
+        recv_time = norm_dt(row_get(row, mapping, "recv_time")) or norm_date(
+            row_get(row, mapping, "recv_day")
+        )
+        put_time = norm_dt(row_get(row, mapping, "put_time")) or norm_date(
+            row_get(row, mapping, "put_day")
+        )
+        item = {
+            "recv_no": recv_no,
+            "batch_no": text(row_get(row, mapping, "batch_no")),
+            "part_code": part_code,
+            "part_name": text(row_get(row, mapping, "part_name")),
+            "lpn": text(row_get(row, mapping, "lpn")),
+            "erp_wh": text(row_get(row, mapping, "erp_wh")),
+            "order_type": text(row_get(row, mapping, "order_type")),
+            "qty_recv": num(row_get(row, mapping, "qty_recv")),
+            "qty_put": num(row_get(row, mapping, "qty_put")),
+            "recv_person": text(row_get(row, mapping, "recv_person")),
+            "recv_time": recv_time,
+            "recv_date": (recv_time or "")[:10] or None,
+            "put_person": text(row_get(row, mapping, "put_person")),
+            "put_time": put_time,
+            "put_date": (put_time or "")[:10] or None,
+            "put_location": text(row_get(row, mapping, "put_location")),
+            "pms_no": text(row_get(row, mapping, "pms_no")),
+            "erp_status": text(row_get(row, mapping, "erp_status")),
+        }
+        item["line_key"] = _inbound_line_key(item)
+        parsed.append(item)
+    return parsed
+
+
 SHIP_UPSERT = """
 INSERT INTO ship_lines(
   order_date, wave_no, wms_no, line_no, group_no, dealer_full, zone, doc_type,
@@ -478,6 +580,83 @@ def _upsert_ship(conn, rows, file_id):
     return changes
 
 
+INBOUND_UPSERT = """
+INSERT INTO inbound_lines(
+  src_file_id, recv_no, batch_no, part_code, part_name, lpn, erp_wh, order_type,
+  qty_recv, qty_put, recv_person, recv_time, recv_date,
+  put_person, put_time, put_date, put_location, pms_no, erp_status, line_key)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(line_key) DO UPDATE SET
+  src_file_id=excluded.src_file_id, recv_no=excluded.recv_no, batch_no=excluded.batch_no,
+  part_code=excluded.part_code, part_name=excluded.part_name, lpn=excluded.lpn,
+  erp_wh=excluded.erp_wh, order_type=excluded.order_type, qty_recv=excluded.qty_recv,
+  qty_put=excluded.qty_put, recv_person=excluded.recv_person, recv_time=excluded.recv_time,
+  recv_date=excluded.recv_date, put_person=excluded.put_person, put_time=excluded.put_time,
+  put_date=excluded.put_date, put_location=excluded.put_location, pms_no=excluded.pms_no,
+  erp_status=excluded.erp_status
+"""
+
+
+def _existing_inbound_map(conn, rows):
+    keys = sorted({r["line_key"] for r in rows})
+    existing = {}
+    for start in range(0, len(keys), 400):
+        part = keys[start : start + 400]
+        marks = ",".join("?" * len(part))
+        for row in conn.execute(
+            "SELECT line_key, recv_person, put_person, put_time, put_location, qty_put, erp_status "
+            "FROM inbound_lines WHERE line_key IN (%s)" % marks,
+            part,
+        ):
+            existing[row["line_key"]] = (
+                row["recv_person"],
+                row["put_person"],
+                row["put_time"],
+                row["put_location"],
+                round(float(row["qty_put"] or 0.0), 4),
+                row["erp_status"],
+            )
+    return existing
+
+
+def _upsert_inbound(conn, rows, file_id):
+    """按 line_key UPSERT；同一行后续下载补上上架信息时覆盖原行（不新增行）。"""
+    existing = _existing_inbound_map(conn, rows)
+    changes = {"added": 0, "changed": 0, "dates": set()}
+    payload = []
+    for r in rows:
+        current = (
+            r["recv_person"],
+            r["put_person"],
+            r["put_time"],
+            r["put_location"],
+            round(float(r["qty_put"] or 0.0), 4),
+            r["erp_status"],
+        )
+        previous = existing.get(r["line_key"])
+        if previous is None:
+            changes["added"] += 1
+        elif previous != current:
+            changes["changed"] += 1
+        else:
+            continue
+        for field in ("recv_date", "put_date"):
+            if r.get(field):
+                changes["dates"].add(r[field])
+        payload.append(
+            (
+                file_id, r["recv_no"], r["batch_no"], r["part_code"], r["part_name"],
+                r["lpn"], r["erp_wh"], r["order_type"], r["qty_recv"], r["qty_put"],
+                r["recv_person"], r["recv_time"], r["recv_date"],
+                r["put_person"], r["put_time"], r["put_date"], r["put_location"],
+                r["pms_no"], r["erp_status"], r["line_key"],
+            )
+        )
+    if payload:
+        conn.executemany(INBOUND_UPSERT, payload)
+    return changes
+
+
 # ---------------------------------------------------------------- 扫描
 def resolve_dirs(config):
     dirs = []
@@ -545,6 +724,15 @@ def scan(conn, config, force=False, verbose=True, wait=True):
         _SCAN_LOCK.release()
 
 
+PART_MASTER_NAME_HINTS = ("备件主数据", "主数据")
+
+
+def is_part_master_name(name):
+    """备件主数据不是业务报表，扫描时跳过（由数据源页的「导入备件主数据」处理）。"""
+    base = str(name or "")
+    return any(hint in base for hint in PART_MASTER_NAME_HINTS) and base.lower().endswith((".xlsx", ".xlsm"))
+
+
 def _scan_locked(conn, config, force=False, verbose=True):
     dirs = resolve_dirs(config)
     report = {
@@ -581,6 +769,9 @@ def _scan_locked(conn, config, force=False, verbose=True):
         try:
             stat = os.stat(path)
         except OSError:
+            continue
+        if is_part_master_name(os.path.basename(path)):
+            report["skipped"] += 1
             continue
         # 同一份文件被拷到多个目录时只导入一次（按 名称+大小+修改时间 去重）
         key = (os.path.basename(path), stat.st_size, round(stat.st_mtime, 3))
@@ -638,6 +829,12 @@ def _scan_locked(conn, config, force=False, verbose=True):
                     # 运输单状态表已停止导入；历史 tms_status 数据继续保留。
                     tms_seen = True
                     continue
+                elif kind == "inbound":
+                    parsed = parse_inbound(rows, header_idx, mapping)
+                    changes = _upsert_inbound(conn, parsed, 0)
+                    change_acc["added"] += changes["added"]
+                    change_acc["changed"] += changes["changed"]
+                    file_dates |= changes["dates"]
                 elif kind == "battery_dealer":
                     parsed = _import_battery_dealer_rows(conn, rows, header_idx, mapping)
                 else:
@@ -672,6 +869,10 @@ def _scan_locked(conn, config, force=False, verbose=True):
         if "ship" in kinds:
             conn.execute(
                 "UPDATE ship_lines SET src_file_id=? WHERE src_file_id=0", (file_id,)
+            )
+        if "inbound" in kinds:
+            conn.execute(
+                "UPDATE inbound_lines SET src_file_id=? WHERE src_file_id=0", (file_id,)
             )
         try:
             if "ship" in kinds and "出库流程节点时间跟踪" in os.path.basename(path):
@@ -826,6 +1027,132 @@ def import_dealer_workbook(conn, path):
 def import_dealers(conn, path):
     result = import_dealer_workbook(conn, path)
     return result["base"]
+
+
+# ---------------------------------------------------------------- 备件主数据（调拨价）
+PART_UPSERT = (
+    "INSERT INTO part_master(sku, part_name, price, updated_at) VALUES(?,?,?,?) "
+    "ON CONFLICT(sku) DO UPDATE SET part_name=excluded.part_name, "
+    "price=excluded.price, updated_at=excluded.updated_at"
+)
+
+
+def _part_header_mapping(row):
+    """从一行表头里解析 {字段: 列号}，至少要有 sku + price。"""
+    cells = [norm_header(cell) for cell in row]
+    mapping = {}
+    for field, aliases in PART_HEADERS.items():
+        for alias in aliases:
+            key = norm_header(alias)
+            if key and key in cells:
+                mapping[field] = cells.index(key)
+                break
+    return mapping
+
+
+def find_part_master_file(dirs):
+    """在源目录里找最新的「备件主数据*.xlsx」（按修改时间）。"""
+    best = None
+    for directory in dirs or []:
+        try:
+            names = os.listdir(directory)
+        except OSError:
+            continue
+        for name in names:
+            if not name.lower().endswith((".xlsx", ".xlsm")):
+                continue
+            if "备件主数据" not in name and "主数据" not in name:
+                continue
+            path = os.path.join(directory, name)
+            try:
+                mtime = os.path.getmtime(path)
+            except OSError:
+                continue
+            if best is None or mtime > best[0]:
+                best = (mtime, path)
+    return best[1] if best else None
+
+
+def iter_part_master(path):
+    """流式产出 {"sku","part_name","price"}（只保留当前行）。
+
+    主数据文件 60MB / 6 个 sheet / 约 28 万 SKU，且 <dimension> 声明错误，
+    整表 materialize 会吃掉几个 GB 内存，必须逐行读。
+    """
+    try:
+        from openpyxl import load_workbook
+    except ImportError as exc:
+        raise RuntimeError(
+            "缺少 Excel 解析依赖 openpyxl，xlsx 文件无法读取。"
+            "修复：\"%s\" -m pip install -r requirements.txt" % sys.executable
+        ) from exc
+
+    wb = load_workbook(path, read_only=True, data_only=True)
+    try:
+        for ws in wb.worksheets:
+            try:
+                ws.reset_dimensions()
+            except AttributeError:
+                pass
+            mapping = None
+            scanned = 0
+            for row in ws.iter_rows(values_only=True):
+                if mapping is None:
+                    scanned += 1
+                    if scanned > 15:
+                        break
+                    mapping = _part_header_mapping(row)
+                    if "sku" not in mapping or "price" not in mapping:
+                        mapping = None
+                    continue
+                values = list(row)
+                sku = text(values[mapping["sku"]]) if mapping["sku"] < len(values) else None
+                if not sku:
+                    continue
+                price = num(values[mapping["price"]]) if mapping["price"] < len(values) else None
+                name = (
+                    text(values[mapping["part_name"]])
+                    if "part_name" in mapping and mapping["part_name"] < len(values)
+                    else None
+                )
+                yield {"sku": sku, "part_name": name, "price": price}
+    finally:
+        try:
+            wb.close()
+        except Exception:
+            pass
+
+
+def import_part_master(conn, path, progress=None):
+    """导入备件主数据（upsert by sku）。progress(dict) 用于前端轮询进度。"""
+    now = db.now_str()
+    imported = 0
+    skipped = 0
+    buffer = []
+
+    def flush():
+        if not buffer:
+            return
+        conn.executemany(PART_UPSERT, buffer)
+        conn.commit()
+        buffer.clear()
+
+    for item in iter_part_master(path):
+        price = item.get("price")
+        if price is None or price < 0:
+            skipped += 1
+            continue
+        buffer.append((item["sku"], item.get("part_name"), float(price), now))
+        imported += 1
+        if len(buffer) >= 2000:
+            flush()
+            if progress:
+                progress({"imported": imported, "skipped": skipped})
+    flush()
+    if progress:
+        progress({"imported": imported, "skipped": skipped})
+    total = conn.execute("SELECT COUNT(*) AS n FROM part_master").fetchone()["n"]
+    return {"imported": imported, "skipped": skipped, "total_skus": int(total or 0)}
 
 
 # ---------------------------------------------------------------- CLI

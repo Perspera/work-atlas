@@ -56,7 +56,7 @@ export function LaborSummaryPanel({ date, onOpenGroups }: { date: string; onOpen
       <div className="empty-state">
         <div className="t">人员分组未配置</div>
         <div className="d">
-          周/月/季度汇总需要按拣货组 / 复核组拆分。请先在「人员分组」里配置名单（一人只能归一个组），再看汇总。
+          周/月/季度汇总需要按拣货组 / 复核组 / 收货组 / 机动组拆分。请先在「人员分组」里配置名单（一人只能归一个组），再看汇总。
         </div>
         <button className="btn btn-primary" onClick={onOpenGroups}>去配置人员分组</button>
       </div>
@@ -94,9 +94,15 @@ export function LaborSummaryPanel({ date, onOpenGroups }: { date: string; onOpen
         </button>
       </div>
 
-      {data.ungrouped && (data.ungrouped.people > 0 || data.ungrouped.pick_rows > 0 || data.ungrouped.check_rows > 0) && (
+      {data.ungrouped && (
+        data.ungrouped.people > 0 ||
+        data.ungrouped.pick_rows > 0 ||
+        data.ungrouped.check_rows > 0 ||
+        data.ungrouped.receive_rows > 0 ||
+        data.ungrouped.putaway_rows > 0
+      ) && (
         <div className="banner">
-          本期已排除 {data.ungrouped.people} 人（拣货 {num(data.ungrouped.pick_rows)} 行 / 复核 {num(data.ungrouped.check_rows)} 行）；
+          本期已排除 {data.ungrouped.people} 人（拣货 {num(data.ungrouped.pick_rows)} 行 / 复核 {num(data.ungrouped.check_rows)} 行 / 收货 {num(data.ungrouped.receive_rows)} 行 / 上架 {num(data.ungrouped.putaway_rows)} 行）；
           名单外人员的作业不计入下方汇总。
           <button className="btn btn-sm" onClick={onOpenGroups}>查看名单</button>
         </div>
@@ -109,12 +115,12 @@ export function LaborSummaryPanel({ date, onOpenGroups }: { date: string; onOpen
       )}
 
       <div className="small muted" style={{ lineHeight: 1.9, marginTop: 12 }}>
-        口径说明：一人只归一个组，分组完全按名单；同一人既有拣货又有复核时，两种作业都计入其所属组。
-        组级“工作量”= 该组人员的拣货行 + 复核行，因两组互斥，合计 = 两组相加；
+        口径说明：一人只归一个组，分组完全按名单；同一人做了多种作业时，各作业量分别计入其所属组。
+        组级“工作量”= 该组人员的拣货 + 复核 + 收货 + 上架行，因各组互斥，合计 = 四组相加；
         人效 = 行数 ÷ 有效作业工时（相邻间隔累计、扣除休息时段）；上期按“截至同一天数”对齐；
-        金额按当前发运明细实时汇总；个别人员工时不足 0.1h 时个人人效显示「–」。
+        金额只统计拣货与复核（发运明细），收货/上架的金额字段为「–」；个别人员工时不足 0.1h 时个人人效显示「–」。
         <br />
-        说明：复核人员通常覆盖多个订单组，个人复核行可能大于拣货行；人员图已按组拆分，本组作业段排在第一段（横向在左 / 纵向在底）。
+        说明：复核人员通常覆盖多个订单组，个人复核行可能大于拣货行；收货/上架来自 WMS「收货上架跟踪」报表，行数按报表行计；人员图已按组拆分，本组作业段排在第一段（横向在左 / 纵向在底）。
         汇总页组件统一在「看板总台 → 人工作业量 · 汇总」编辑、发布。
       </div>
     </>

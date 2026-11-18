@@ -81,7 +81,10 @@ def main():
         counts = rules.labor_roster_update(
             conn, {"pick": [pick_person], "check": [check_person]}, 1
         )
-        check("名单保存（一人一组）", counts == {"pick": 1, "check": 1}, str(counts))
+        check("名单保存（一人一组）",
+              counts.get("pick") == 1 and counts.get("check") == 1
+              and counts.get("receive", 0) == 0 and counts.get("flexible", 0) == 0,
+              str(counts))
         try:
             rules.labor_roster_update(conn, {"pick": [pick_person], "check": [pick_person]}, 1)
             check("同一人不能同时归两组", False, "未报错")
@@ -140,7 +143,7 @@ def main():
         while day <= d1:
             item = rules.labor_stats(conn, day.isoformat())
             daily_rows += item["totals"]["rows"]
-            daily_hours += item["totals"]["pick_hours"] + item["totals"]["check_hours"]
+            daily_hours += item["totals"].get("hours_total", 0.0)
             daily_amount += item["totals"]["amount"]
             day += timedelta(days=1)
         check("汇总行数 = 逐日名单口径之和", summary["totals"]["rows"] == daily_rows,
@@ -148,8 +151,8 @@ def main():
         check("汇总工时 = 逐日名单口径之和", abs(summary["totals"]["hours"] - daily_hours) <= 0.05,
               "%s vs %s" % (summary["totals"]["hours"], daily_hours))
         check("汇总金额 = 逐日名单口径之和（万元）",
-              abs(summary["totals"]["amount"] / 10000.0 - daily_amount) <= 0.05,
-              "%s vs %s" % (round(summary["totals"]["amount"] / 10000.0, 2), round(daily_amount, 2)))
+              abs(summary["totals"]["amount"] - daily_amount) <= 0.05,
+              "%s vs %s" % (round(summary["totals"]["amount"], 2), round(daily_amount, 2)))
 
         prev = rules.previous_labor_date(conn, work_date)
         check("上一作业日可取", bool(prev) and prev < work_date, "%s < %s" % (prev, work_date))

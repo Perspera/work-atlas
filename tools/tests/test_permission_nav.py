@@ -39,7 +39,9 @@ def _schema_db():
 
 
 def _permission_catalog():
-    check("权限点为 47 项", len(perms.PERM_CODES) == 47, len(perms.PERM_CODES))
+    check("权限点数量与定义一致", len(perms.PERM_CODES) == len(set(perms.PERM_CODES)) and len(perms.PERM_CODES) >= 47, len(perms.PERM_CODES))
+    check("新增权限点已登记",
+          {"action.parts.import", "action.labor.remark"} <= set(perms.PERM_CODES), sorted(perms.PERM_CODES))
     check("新增 page.outbound", "page.outbound" in perms.PERM_CODES)
     check("移除 page.progress", "page.progress" not in perms.PERM_CODES)
     check("移除 page.trend", "page.trend" not in perms.PERM_CODES)

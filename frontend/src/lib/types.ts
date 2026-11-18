@@ -121,39 +121,131 @@ export interface LaborCandidate {
   person: string;
   pick_rows: number;
   check_rows: number;
+  receive_rows: number;
+  putaway_rows: number;
   last_work: string;
   wave_person: boolean;
-  group: "pick" | "check" | null;
+  group: LaborGroup | null;
   dual: boolean;
 }
 
 export interface LaborGroupsData {
   pick: LaborRosterEntry[];
   check: LaborRosterEntry[];
+  receive: LaborRosterEntry[];
+  flexible: LaborRosterEntry[];
   candidates: LaborCandidate[];
   configured: boolean;
   can_edit: boolean;
+}
+
+/** 单人当天的四类作业数据（rows/hours 带自动值与人工校正标记）。 */
+export interface LaborRow {
+  person: string;
+  group: LaborGroup | null;
+  pick_rows: number;
+  pick_hours: number;
+  pick_hours_auto: number;
+  pick_rate: number | null;
+  pick_adjusted: boolean;
+  pick_amount: number | null;
+  check_rows: number;
+  check_hours: number;
+  check_hours_auto: number;
+  check_rate: number | null;
+  check_adjusted: boolean;
+  check_amount: number | null;
+  receive_rows: number;
+  receive_hours: number;
+  receive_hours_auto: number;
+  receive_rate: number | null;
+  receive_adjusted: boolean;
+  receive_amount: number | null;
+  putaway_rows: number;
+  putaway_hours: number;
+  putaway_hours_auto: number;
+  putaway_rate: number | null;
+  putaway_adjusted: boolean;
+  putaway_amount: number | null;
+  /** 拣货+复核行数（历史口径，工时/人效不用它）。 */
+  rows: number;
+  rows_total: number;
+  hours_total: number;
+  rate_total: number | null;
+  /** 四类作业合计金额（万元）。 */
+  amount?: number | null;
+  pick_check_amount?: number | null;
+}
+
+export interface LaborAdjustment {
+  hours: number | null;
+  note?: string | null;
+  updated_at?: string;
+}
+
+export interface LaborData {
+  date: string;
+  mode?: "live" | "archive";
+  rows: LaborRow[];
+  totals: Record<string, number>;
+  roster: { configured: boolean; pick: number; check: number; receive: number; flexible: number; size: number };
+  ungrouped: {
+    people: number;
+    pick: { people: number; rows: number; amount: number | null };
+    check: { people: number; rows: number; amount: number | null };
+    receive: { people: number; rows: number; amount?: number | null };
+    putaway: { people: number; rows: number; amount?: number | null };
+  };
+  adjustments: Record<string, LaborAdjustment>;
+  archived?: boolean;
+  archived_at?: string | null;
+  archived_rows?: number;
+  can_adjust?: boolean;
+  can_archive?: boolean;
+  can_settings?: boolean;
+  can_groups?: boolean;
+  gap_minutes?: number;
+  break_count?: number;
+}
+
+export interface LaborDetailData extends LaborData {
+  remarks: Record<string, { note: string; updated_at: string }>;
+  can_remark: boolean;
+  with_amount?: boolean;
 }
 
 export interface LaborSummaryGroup {
   people: number;
   days: number;
   rows: number;
-  pick_rows: number;
-  check_rows: number;
   hours: number;
+  pick_rows: number;
   pick_hours: number;
+  check_rows: number;
   check_hours: number;
+  receive_rows: number;
+  receive_hours: number;
+  putaway_rows: number;
+  putaway_hours: number;
   amount: number | null;
   pick_amount: number | null;
   check_amount: number | null;
+  receive_amount: number | null;
+  putaway_amount: number | null;
   rate: number | null;
   avg_daily: number;
 }
 
+export type LaborGroupMap = Record<LaborGroup, LaborSummaryGroup>;
+
 export interface LaborSummaryPerson {
   person: string;
-  group: "pick" | "check";
+  group: LaborGroup | null;
+  days: number;
+  rows: number;
+  hours: number;
+  rate: number | null;
+  amount: number | null;
   pick_rows: number;
   pick_hours: number;
   pick_rate: number | null;
@@ -162,17 +254,20 @@ export interface LaborSummaryPerson {
   check_hours: number;
   check_rate: number | null;
   check_amount: number | null;
-  days: number;
-  rows: number;
-  hours: number;
-  rate: number | null;
-  amount: number | null;
+  receive_rows: number;
+  receive_hours: number;
+  receive_rate: number | null;
+  putaway_rows: number;
+  putaway_hours: number;
+  putaway_rate: number | null;
 }
 
 export interface LaborSummaryDayPart {
   rows: number;
   pick_rows: number;
   check_rows: number;
+  receive_rows: number;
+  putaway_rows: number;
   amount: number | null;
 }
 
@@ -180,6 +275,8 @@ export interface LaborSummaryDay {
   date: string;
   pick: LaborSummaryDayPart;
   check: LaborSummaryDayPart;
+  receive: LaborSummaryDayPart;
+  flexible: LaborSummaryDayPart;
 }
 
 export interface LaborSummaryStrip {
@@ -187,7 +284,7 @@ export interface LaborSummaryStrip {
   label: string;
   start: string;
   end: string;
-  groups: { pick: LaborSummaryGroup; check: LaborSummaryGroup };
+  groups: LaborGroupMap;
 }
 
 export interface LaborSummaryData {
@@ -206,22 +303,37 @@ export interface LaborSummaryData {
     label: string;
     prev_label: string;
   };
-  groups?: { pick: LaborSummaryGroup; check: LaborSummaryGroup };
-  prev?: { groups: { pick: LaborSummaryGroup; check: LaborSummaryGroup } };
+  groups?: LaborGroupMap;
+  prev?: { groups: LaborGroupMap };
   totals?: {
     people: number;
     rows: number;
+    pick_check_rows: number;
     pick_rows: number;
     check_rows: number;
+    receive_rows: number;
+    putaway_rows: number;
     hours: number;
+    pick_hours: number;
+    check_hours: number;
+    receive_hours: number;
+    putaway_hours: number;
     amount: number | null;
+    pick_amount: number | null;
+    check_amount: number | null;
     rate: number | null;
   };
   people?: LaborSummaryPerson[];
   daily?: LaborSummaryDay[];
   strip?: LaborSummaryStrip[];
-  roster?: { configured: boolean; pick: number; check: number; size: number };
-  ungrouped?: { people: number; pick_rows: number; check_rows: number; amount: number | null };
+  roster?: { configured: boolean; pick: number; check: number; receive: number; flexible: number; size: number };
+  ungrouped?: {
+    people: number;
+    pick_rows: number;
+    check_rows: number;
+    receive_rows: number;
+    putaway_rows: number;
+    amount: number | null;
+  };
   coverage?: { days: number; first: string | null; last: string | null };
 }
-
