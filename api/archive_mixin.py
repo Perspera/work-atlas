@@ -90,12 +90,12 @@ class ArchiveMixin:
         )
 
     def api_outbound_archive_dates(self, _match, _query):
-        self.require("page.sources")
+        self.require("page.outbound")
         self.json_out({"rows": outbound_archive.list_dates(self.conn)})
 
     def api_outbound_archive(self, _match, query):
         """出库流程节点时间跟踪归档元数据。"""
-        self.require("page.sources")
+        self.require("page.outbound")
         date = (query.get("date") or [""])[0].strip()
         self.json_out({
             "archive": outbound_archive.get_meta(self.conn, date or None),
@@ -104,7 +104,7 @@ class ArchiveMixin:
 
     def api_outbound_archive_query(self, _match, query):
         """按文件表头内容 + 日期区间分页查询归档数据。"""
-        self.require("page.sources")
+        self.require("page.outbound")
         filters = self._outbound_filters(query)
         try:
             page = int((query.get("page") or ["1"])[0])

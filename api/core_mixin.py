@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""核心看板：元信息、总览、进度、单量、趋势、订单组查询、数据源与扫描"""
+"""核心看板：元信息、总览、单量、订单组查询、数据源与扫描"""
 
 from backend.archives import archive
 from backend.archives import archive_refresh
 from backend.core import db
+from backend.core import perms
 from backend.collect import ingest
 import json
 import os
@@ -18,11 +19,8 @@ from api.runtime import CONFIG, HUB, ApiError, log_line
 class CoreMixin:
 
     def api_meta(self, _match, _query):
-        self.require(
-            "page.overview", "page.progress", "page.volume", "page.trend",
-            "page.dashboard", "page.waves", "page.orders", "page.labor",
-            "page.alerts", "page.screen",
-        )
+        # 只要拥有任一页面权限，就能加载 shell 元信息；避免只授权单页的账号被 403。
+        self.require(*[code for code in perms.PERM_CODES if code.startswith("page.")])
         rows = self.conn.execute("SELECT COUNT(*) AS c FROM source_files").fetchone()
         return self.json_out(
             {
@@ -48,35 +46,14 @@ class CoreMixin:
         date = self.biz_date(query)
         self.json_out(rules.overview(self.conn, date, self.user["id"], self.with_amount()))
 
-    def api_progress(self, _match, query):
-        self.require("page.progress")
-        date = self.biz_date(query)
-        self.json_out(
-            rules.progress(
-                self.conn, date, self.user["id"], self.with_amount(),
-                CONFIG.get("cutoff_time", "16:00"),
-            )
-        )
-
     def api_volume(self, _match, query):
         self.require("page.volume")
         date = self.biz_date(query)
         period = (query.get("period") or ["today"])[0].strip()
         self.json_out(rules.volume_period(self.conn, date, period, self.user["id"], self.with_amount()))
 
-    def api_trend(self, _match, query):
-        self.require("page.trend")
-        try:
-            days = int((query.get("days") or ["30"])[0])
-        except ValueError:
-            days = 30
-        data = rules.trend(self.conn, days)
-        if not self.with_amount():
-            data["amount"] = [None for _ in data["amount"]]
-        self.json_out(data)
-
     def api_orders(self, _match, query):
-        self.require("page.volume", "page.progress")
+        self.require("page.volume")
         date = self.biz_date(query)
         self.json_out(
             rules.orders_page(
@@ -91,7 +68,8 @@ class CoreMixin:
 
     def api_summary(self, _match, query):
         """单量表同口径交叉表：承运商/线路 × 库区。"""
-        self.require("page.volume", "page.progress", "action.export")
+        self.require("page.volume")
+        self.require("action.export")
         date = self.biz_date(query)
         self.json_out(rules.summary_matrix(self.conn, date, self.user["id"], self.with_amount()))
 
@@ -200,14 +178,6 @@ class CoreMixin:
         start = (file_page - 1) * file_page_size
         files = files[start : start + file_page_size]
         dirs = ingest.resolve_dirs(CONFIG)
-        registered = rules.biz_dates(self.conn)
-        target = registered[0]["biz_date"] if registered else rules.default_biz_date(self.conn)
-        tms = sorted(
-            {r["wave_no"] for r in self.conn.execute(
-                "SELECT wave_no FROM wave_registry WHERE biz_date=? AND deleted_at IS NULL", (target,)
-            )}
-            - {r["wave_no"] for r in self.conn.execute("SELECT wave_no FROM tms_status")}
-        )
         unmapped = self._unmapped_dealers()
         self.json_out(
             {
@@ -220,7 +190,6 @@ class CoreMixin:
                 "last_scan": db.get_meta(self.conn, "last_scan_at", ""),
                 "last_scan_error": db.get_meta(self.conn, "last_scan_error", ""),
                 "scan_sec": CONFIG.get("scan_sec", 60),
-                "tms_unmatched": tms,
                 "unmapped": unmapped[:200],
                 "unmapped_count": len(unmapped),
                 "data_range": rules.data_range(self.conn),

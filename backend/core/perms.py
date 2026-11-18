@@ -9,9 +9,7 @@
 PERMISSIONS = [
     # 页面
     ("page.overview", "页面", "今日总览", "查看总览页"),
-    ("page.progress", "页面", "作业进度", "查看作业进度页"),
     ("page.volume", "页面", "单量分析", "查看单量分析页"),
-    ("page.trend", "页面", "趋势分析", "查看趋势页"),
     ("page.waves", "页面", "波次登记", "查看波次登记页"),
     ("page.orders", "页面", "订单组登记", "查看订单组台账（含每日存档）"),
     ("page.battery", "页面", "动力电池登记", "查看动力电池订单组登记"),
@@ -19,6 +17,7 @@ PERMISSIONS = [
     ("page.alerts", "页面", "预警中心", "查看预警消息与线路预警状态"),
     ("page.screen", "页面", "大屏模式", "打开大屏轮播页面"),
     ("page.sources", "页面", "数据源", "查看数据源与导入状态"),
+    ("page.outbound", "页面", "出库归档", "查看出库流程节点时间归档"),
     ("page.dashboard", "页面", "自定义看板", "查看/进入自定义看板"),
     ("page.users", "页面", "用户与权限", "用户、组、权限管理页"),
     ("page.audit", "页面", "审计日志", "查看操作审计"),
@@ -85,9 +84,7 @@ PRESETS = {
     },
     "viewer": {
         "page.overview",
-        "page.progress",
         "page.volume",
-        "page.trend",
         "page.labor",
         "page.alerts",
         "page.screen",

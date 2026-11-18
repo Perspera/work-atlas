@@ -3,9 +3,13 @@
 
 from backend.core import auth
 from backend.core import db
+from backend.collect import ingest
+from backend.domain import user_import
 import json
+import os
 from backend.core import perms
 import re
+import tempfile
 
 from api.runtime import ApiError
 
@@ -20,8 +24,13 @@ class AdminMixin:
             "SELECT gm.user_id, g.id, g.name FROM group_members gm JOIN groups g ON g.id=gm.group_id"
         ):
             groups.setdefault(r["user_id"], []).append({"id": r["id"], "name": r["name"]})
+        direct = {}
+        for r in self.conn.execute("SELECT user_id, perm_code, effect FROM user_permissions"):
+            item = direct.setdefault(r["user_id"], {"allow": [], "deny": []})
+            item["allow" if r["effect"] == "allow" else "deny"].append(r["perm_code"])
         result = []
         for r in rows:
+            own = direct.get(r["id"], {"allow": [], "deny": []})
             result.append(
                 {
                     "id": r["id"],
@@ -33,6 +42,8 @@ class AdminMixin:
                     "created_at": r["created_at"],
                     "groups": groups.get(r["id"], []),
                     "permissions": sorted(auth.effective_permissions(self.conn, r["id"])),
+                    "allow": sorted(own["allow"]),
+                    "deny": sorted(own["deny"]),
                 }
             )
         self.json_out({"rows": result, "groups": self._groups_payload()})
@@ -50,10 +61,26 @@ class AdminMixin:
         if problem:
             raise ApiError(400, problem)
         role = body.get("role") or "viewer"
+        if role not in perms.ROLE_TITLES:
+            raise ApiError(400, "角色不存在")
         uid = auth.create_user(
             self.conn, username, (body.get("display_name") or username).strip(),
             password, role=role, must_change=1,
         )
+        if body.get("allow") is not None or body.get("deny") is not None:
+            self.conn.execute("DELETE FROM user_permissions WHERE user_id=?", (uid,))
+            for code in body.get("allow") or []:
+                if code in perms.PERM_CODES:
+                    self.conn.execute(
+                        "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'allow')",
+                        (uid, code),
+                    )
+            for code in body.get("deny") or []:
+                if code in perms.PERM_CODES:
+                    self.conn.execute(
+                        "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'deny')",
+                        (uid, code),
+                    )
         for gid in body.get("groups") or []:
             self.conn.execute(
                 "INSERT OR IGNORE INTO group_members(group_id, user_id) VALUES(?,?)", (int(gid), uid)
@@ -116,6 +143,41 @@ class AdminMixin:
         auth.set_password(self.conn, uid, password, must_change=1)
         db.audit(self.conn, self.user, self.client_ip(), "user.resetpwd", user["username"], "")
         self.json_out({"ok": True, "temp_password": password})
+
+    def api_users_import(self, _match, _query):
+        self.require("action.users.manage")
+        raw = self.read_body()
+        if not raw:
+            raise ApiError(400, "请选择 CSV 或 XLSX 文件")
+        suffix = ".xlsx" if raw[:4] == b"PK\x03\x04" else ".csv"
+        path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as fh:
+                fh.write(raw)
+                path = fh.name
+            sheets = ingest.read_any(path)
+            rows = next((rows for _name, rows in sheets if rows), None)
+            if not rows:
+                raise ApiError(400, "文件中没有可导入的数据")
+            result = user_import.import_users(self.conn, rows)
+        except ApiError:
+            raise
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        except Exception as exc:
+            raise ApiError(400, "文件解析失败：%s" % exc)
+        finally:
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        db.bump_version(self.conn)
+        db.audit(
+            self.conn, self.user, self.client_ip(), "user.import", "",
+            "ok=%d fail=%d total=%d" % (len(result["created"]), len(result["errors"]), result["total"]),
+        )
+        self.json_out(result)
 
     def api_groups(self, _match, _query):
         self.require("action.users.manage")

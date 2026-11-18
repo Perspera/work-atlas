@@ -52,7 +52,7 @@ export type WidgetData =
   | { kind: "value"; value: number | string; metric: string; label: string; unit?: string; delta?: number | null; prev_value?: number | string; prev_date?: string }
   | { kind: "series"; categories: string[]; series: WidgetSeries[]; dimension?: string }
   | { kind: "funnel"; items: { label: string; value: number }[] }
-  | { kind: "rows"; rows: Record<string, unknown>[]; columns: WidgetColumn[]; total?: number; empty_text?: string }
+  | { kind: "rows"; rows: Record<string, unknown>[]; columns: WidgetColumn[]; total?: number; empty_text?: string; summary?: Record<string, number | null> }
   | { kind: "text"; text: string };
 
 /** 组件级配色：默认单色，马卡龙/多巴胺为可选色系（与旧版 COLOR_SCHEMES 一致）。 */
@@ -281,6 +281,7 @@ function SeriesBody({
 
 function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
   if (!data.rows.length) return <Empty text={data.empty_text || "暂无数据"} />;
+  const summary = data.summary;
   return (
     <div className="table-wrap" style={{ maxHeight: "100%" }}>
       <table className="tbl">
@@ -318,6 +319,34 @@ function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
             </tr>
           ))}
         </tbody>
+        {summary && (
+          <tfoot>
+            <tr>
+              {data.columns.map((column, index) => {
+                const value = summary[column.key];
+                const isRate = column.key.endsWith("_rate");
+                const isAmount = column.key === "amount" && typeof value === "number";
+                return (
+                  <td key={column.key} className={column.align === "right" ? "num" : ""}>
+                    {index === 0
+                      ? "合计"
+                      : value === null || value === undefined
+                        ? ""
+                        : isRate
+                          ? pct(value)
+                          : isAmount
+                            ? column.format === "yuan"
+                              ? num(value, 2)
+                              : money(value)
+                            : typeof value === "number"
+                              ? num(value)
+                              : String(value)}
+                  </td>
+                );
+              })}
+            </tr>
+          </tfoot>
+        )}
       </table>
     </div>
   );

@@ -692,10 +692,6 @@ def main(argv):
         outbound_archive.backfill_history(conn)
     except Exception:  # noqa: BLE001
         log_line("出库归档迁移失败\n%s" % traceback.format_exc())
-    try:
-        auth.ensure_presets(conn)
-    except Exception:  # noqa: BLE001
-        log_line("权限预设补齐失败\n%s" % traceback.format_exc())
     db.set_meta(conn, "last_boot_at", db.now_str())
 
     thread = threading.Thread(target=scanner_loop, name="scanner", daemon=True)

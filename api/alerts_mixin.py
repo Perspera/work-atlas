@@ -21,11 +21,17 @@ class AlertsMixin:
             limit = int((query.get("limit") or ["100"])[0] or 100)
         except ValueError:
             limit = 100
+        date = (query.get("date") or [""])[0].strip()
+        if date and not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            raise ApiError(400, "date 需为 YYYY-MM-DD")
         rows = alerts.list_notifications(
             self.conn, self.user["id"], unread_only=unread_only,
-            limit=min(500, max(1, limit)), all_users=all_users,
+            limit=min(500, max(1, limit)), all_users=all_users, biz_date=date or None,
         )
-        self.json_out({"rows": rows, "unread": alerts.unread_count(self.conn, self.user["id"])})
+        payload = {"rows": rows, "unread": alerts.unread_count(self.conn, self.user["id"])}
+        if date:
+            payload["unread_today"] = alerts.unread_count(self.conn, self.user["id"], biz_date=date)
+        self.json_out(payload)
 
     def api_alerts_read(self, _match, _query):
         self.require("page.alerts")

@@ -138,6 +138,14 @@ CREATE TABLE IF NOT EXISTS wave_registry (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wave ON wave_registry(biz_date, wave_no);
 
+-- 候选波次备注（尚未登记时先记下来，登记时带入 wave_registry.note）
+CREATE TABLE IF NOT EXISTS wave_candidate_notes (
+  wave_no TEXT PRIMARY KEY,
+  note TEXT,
+  updated_by INTEGER,
+  updated_at TEXT
+);
+
 -- 经销商主数据（可在线维护）
 CREATE TABLE IF NOT EXISTS dealer_map (
   full_name TEXT PRIMARY KEY,
@@ -741,6 +749,29 @@ def _migrate(conn):
             DROP TABLE labor_adjust_old;
             """
         )
+
+    # 权限点与导航对齐（v19）：移除已下线的作业进度/趋势，出库归档独立授权。
+    try:
+        if get_meta(conn, "perm_nav_v2") != "1":
+            conn.execute(
+                "DELETE FROM user_permissions WHERE perm_code IN ('page.progress','page.trend')"
+            )
+            conn.execute(
+                "DELETE FROM group_permissions WHERE perm_code IN ('page.progress','page.trend')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO user_permissions(user_id, perm_code, effect) "
+                "SELECT user_id, 'page.outbound', 'allow' FROM user_permissions "
+                "WHERE perm_code='page.sources' AND effect='allow'"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO group_permissions(group_id, perm_code, effect) "
+                "SELECT group_id, 'page.outbound', 'allow' FROM group_permissions "
+                "WHERE perm_code='page.sources' AND effect='allow'"
+            )
+            set_meta(conn, "perm_nav_v2", "1")
+    except sqlite3.Error:
+        pass
 
 
 def get_meta(conn, key, default=None):

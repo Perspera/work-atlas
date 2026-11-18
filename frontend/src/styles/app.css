@@ -160,6 +160,13 @@ textarea.input { height: auto; padding: 8px 10px; min-height: 70px; resize: vert
 .input:focus, .select:focus, textarea.input:focus { border-color: var(--text); box-shadow: 0 0 0 3px rgba(20, 20, 20, .1); }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .check input { width: 15px; height: 15px; accent-color: var(--primary); }
+.perm-section { margin-bottom: 14px; }
+.perm-section > .panel-sub { margin-bottom: 6px; }
+.perm-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; padding: 6px 0; border-top: 1px solid #f0f2f5; align-items: start; }
+.perm-name { font-size: 13px; font-weight: 600; color: #344054; padding-top: 4px; }
+.perm-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.perm-chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 8px; border: 1px solid #e6e9ef; border-radius: 7px; background: #fafbfc; font-size: 12px; color: #475467; }
+.perm-chip .select { height: 24px; padding: 0 4px; border-radius: 5px; font-size: 12px; }
 
 /* ---------------- 表格 ---------------- */
 .table-wrap { overflow: auto; max-height: calc(100vh - 260px); }
@@ -191,6 +198,7 @@ table.tbl td.ell > span { display: block; overflow: hidden; text-overflow: ellip
 .badge.danger { background: #fdecea; color: #991b1b; }
 .badge.info { background: var(--rule); color: var(--text); }
 .muted { color: var(--muted); }
+table.tbl td.note-strong { font-weight: 700; color: #101828; }
 .small { font-size: 12px; }
 .nowrap { white-space: nowrap; }
 .right { text-align: right; }

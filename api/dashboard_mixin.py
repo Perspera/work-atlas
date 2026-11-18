@@ -199,9 +199,7 @@ class DashboardMixin:
         )
 
     def api_pages(self, _match, _query):
-        self.require(
-            "page.overview", "page.progress", "page.volume", "page.labor", "page.trend"
-        )
+        self.require("page.overview", "page.volume", "page.labor", "page.dashboard")
         ensure_page_dashboards(self.conn)
         rows = []
         for item in templates.PAGE_TEMPLATES:
@@ -523,10 +521,7 @@ class DashboardMixin:
         )
 
     def api_widget_catalog(self, _match, _query):
-        self.require(
-            "page.dashboard", "page.overview", "page.progress", "page.volume",
-            "page.labor", "page.trend",
-        )
+        self.require("page.dashboard", "page.overview", "page.volume", "page.labor")
         self.json_out(
             {
                 "datasets": [
@@ -622,7 +617,7 @@ class DashboardMixin:
 
     def api_pending_detail(self, _match, query):
         """待组波明细：所选订单日期中波次号为空的行。"""
-        self.require("page.overview", "page.dashboard", "page.progress")
+        self.require("page.overview", "page.dashboard")
         date = (query.get("date") or [""])[0].strip()
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
             date = rules.default_biz_date(self.conn)
