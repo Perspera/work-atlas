@@ -581,6 +581,80 @@ ssh root@8.163.57.96 "sed -i '/姓名-work-atlas-deploy/d' ~/.ssh/authorized_key
 - 离职/换机时及时删除对应行；不要通过聊天工具传输**私钥**，私钥一旦外泄需立即吊销并重建。
 - 人员增多后建议改为专用发布账号（如 `deploy`）：只授予 `/opt/work-atlas` 写权限 + `systemctl restart work-atlas` 的 sudo 权限，发版时用 `deploy.ps1 -Target deploy@8.163.57.96`。脚本已支持 `-Target` 参数，需要时可再补 sudoers 配置。
 
+### 5. 服务重启与状态查看
+
+线上服务用 **systemd** 托管，服务名 `work-atlas`，反代端口 `18081`（Nginx），应用端口 `18082`（Python）。
+
+```bash
+ssh root@8.163.57.96
+
+# 看状态
+systemctl status work-atlas --no-pager -l        # 看是否 active、PID、启动时间、日志摘要
+systemctl status nginx --no-pager -l             # 反代层状态
+
+# 健康检查（先看应用自己，再看公网入口）
+curl -s http://127.0.0.1:18082/api/health        # 期望 {"ok": true, "time": "..."}
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:18081/   # 期望 200
+
+# 挂了就重启（先看清楚再重启，别盲目反复 kill）
+systemctl restart work-atlas                     # 只重启应用，Nginx 不动
+# 或整套都重启
+systemctl restart work-atlas && systemctl reload nginx
+
+# 重启后等 3~5 秒再查
+sleep 5 && curl -s http://127.0.0.1:18082/api/health
+
+# 看最近日志（应用层）
+journalctl -u work-atlas -n 50 --no-pager
+tail -100 /opt/work-atlas/shared/data/server.log
+
+# Nginx 层日志（排查 403/502 时用）
+tail -30 /var/log/nginx/error.log
+tail -30 /var/log/nginx/access.log
+```
+
+**常见场景**：
+- 公网 502 + `127.0.0.1:18082` 也不通 → Python 应用挂了，`systemctl restart work-atlas`
+- 公网 403 + `127.0.0.1:18081` 正常 → Nginx IP 白名单拦了，见下一节
+- 公网全断 + `127.0.0.1:18082` 正常 + `127.0.0.1:18081` 也不通 → Nginx 自己挂了，`systemctl reload nginx`
+
+### 6. Nginx IP 白名单维护（公网 403 排查）
+
+**现象**：浏览器打开 `http://8.163.57.96:18081` 返回 `403 Forbidden / nginx/1.24.0`，但在服务器内部 `curl http://127.0.0.1:18081/` 正常（200）。
+
+**根因**：服务器 Nginx 配了 IP 白名单（`allow ...; deny all;`），只放行了已知的办公网出口 IP。你当前的公网出口 IP 不在白名单里。
+
+**快速确认**：
+```bash
+ssh root@8.163.57.96
+tail -5 /var/log/nginx/error.log
+# 会看到：access forbidden by rule, client: 你的出口IP, ...
+```
+
+**修复（加新 IP）**：
+```bash
+ssh root@8.163.57.96
+
+# 1. 在 deny all; 之前加一行（把 <新IP> 换成你的实际出口 IP）
+sed -i '/deny all/i\    allow <新IP>;  # 新增' /etc/nginx/conf.d/work-atlas.conf
+
+# 2. 校验配置 + reload（热加载，不影响现有连接）
+nginx -t && systemctl reload nginx
+
+# 3. 验证
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:18081/
+```
+
+**现状（2026-11-18 已放开）**：
+
+IP 白名单已整体移除，任何人都能通过 18081 端口访问。模板 `deploy/nginx-work-atlas.conf` 已同步。
+
+> 如果以后又想收紧，在 `location /` 之前加回 `allow ...; deny all;` 即可，规则不变。
+
+**注意事项**：
+- 白名单放开后，公网任何人都能看到看板内容（含业务数据）。如果后续有敏感数据需保护，建议加 Nginx Basic Auth（账号密码）或在阿里云安全组层面只放行 18081 到公司出口 IP。
+- 之前排 403 的思路仍适用：Nginx error_log 里 `access forbidden by rule` = 被 allow/deny 拦，现在这条不会再出现；如果未来又收紧，按上面加 IP 的 sed 命令操作即可。
+
 ---
 
 ## 九、常见问题
