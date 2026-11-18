@@ -33,6 +33,7 @@ def main():
         # 基线固定日期清空：开发机配置可能临时设了 fixedDate，否则「fixed 但日期为空
         # 应被拒绝」的断言会因 save_config 回退读取基线值而失效。
         original["fixedDate"] = ""
+        baseline_ids = [task["id"] for task in (original.get("tasks") or [])]
         with open(wms_manage.CONFIG_PATH, "w", encoding="utf-8") as fh:
             json.dump(original, fh, ensure_ascii=False, indent=2)
         saved = wms_manage.save_config({
@@ -54,10 +55,10 @@ def main():
               "query" not in public and "login" not in public and "password" not in json.dumps(public))
         check("公开配置带 schema 2", public.get("schema") == 2)
         check("公开配置返回多任务",
-              len(public.get("tasks") or []) == 2 and
-              [task["id"] for task in public["tasks"]] == ["today", "yesterday"])
+              len(public.get("tasks") or []) == len(baseline_ids) and
+              [task["id"] for task in public["tasks"]] == baseline_ids)
         check("任务带 Windows 任务名",
-              public["tasks"][0]["taskName"] == "WMS-Download-today")
+              (public["tasks"][0]["taskName"] or "").startswith("WMS-Download-"))
         check("任务页面配置已合并全局选择器",
               public["tasks"][0]["page"]["query"]["dateInput"] == 'input[name="订单日期"]')
         check("公开配置不回传任务列表外的 query 顶层键", "query" not in public)
@@ -195,6 +196,52 @@ def main():
             except wms_manage.WmsError:
                 check("非法配置被拒：%s" % list(bad.keys()), True)
         print("")
+        # ---- 区间日期（range）：今天-3 ~ 明天
+        ranged = wms_manage.save_config({
+            "url": "https://wms.wanyouauto.com.cn/portal.do",
+            "dateMode": "range",
+            "rangeStartDays": -3,
+            "rangeEndDays": 1,
+            "deliverDir": r"Z:\\单据登记\\测试",
+        })
+        check("区间模式保存", ranged.get("dateMode") == "range" and ranged.get("rangeStartDays") == -3
+              and ranged.get("rangeEndDays") == 1, ranged.get("dateMode"))
+        ranged_public = wms_manage.public_config(ranged)
+        check("区间字段公开", ranged_public.get("rangeStartDays") == -3
+              and ranged_public.get("rangeEndDays") == 1, ranged_public)
+        ranged_task = (ranged.get("tasks") or [{}])[0]
+        check("区间字段同步到任务", ranged_task.get("rangeStartDays") == -3
+              and ranged_task.get("rangeEndDays") == 1, ranged_task)
+
+        ranged_task_public = (ranged_public.get("tasks") or [{}])[0]
+        check("任务级区间字段公开", ranged_task_public.get("rangeStartDays") == -3,
+              ranged_task_public)
+
+        try:
+            wms_manage.save_config({
+                "url": "https://x",
+                "dateMode": "range",
+                "rangeStartDays": 2,
+                "rangeEndDays": -1,
+                "deliverDir": r"Z:\\x",
+            })
+            check("区间开始晚于结束被拒", False)
+        except wms_manage.WmsError:
+            check("区间开始晚于结束被拒", True)
+
+        for bad_range in (
+            {"rangeStartDays": -31, "rangeEndDays": 0},
+            {"rangeStartDays": 0, "rangeEndDays": 31},
+            {"rangeStartDays": "abc", "rangeEndDays": 0},
+        ):
+            payload = {"url": "https://x", "dateMode": "range", "deliverDir": r"Z:\\x"}
+            payload.update(bad_range)
+            try:
+                wms_manage.save_config(payload)
+                check("非法区间被拒：%s" % bad_range, False)
+            except wms_manage.WmsError:
+                check("非法区间被拒：%s" % list(bad_range), True)
+
         # ---- 回归：外部命令输出编码（2026-11-14 /api/wms-download/schedule 500）
         # 服务在 PyCharm 里带 PYTHONIOENCODING=utf-8 启动时，子进程按 UTF-8 打印，
         # 而 subprocess.run(text=True) 按 GBK 解码，读线程抛 UnicodeDecodeError，

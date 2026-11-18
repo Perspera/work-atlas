@@ -256,6 +256,9 @@ def install_one(task, dry_run=False):
             print("已安装任务：%s（%s）" % (task_name, task["name"]))
         else:
             print("[task %s] schtasks 退出码 %s（任务名 %s）" % (task_id, result, task_name))
+            print("提示：若上面是「拒绝访问」，说明当前进程没有写计划任务库的权限"
+                  "（进程完整性级别为 Low，或未以管理员身份运行）；"
+                  "请以管理员身份运行「启动看板.bat」后重试。")
         return result
     finally:
         try:

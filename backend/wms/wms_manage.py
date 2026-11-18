@@ -30,6 +30,8 @@ LEGACY_TASK_NAME = "WMS-Daily-Download"
 TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 MAX_TASKS = 20
 WMS_SCHEMA = 2
+DATE_MODES = ("today", "yesterday", "fixed", "relative", "range")
+MAX_RANGE_DAYS = 30
 INSTALL_LOG = os.path.join(LOG_DIR, "install.log")
 DEFAULT_NODE = r"F:\APP\dev_env\Node.js\node.exe"
 DEFAULT_CHROME = os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")
@@ -167,6 +169,28 @@ def _valid_date(value):
     return bool(re.match(r"^\d{4}-\d{2}-\d{2}$", str(value or "")))
 
 
+def _clean_range(payload, fallback, name):
+    """区间模式：开始/结束都按「相对今天的天数」；只允许 -30..30 且 start<=end。"""
+    raw_start = payload.get("rangeStartDays")
+    raw_end = payload.get("rangeEndDays")
+    if raw_start is None:
+        raw_start = fallback.get("rangeStartDays")
+    if raw_end is None:
+        raw_end = fallback.get("rangeEndDays")
+    if raw_start is None and raw_end is None:
+        return None, None
+    try:
+        start = int(raw_start if raw_start is not None else -3)
+        end = int(raw_end if raw_end is not None else 0)
+    except (TypeError, ValueError):
+        raise WmsError("任务「%s」的区间天数必须是整数" % name)
+    if not -MAX_RANGE_DAYS <= start <= MAX_RANGE_DAYS or not -MAX_RANGE_DAYS <= end <= MAX_RANGE_DAYS:
+        raise WmsError("任务「%s」的区间天数需在 -%d 到 %d 之间" % (name, MAX_RANGE_DAYS, MAX_RANGE_DAYS))
+    if start > end:
+        raise WmsError("任务「%s」的区间开始不能晚于结束" % name)
+    return start, end
+
+
 def _clean_prefix(value):
     text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", str(value or "")).strip()
     return text[:20]
@@ -204,7 +228,7 @@ def _validate_task(task, config, index=0):
         raise WmsError("任务 id 只能包含小写字母、数字、下划线或短横线（1–32 位）：%s" % task_id)
     name = str(task.get("name") or "").strip()[:40] or ("任务 %d" % (index + 1))
     date_mode = str(task.get("dateMode") or config.get("dateMode") or "today")
-    if date_mode not in ("today", "yesterday", "fixed", "relative"):
+    if date_mode not in DATE_MODES:
         raise WmsError("任务「%s」的查询日期方式不正确" % name)
     fixed = str(task.get("fixedDate") or config.get("fixedDate") or "").strip()
     if date_mode == "fixed" and not _valid_date(fixed):
@@ -216,6 +240,7 @@ def _validate_task(task, config, index=0):
         raise WmsError("任务「%s」的 relativeDays 必须是整数" % name)
     if not -365 <= relative_days <= 365:
         raise WmsError("任务「%s」的 relativeDays 超出范围" % name)
+    range_start, range_end = _clean_range(task, config, name)
     page = task.get("page") if isinstance(task.get("page"), dict) else {}
     menu = str(page.get("menuItemText") or config.get("menuItemText") or "").strip()
     query_url = str(page.get("queryUrl") or "").strip()
@@ -249,6 +274,8 @@ def _validate_task(task, config, index=0):
         "dateMode": date_mode,
         "fixedDate": fixed,
         "relativeDays": relative_days,
+        "rangeStartDays": range_start,
+        "rangeEndDays": range_end,
         "schedule": _validate_schedule(task.get("schedule") or config.get("schedule")),
     }
 
@@ -282,6 +309,8 @@ def resolve_tasks(config):
         "dateMode": config.get("dateMode") or "today",
         "fixedDate": config.get("fixedDate") or "",
         "relativeDays": config.get("relativeDays") or 0,
+        "rangeStartDays": config.get("rangeStartDays"),
+        "rangeEndDays": config.get("rangeEndDays"),
         "schedule": config.get("schedule"),
     }, config)]
 
@@ -309,6 +338,8 @@ def _public_task(config, task):
         "dateMode": task["dateMode"],
         "fixedDate": task["fixedDate"],
         "relativeDays": task["relativeDays"],
+        "rangeStartDays": task.get("rangeStartDays"),
+        "rangeEndDays": task.get("rangeEndDays"),
         "schedule": dict(task["schedule"]),
         "taskName": task_name(task["id"]),
     }
@@ -342,7 +373,7 @@ def save_config(payload):
     if not re.match(r"^https?://", url, re.I):
         raise WmsError("WMS 地址必须以 http:// 或 https:// 开头")
     date_mode = str(payload.get("dateMode") or config.get("dateMode") or "today")
-    if date_mode not in ("today", "yesterday", "fixed", "relative"):
+    if date_mode not in DATE_MODES:
         raise WmsError("查询日期方式不正确")
     fixed = str(payload.get("fixedDate") or config.get("fixedDate") or "").strip()
     relative_days = payload.get("relativeDays", config.get("relativeDays", 0))
@@ -354,6 +385,7 @@ def save_config(payload):
         raise WmsError("relativeDays 超出范围")
     if date_mode == "fixed" and not _valid_date(fixed):
         raise WmsError("固定日期格式应为 YYYY-MM-DD")
+    range_start, range_end = _clean_range(payload, config, "当前配置")
     deliver = str(payload.get("deliverDir") or config.get("deliverDir") or "").strip()
     if not deliver or "\x00" in deliver or not os.path.isabs(deliver):
         raise WmsError("下载目录必须是绝对路径（例如 Z:\\\\单据登记\\\\测试）")
@@ -364,6 +396,9 @@ def save_config(payload):
     config["dateMode"] = date_mode
     config["fixedDate"] = fixed
     config["relativeDays"] = relative_days
+    if range_start is not None:
+        config["rangeStartDays"] = range_start
+        config["rangeEndDays"] = range_end
     config["deliverDir"] = deliver
     config["schedule"] = schedule
     if "headless" in payload:
@@ -377,6 +412,9 @@ def save_config(payload):
         tasks[0]["dateMode"] = date_mode
         tasks[0]["fixedDate"] = fixed
         tasks[0]["relativeDays"] = relative_days
+        if range_start is not None:
+            tasks[0]["rangeStartDays"] = range_start
+            tasks[0]["rangeEndDays"] = range_end
         tasks[0]["schedule"] = schedule
     else:
         tasks = []
@@ -386,6 +424,9 @@ def save_config(payload):
         config["dateMode"] = first["dateMode"]
         config["fixedDate"] = first["fixedDate"]
         config["relativeDays"] = first["relativeDays"]
+        if first.get("rangeStartDays") is not None:
+            config["rangeStartDays"] = first["rangeStartDays"]
+            config["rangeEndDays"] = first["rangeEndDays"]
         config["schedule"] = first["schedule"]
 
     os.makedirs(AUTO_DIR, exist_ok=True)
@@ -431,6 +472,8 @@ def public_config(config):
         "dateMode": config.get("dateMode") or "today",
         "fixedDate": config.get("fixedDate") or "",
         "relativeDays": config.get("relativeDays") or 0,
+        "rangeStartDays": config.get("rangeStartDays"),
+        "rangeEndDays": config.get("rangeEndDays"),
         "deliverDir": config.get("deliverDir") or "",
         "headless": bool(config.get("headless", True)),
         "schedule": schedule,
@@ -616,11 +659,57 @@ def latest_delivery(conn):
         return {"file": None, "archive": None}
 
 
-def _pid_alive(pid):
+def _win_pid_alive(pid):
+    """Windows 上判断进程是否还在跑（OpenProcess + GetExitCodeProcess）。
+
+    不能用 os.kill(pid, 0)：Windows 的 os.kill 只有「终止进程」一条路，
+    sig=0 会直接 TerminateProcess 失败抛 WinError 87，且异常以 SystemError
+    逃出 except，2026-11-17 的「立即下载」500 就是这么来的。
+    """
     try:
-        os.kill(int(pid), 0)
+        import ctypes
+        from ctypes import wintypes
+    except Exception:  # noqa: BLE001
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    ERROR_ACCESS_DENIED = 5
+    STILL_ACTIVE = 259
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        # 拿不到句柄多半是进程已退出；拒绝访问说明进程还在（只是权限更高）
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return code.value == STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _pid_alive(pid):
+    """进程是否存活。任何异常都按「不存活」处理，绝不往外抛。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            return _win_pid_alive(pid)
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        os.kill(pid, 0)
         return True
-    except (OSError, ValueError, TypeError):
+    except OSError:
         return False
 
 
@@ -666,13 +755,36 @@ def _node_path(config):
     return "node"
 
 
+def _busy_message(pid=None):
+    """有下载在跑时的提示：带上任务名和开始时间，用户才知道该等多久。"""
+    data = _read_json(STATUS_PATH, {}) or {}
+    task_id = str(data.get("taskId") or "")
+    label = ""
+    if task_id:
+        try:
+            task = find_task(resolve_tasks(load_config()), task_id)
+        except Exception:  # noqa: BLE001 - 提示文案不能因为读配置失败而再抛错
+            task = None
+        if task:
+            label = task.get("name") or ""
+        if not label:
+            label = data.get("taskName") or task_name(task_id)
+    started = data.get("startedAt") or ""
+    tail = "请等它结束后再点「立即下载」"
+    if label and started:
+        return "「%s」正在下载（%s 开始），%s" % (label, started, tail)
+    if label:
+        return "「%s」正在下载，%s" % (label, tail)
+    return "已有 WMS 下载在运行（pid %s），%s" % (pid or "?", tail)
+
+
 def start_run(date=None, task_id=None):
     global _CURRENT
     if os.name != "nt":
         raise WmsError("WMS 下载只能在本机（Windows 下载机）执行", 400)
     with _LOCK:
         if _CURRENT and _CURRENT.get("proc") is not None and _CURRENT["proc"].poll() is None:
-            raise WmsError("已有 WMS 下载正在运行，请稍后再试", 409)
+            raise WmsError(_busy_message(_CURRENT["proc"].pid), 409)
         if os.path.isfile(LOCK_PATH):
             try:
                 with open(LOCK_PATH, "r", encoding="utf-8") as fh:
@@ -680,7 +792,7 @@ def start_run(date=None, task_id=None):
             except (OSError, ValueError):
                 pid = 0
             if pid and _pid_alive(pid):
-                raise WmsError("已有 WMS 下载进程在运行，请稍后再试", 409)
+                raise WmsError(_busy_message(pid), 409)
             try:
                 os.remove(LOCK_PATH)
             except OSError:
@@ -830,6 +942,22 @@ def _write_install_log(action, command, code, out, err):
         pass
 
 
+DENIED_WORDS = ("拒绝访问", "Access is denied", "Access denied", "无法访问")
+
+
+def _permission_hint(text):
+    """schtasks 报「拒绝访问」时补一句可执行的指引。
+
+    2026-11-17 的根因就是权限：D:\\projects 整棵树被打了 Low 完整性标签，
+    .venv 里的 python 因此以 Low 完整性启动，写不了 C:\\Windows\\System32\\Tasks，
+    schtasks /Create 一律「拒绝访问」。提示里点出这条路径，避免下次再猜。
+    """
+    if any(word in (text or "") for word in DENIED_WORDS):
+        return ("。当前看板进程没有创建计划任务的权限：请以管理员身份重新运行「启动看板.bat」，"
+                "并确认进程完整性级别不是 Low（python.exe 所在的目录/文件不能带 Low 完整性标签）")
+    return ""
+
+
 def apply_schedule(action):
     if os.name != "nt":
         raise WmsError("定时任务只能在本机（Windows 下载机）管理", 400)
@@ -847,9 +975,10 @@ def apply_schedule(action):
             raise
         _write_install_log(action, command, code, out, err)
         if code != 0:
+            detail = (err or out or "").strip()[-500:] or "退出码 %s" % code
             raise WmsError(
-                "定时任务安装失败：%s（完整输出见 tools/wms_download/logs/install.log）"
-                % ((err or out or "").strip()[-500:] or "退出码 %s" % code),
+                "定时任务安装失败：%s%s（完整输出见 tools/wms_download/logs/install.log）"
+                % (detail, _permission_hint(detail)),
                 500,
             )
         return task_status(load_config())
@@ -864,9 +993,10 @@ def apply_schedule(action):
             raise
         _write_install_log(action, command, code, out, err)
         if code != 0:
+            detail = (err or out or "").strip()[-500:] or "退出码 %s" % code
             raise WmsError(
-                "定时任务移除失败：%s（完整输出见 tools/wms_download/logs/install.log）"
-                % ((err or out or "").strip()[-500:] or "退出码 %s" % code),
+                "定时任务移除失败：%s%s（完整输出见 tools/wms_download/logs/install.log）"
+                % (detail, _permission_hint(detail)),
                 500,
             )
         return task_status(load_config())

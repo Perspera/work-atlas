@@ -132,6 +132,29 @@ function pickSearchDate(config, args) {
   fail(`未知 dateMode：${mode}`);
 }
 
+function pickSearchRange(config, args) {
+  if (args.date) {
+    const only = pickSearchDate(config, Object.assign({}, args, { date: args.date }));
+    return { start: only, end: only };
+  }
+  if (args.today || args.yesterday) {
+    const only = pickSearchDate(config, args);
+    return { start: only, end: only };
+  }
+  const mode = config.dateMode || 'yesterday';
+  if (mode !== 'range') {
+    const only = pickSearchDate(config, args);
+    return { start: only, end: only };
+  }
+  const startDays = Number(config.rangeStartDays);
+  const endDays = Number(config.rangeEndDays);
+  if (!Number.isFinite(startDays) || !Number.isFinite(endDays)) {
+    fail('dateMode=range 时必须配置 rangeStartDays / rangeEndDays');
+  }
+  if (startDays > endDays) fail('dateMode=range 时 rangeStartDays 不能大于 rangeEndDays');
+  return { start: localDate(startDays), end: localDate(endDays) };
+}
+
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
@@ -169,6 +192,8 @@ function effectiveTaskConfig(base, task) {
   if (task.dateMode) config.dateMode = task.dateMode;
   if (task.fixedDate !== undefined) config.fixedDate = task.fixedDate;
   if (task.relativeDays !== undefined) config.relativeDays = task.relativeDays;
+  if (task.rangeStartDays !== undefined) config.rangeStartDays = task.rangeStartDays;
+  if (task.rangeEndDays !== undefined) config.rangeEndDays = task.rangeEndDays;
 
   if (page.menuItemText) config.menuItemText = page.menuItemText;
   if (page.queryUrl !== undefined) config.queryUrl = page.queryUrl;
@@ -715,13 +740,15 @@ async function runPreSteps(page, steps, timeout) {
   }
 }
 
-async function setSearchDate(page, query, date) {
-  if (!query.dateInput) fail('配置缺少 query.dateInput');
-  const formatted = formatDate(date, query.dateFormat || 'YYYY-MM-DD');
-  log(`填写查询日期：${formatted}`);
-  await setInputValue(page, query.dateInput, formatted);
+async function setSearchDate(page, query, start, end) {
+  if (!query.dateInput) fail('缺少 query.dateInput');
+  const fmt = query.dateFormat || 'YYYY-MM-DD';
+  const startText = formatDate(start, fmt);
+  const endText = formatDate(end || start, fmt);
+  log(`填写查询日期：${startText}${query.dateEndInput ? ` ~ ${endText}` : ''}`);
+  await setInputValue(page, query.dateInput, startText);
   if (query.dateEndInput) {
-    await setInputValue(page, query.dateEndInput, formatDate(query.dateEnd, query.dateFormat || 'YYYY-MM-DD'));
+    await setInputValue(page, query.dateEndInput, endText);
   }
 }
 
@@ -915,7 +942,8 @@ async function openBrowser(config) {
 }
 
 async function downloadFlow(config, args, secrets) {
-  const date = pickSearchDate(config, args);
+  const range = pickSearchRange(config, args);
+  const date = range.start;
   const timeout = config.timeoutMs || 60000;
   const downloadDir = resolvePath(config.downloadDir || 'downloads/tmp', ROOT);
   const deliverDir = resolvePath(config.deliverDir || 'deliver', ROOT);
@@ -925,7 +953,7 @@ async function downloadFlow(config, args, secrets) {
   ensureDir(downloadDir);
   ensureDir(deliverDir);
   ensureDir(runDir);
-  log(`本次查询日期：${date}`);
+  log(`本次查询区间：${date}${range.end && range.end !== date ? ` ~ ${range.end}` : ''}`);
   log(`临时下载目录：${downloadDir}`);
   log(`交付目录：${deliverDir}`);
 
@@ -951,7 +979,7 @@ async function downloadFlow(config, args, secrets) {
     await sleep(2000);
     await openReport(page, config);
     await page.waitForSelector(query.dateInput, { visible: true, timeout });
-    await setSearchDate(page, query, date);
+    await setSearchDate(page, query, range.start, range.end);
     log('点击查询');
     await clickBySelectorOrText(page, query.search || { text: '查询' }, timeout);
     await waitQueryResult(page, query, Math.max(15000, timeout));

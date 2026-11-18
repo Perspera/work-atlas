@@ -115,9 +115,12 @@ run_wms_download.bat --yesterday
 - `"today"`
 - `"fixed"` + `fixedDate: "2026-11-05"`
 - `"relative"` + `relativeDays: -2`（相对今天）
-- 命令行覆盖：`--date 2026-11-05`、`--today`、`--yesterday`
+- `"range"` + `rangeStartDays: -3` + `rangeEndDays: 1`（**区间**：开始 = 今天−3、结束 = 明天，各自 ±30 天）
+  - 需要页面配置里同时给 `query.dateInput`（开始）与 `query.dateEndInput`（结束），例如收货上架跟踪的 `input[name="收货日期_start"]` / `input[name="收货日期_end"]`
+  - 交付文件名后缀取**开始日期**
+- 命令行覆盖：`--date 2026-11-05`、`--today`、`--yesterday`（只覆盖开始日期，区间模式下结束日期仍按配置）
 
-> 交付文件名按查询日期落盘：默认 `yesterday` 时，每天更新的都是“昨天日期”那个文件；查询今天/固定日期时各日期文件独立，互不覆盖。
+> 交付文件名按查询日期落盘：默认 `yesterday` 时，每天更新的都是“昨天日期”那个文件；查询今天/固定日期时各日期文件独立，互不覆盖。区间模式按开始日期命名，同一区间每天只留一份。
 
 ## 4.1 多任务与多页面
 

@@ -23,6 +23,9 @@ export interface WmsTaskConfig {
   dateMode: string;
   fixedDate?: string;
   relativeDays?: number;
+  /** 区间模式：开始/结束相对今天的天数（-3 / 1）。 */
+  rangeStartDays?: number | null;
+  rangeEndDays?: number | null;
   schedule: WmsSchedule;
 }
 
@@ -60,6 +63,8 @@ export interface WmsConfig {
   dateMode?: string;
   fixedDate?: string;
   relativeDays?: number;
+  rangeStartDays?: number | null;
+  rangeEndDays?: number | null;
   deliverDir?: string;
   headless?: boolean;
   loginMode?: string;
@@ -102,6 +107,7 @@ export const DATE_MODES: [string, string][] = [
   ["yesterday", "昨天"],
   ["fixed", "固定日期"],
   ["relative", "相对今天"],
+  ["range", "按区间"],
 ];
 
 export function toTaskConfig(raw: WmsTaskConfig | undefined, index: number, fallbackMenu: string): WmsTaskConfig {
@@ -118,6 +124,8 @@ export function toTaskConfig(raw: WmsTaskConfig | undefined, index: number, fall
     dateMode: raw?.dateMode || "today",
     fixedDate: raw?.fixedDate || "",
     relativeDays: raw?.relativeDays ?? 0,
+    rangeStartDays: raw?.rangeStartDays ?? -3,
+    rangeEndDays: raw?.rangeEndDays ?? 1,
     schedule: {
       mode: schedule.mode === "daily" ? "daily" : "interval",
       intervalMinutes: schedule.intervalMinutes ?? 10,

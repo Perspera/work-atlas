@@ -104,6 +104,30 @@ export function TaskCard({ task, state, editable, busy, onChange, onScheduleChan
             onChange={(event) => onChange({ relativeDays: Number(event.target.value) || 0 })}
           />
         </div>
+        <div className="field" style={{ display: task.dateMode === "range" ? "flex" : "none" }}>
+          <label>开始（今天加减天数）</label>
+          <input
+            className="input"
+            type="number"
+            min={-30}
+            max={30}
+            value={String(task.rangeStartDays ?? -3)}
+            disabled={!editable}
+            onChange={(event) => onChange({ rangeStartDays: Number(event.target.value) || 0 })}
+          />
+        </div>
+        <div className="field" style={{ display: task.dateMode === "range" ? "flex" : "none" }}>
+          <label>结束（今天加减天数）</label>
+          <input
+            className="input"
+            type="number"
+            min={-30}
+            max={30}
+            value={String(task.rangeEndDays ?? 1)}
+            disabled={!editable}
+            onChange={(event) => onChange({ rangeEndDays: Number(event.target.value) || 0 })}
+          />
+        </div>
         <div className="field">
           <label>执行方式</label>
           <select

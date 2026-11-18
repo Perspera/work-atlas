@@ -29,6 +29,8 @@ function toForm(cfg: WmsConfig): WmsForm {
       dateMode: cfg.dateMode || "today",
       fixedDate: cfg.fixedDate || "",
       relativeDays: cfg.relativeDays ?? 0,
+      rangeStartDays: cfg.rangeStartDays ?? -3,
+      rangeEndDays: cfg.rangeEndDays ?? 1,
       schedule: cfg.schedule || {},
     }];
   return {
@@ -80,6 +82,13 @@ function taskProblem(task: WmsTaskConfig): string | null {
   }
   if (task.dateMode === "fixed" && !/^\d{4}-\d{2}-\d{2}$/.test(task.fixedDate || "")) {
     return `${label} 的固定日期格式应为 YYYY-MM-DD`;
+  }
+  if (task.dateMode === "range") {
+    const start = Number(task.rangeStartDays ?? -3);
+    const end = Number(task.rangeEndDays ?? 1);
+    if (!Number.isInteger(start) || !Number.isInteger(end)) return `${label} 的区间天数必须是整数`;
+    if (start < -30 || start > 30 || end < -30 || end > 30) return `${label} 的区间天数需在 -30 到 30 之间`;
+    if (start > end) return `${label} 的区间开始不能晚于结束`;
   }
   const schedule = task.schedule || {};
   if (schedule.mode === "daily") {
@@ -200,6 +209,8 @@ export default function WmsPanel() {
       page: { menuItemText: fallbackMenu },
       dateMode: "today",
       fixedDate: "",
+      rangeStartDays: -3,
+      rangeEndDays: 1,
       relativeDays: 0,
       schedule: {
         mode: "daily",

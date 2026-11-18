@@ -76,17 +76,20 @@
     "mode": "interval",
     "intervalMinutes": 10,
     "startTime": "08:00",
-    "endTime": "21:00"
+    "endTime": "21:00",
+    "times": [
+      "08:30"
+    ]
   },
   "portalWaitMs": 120000,
   "formWaitMs": 90000,
   "menuItemText": "出库流程节点时间跟踪",
-  "fixedDate": "",
+  "fixedDate": "2026-11-14",
   "tasks": [
     {
       "id": "today",
       "name": "今日出库节点",
-      "enabled": true,
+      "enabled": false,
       "namePrefix": "",
       "page": {
         "menuItemText": "出库流程节点时间跟踪",
@@ -126,19 +129,22 @@
         "preSteps": []
       },
       "dateMode": "today",
-      "fixedDate": "",
+      "fixedDate": "2026-11-14",
       "relativeDays": 0,
       "schedule": {
         "mode": "interval",
         "intervalMinutes": 10,
         "startTime": "08:00",
-        "endTime": "21:00"
+        "endTime": "21:00",
+        "times": [
+          "08:30"
+        ]
       }
     },
     {
-      "id": "yesterday",
+      "id": "task-2",
       "name": "昨日出库节点",
-      "enabled": true,
+      "enabled": false,
       "namePrefix": "",
       "page": {
         "menuItemText": "出库流程节点时间跟踪",
@@ -178,14 +184,74 @@
         "preSteps": []
       },
       "dateMode": "yesterday",
+      "fixedDate": "2026-11-14",
+      "relativeDays": 0,
+      "schedule": {
+        "mode": "interval",
+        "intervalMinutes": 10,
+        "startTime": "08:05",
+        "endTime": "21:00",
+        "times": [
+          "21:30"
+        ]
+      }
+    },
+    {
+      "id": "inbound",
+      "name": "入库-收货上架跟踪",
+      "enabled": true,
+      "namePrefix": "",
+      "page": {
+        "menuItemText": "收货上架跟踪",
+        "query": {
+          "dateInput": "input[name=\"收货日期_start\"]",
+          "dateFormat": "YYYY-MM-DD",
+          "search": {
+            "text": "查询"
+          },
+          "result": "tr.jqgrow",
+          "emptyText": "没有记录",
+          "loadingText": "获取中",
+          "download": {
+            "text": "导出"
+          },
+          "downloadWaitMs": 180000,
+          "exportDialog": {
+            "grid": "#g_plat_customize_report_export_settings",
+            "allDataText": "所有过滤数据",
+            "confirmText": "导出",
+            "functionName": "exportData",
+            "captureForm": true
+          },
+          "dateEndInput": "input[name=\"收货日期_end\"]"
+        },
+        "validation": {
+          "extensions": [
+            ".xlsx",
+            ".xls",
+            ".csv"
+          ],
+          "minBytes": 1024,
+          "requiredHeaders": [
+            "收货单号",
+            "备件编码",
+            "收货人"
+          ]
+        },
+        "preSteps": []
+      },
+      "dateMode": "range",
       "fixedDate": "",
       "relativeDays": 0,
       "schedule": {
-        "mode": "daily",
-        "times": [
-          "21:10"
-        ]
-      }
+        "mode": "interval",
+        "intervalMinutes": 30,
+        "startTime": "08:00",
+        "endTime": "21:00",
+        "times": []
+      },
+      "rangeStartDays": -3,
+      "rangeEndDays": 1
     }
   ]
 }
