@@ -38,6 +38,8 @@ type WidgetSeries = {
   name: string;
   values: number[];
   metric?: string;
+  /** 后端可选返回的单位（如「行/小时」），用于人效判定。 */
+  unit?: string;
 };
 
 interface WidgetColumn {
@@ -78,7 +80,13 @@ export function paletteFor(spec?: Record<string, unknown>): string[] | null {
 const PER_HOUR_METRICS = new Set([
   "pick_rate", "check_rate", "labor_rate",
   "pick_group_rate", "check_group_rate", "rate",
+  "receive_rate", "putaway_rate", "receive_group_rate", "flexible_group_rate",
 ]);
+
+/** 是否「行/小时」人效指标：以后端 unit 为准，集合用于兜底（series/rows 不带 unit）。 */
+function isPerHour(metric: string, unit?: string) {
+  return (unit || "").includes("/小时") || PER_HOUR_METRICS.has(metric);
+}
 
 /** 工时类指标：1 位小数 + h。 */
 const HOURS_METRICS = new Set([
@@ -103,7 +111,7 @@ function formatKpi(metric: string, value: number | string | null | undefined, un
     return { text: "-", unit: isAmount ? metricUnit || "万元" : metricUnit };
   }
   if (typeof value === "string") return { text: value, unit: metricUnit };
-  if (PER_HOUR_METRICS.has(metric)) return { text: num(value, 1), unit: metricUnit || "行/小时" };
+  if (isPerHour(metric, metricUnit)) return { text: num(value, 1), unit: metricUnit || "行/小时" };
   if (metric.includes("_rate")) return { text: pct(value), unit: "" };
   if (HOURS_METRICS.has(metric)) return { text: num(value, 1), unit: metricUnit || "h" };
   return { text: num(value, isAmount ? 2 : 0), unit: isAmount ? metricUnit || "万元" : metricUnit };
@@ -135,7 +143,7 @@ function dimensionLabel(dimension?: string) {
 /** 表格单元格：与旧版 web/app.js:2636-2648 seriesToTable 的取值规则一致。 */
 function tableCell(metric: string, value: number | null | undefined) {
   if (value === null || value === undefined) return "-";
-  if (PER_HOUR_METRICS.has(metric)) return num(value, 1);
+  if (isPerHour(metric)) return num(value, 1);
   if (metric.includes("_rate")) return pct(value);
   return num(value, metric === "amount" || /_amount$/.test(metric) ? 2 : 0);
 }
@@ -214,7 +222,9 @@ function SeriesBody({
         const index = data.series.findIndex((item) => item.metric === metric);
         if (index >= 0) return index;
       }
-      return data.series.findIndex((item) => (item.metric || "").endsWith("_rate"));
+      return data.series.findIndex(
+        (item) => (item.metric || "").endsWith("_rate") && !isPerHour(item.metric || "", item.unit),
+      );
     })();
     // 右侧显示的量取第一个非比率序列（一般是行数），没有就用第一条。
     const labelSeries =
@@ -302,17 +312,20 @@ function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
             >
               {data.columns.map((column) => {
                 const value = row[column.key];
-                const isRate = column.key.endsWith("_rate");
+                const perHour = isPerHour(column.key);
+                const isRate = !perHour && column.key.endsWith("_rate");
                 const isAmount = column.key === "amount" && typeof value === "number";
                 return (
                   <td key={column.key} className={column.align === "right" ? "num" : ""}>
-                    {isRate
-                      ? pct(value as number)
-                      : isAmount
-                        ? column.format === "yuan"
-                          ? num(value as number, 2)
-                          : money(value as number)
-                        : (value as string) ?? "-"}
+                    {perHour
+                      ? num(value as number, 1)
+                      : isRate
+                        ? pct(value as number)
+                        : isAmount
+                          ? column.format === "yuan"
+                            ? num(value as number, 2)
+                            : money(value as number)
+                          : (value as string) ?? "-"}
                   </td>
                 );
               })}
@@ -324,7 +337,8 @@ function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
             <tr>
               {data.columns.map((column, index) => {
                 const value = summary[column.key];
-                const isRate = column.key.endsWith("_rate");
+                const perHour = isPerHour(column.key);
+                const isRate = !perHour && column.key.endsWith("_rate");
                 const isAmount = column.key === "amount" && typeof value === "number";
                 return (
                   <td key={column.key} className={column.align === "right" ? "num" : ""}>
@@ -332,15 +346,17 @@ function RowsBody({ data }: { data: Extract<WidgetData, { kind: "rows" }> }) {
                       ? "合计"
                       : value === null || value === undefined
                         ? ""
-                        : isRate
-                          ? pct(value)
-                          : isAmount
-                            ? column.format === "yuan"
-                              ? num(value, 2)
-                              : money(value)
-                            : typeof value === "number"
-                              ? num(value)
-                              : String(value)}
+                        : perHour
+                          ? num(value, 1)
+                          : isRate
+                            ? pct(value)
+                            : isAmount
+                              ? column.format === "yuan"
+                                ? num(value, 2)
+                                : money(value)
+                              : typeof value === "number"
+                                ? num(value)
+                                : String(value)}
                   </td>
                 );
               })}
