@@ -208,6 +208,36 @@ def main():
               rules.labor_summary(conn, work_date, "week", 0, None)["range"]["start"]
               == summary["range"]["start"])
         print("      周汇总 冷 %.0fms → 命中 %.2fms" % (summary_cold, summary_hot))
+
+        # ---------------------------------------------------- 记录层缓存 + 时间解析
+        import datetime as _dt  # noqa: PLC0415
+
+        anchor_day = _dt.date.fromisoformat(work_date)
+        q_start, q_end = rules._labor_period_range(anchor_day, "quarter", 0)
+        q_end = min(q_end, anchor_day)
+        rules._LABOR_RECORDS_CACHE.clear()
+        recs, rec_cold = timed(lambda: rules._labor_records(conn, q_start, q_end, None))
+        recs_hot, rec_hot = timed(lambda: rules._labor_records(conn, q_start, q_end, None))
+        check("记录层第二次命中缓存（< 30ms）", rec_hot < 30.0, "%.1fms" % rec_hot)
+        check("记录层命中内容一致且为独立副本", recs_hot == recs and recs_hot is not recs)
+        keys_before = set(rules._LABOR_RECORDS_CACHE._data.keys())
+        db.bump_version(conn)
+        recs_after, rec_after = timed(lambda: rules._labor_records(conn, q_start, q_end, None))
+        keys_after = set(rules._LABOR_RECORDS_CACHE._data.keys())
+        check("数据版本变化后记录层换键重算", bool(keys_after - keys_before) and recs_after == recs,
+              "%.1fms" % rec_after)
+        print("      记录层 冷 %.0fms → 命中 %.2fms → 版本变更 %.0fms" % (rec_cold, rec_hot, rec_after))
+
+        parse_cases = [
+            ("2026-11-19 08:30:00", _dt.datetime(2026, 11, 19, 8, 30, 0)),
+            ("2026-11-19 00:00:00", _dt.datetime(2026, 11, 19, 0, 0, 0)),
+            ("", None),
+            ("not-a-time", None),
+            ("2026-11-19 25:61:61", None),
+        ]
+        check("日期解析与旧口径一致（合法/空/脏值）",
+              all(rules._parse_dt(text) == expected for text, expected in parse_cases),
+              str([(text, rules._parse_dt(text)) for text, _ in parse_cases]))
     finally:
         try:
             conn.close()

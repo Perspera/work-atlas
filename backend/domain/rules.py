@@ -15,6 +15,8 @@ from backend.core import db
 _LABOR_STATS_CACHE = cache.TtlCache(ttl=30.0, maxsize=256)
 _PREV_DATE_CACHE = cache.TtlCache(ttl=60.0, maxsize=128)
 _LABOR_SUMMARY_CACHE = cache.TtlCache(ttl=30.0, maxsize=128)
+# 区间「天 × 人 × 工种」原始记录缓存：周/月/季度汇总常共用同一区间，跨周期复用。
+_LABOR_RECORDS_CACHE = cache.TtlCache(ttl=30.0, maxsize=8)
 
 BASE_LINES = """
 SELECT s.id AS line_id,
@@ -756,10 +758,18 @@ def labor_remark_set(conn, biz_date, person, note, user_id=None):
 
 
 def _parse_dt(text):
+    """解析作业时间，兼容毫秒/多余后缀。
+
+    标准 19 位「YYYY-MM-DD HH:MM:SS」用 fromisoformat（比 strptime 快约 20 倍）；
+    其它形态回退 strptime，结果与旧实现一致。
+    """
     if not text:
         return None
+    value = str(text)[:19]
     try:
-        return datetime.strptime(str(text)[:19], "%Y-%m-%d %H:%M:%S")
+        if len(value) == 19 and value[10] == " ":
+            return datetime.fromisoformat(value)
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return None
 
@@ -1289,13 +1299,27 @@ def _labor_period_label(start, end, period):
 
 
 def _labor_records(conn, start, end, user_id=None):
+    """区间内「天 × 人 × 工种」的原始记录（带区间级缓存）。
+
+    周/月/季度汇总的取数区间通常相同（季度起点 → anchor），缓存后周期切换不再重扫。
+    键里带 DB 路径与 db.get_version：数据或作业设置一变就换键。
+    """
+    start_s = start.isoformat() if hasattr(start, "isoformat") else str(start)
+    end_s = end.isoformat() if hasattr(end, "isoformat") else str(end)
+    key = ("labor_records", str(db.DB_PATH), start_s, end_s, user_id, db.get_version(conn))
+    return _LABOR_RECORDS_CACHE.get_or_compute(
+        key,
+        lambda: _labor_records_compute(conn, start_s, end_s, user_id),
+        copy_value=True,
+    )
+
+
+def _labor_records_compute(conn, start_s, end_s, user_id=None):
     """区间内「天 × 人 × 工种」的行数、有效工时、金额（元）。
 
     与每日页同口径：作业时间日期、include_flag/数据范围过滤、相邻间隔累计 + 扣除休息时段。
     返回全部人员（名单在汇总时过滤），便于同时算排除人数。
     """
-    start_s = start.isoformat() if hasattr(start, "isoformat") else str(start)
-    end_s = end.isoformat() if hasattr(end, "isoformat") else str(end)
     gap_cap = labor_gap_minutes(conn)
     break_cache = {}
 
@@ -1303,6 +1327,15 @@ def _labor_records(conn, start, end, user_id=None):
         if day not in break_cache:
             break_cache[day] = work_break_ranges(conn, day)
         return break_cache[day]
+
+    def add_record(records, key, day, person, role):
+        rec = records.get(key)
+        if rec is None:
+            rec = records[key] = {
+                "day": day, "person": person, "role": role,
+                "rows": 0, "hours": 0.0, "amount": 0.0,
+            }
+        return rec
 
     records = {}
     for role in ("pick", "check"):
@@ -1320,20 +1353,6 @@ def _labor_records(conn, start, end, user_id=None):
         sql = "SELECT f.* FROM (%s) f" % base
         if conds:
             sql += " WHERE " + " AND ".join(conds)
-        for row in conn.execute(
-            "SELECT %s AS day, %s AS person, COUNT(*) AS rows, "
-            "COALESCE(SUM(amount),0) AS amount FROM (%s) f GROUP BY day, person"
-            % (day_outer, person_outer, sql),
-            params,
-        ):
-            person = str(row["person"] or "").strip()
-            if not person:
-                continue
-            records[(row["day"], person, role)] = {
-                "day": row["day"], "person": person, "role": role,
-                "rows": int(row["rows"] or 0), "hours": 0.0,
-                "amount": round(float(row["amount"] or 0), 2),
-            }
         current_key = None
         points = []
 
@@ -1347,20 +1366,26 @@ def _labor_records(conn, start, end, user_id=None):
                 rec["hours"] = round(minutes / 60.0, 4)
             points = []
 
+        # 一条 SQL 同时出行数/金额/时间点，避免对同一区间扫两遍。
         for row in conn.execute(
-            "SELECT %s AS day, %s AS person, %s AS t FROM (%s) f "
-            "ORDER BY person, day, t" % (day_outer, person_outer, time_outer, sql),
+            "SELECT %s AS day, %s AS person, %s AS t, COALESCE(f.amount, 0) AS amount "
+            "FROM (%s) f ORDER BY person, day, t"
+            % (day_outer, person_outer, time_outer, sql),
             params,
         ):
-            point = _parse_dt(row["t"])
-            if point is None:
+            person = str(row["person"] or "").strip()
+            if not person:
                 continue
-            key = (row["day"], row["person"], role)
+            key = (row["day"], person, role)
             if key != current_key:
                 flush()
                 current_key = key
-                points = []
-            points.append(point)
+            rec = add_record(records, key, row["day"], person, role)
+            rec["rows"] += 1
+            rec["amount"] += float(row["amount"] or 0)
+            point = _parse_dt(row["t"])
+            if point is not None:
+                points.append(point)
         flush()
 
     # 收货 / 上架：来自「收货上架跟踪」，行数按报表行数照算，工时与拣货/复核同口径
@@ -1370,23 +1395,6 @@ def _labor_records(conn, start, end, user_id=None):
     ):
         where = "%s BETWEEN ? AND ? AND TRIM(%s) <> ''" % (date_col, person_col)
         params_in = [start_s, end_s]
-        for row in conn.execute(
-            "SELECT l.%s AS day, TRIM(l.%s) AS person, COUNT(*) AS rows, "
-            "COALESCE(SUM(COALESCE(l.%s, 0) * COALESCE(p.price, 0)), 0) AS amount "
-            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.%s GROUP BY day, person"
-            % (date_col, person_col, qty_col, where),
-            params_in,
-        ):
-            person = str(row["person"] or "").strip()
-            if not person:
-                continue
-            records[(row["day"], person, role)] = {
-                "day": row["day"], "person": person, "role": role,
-                "rows": int(row["rows"] or 0), "hours": 0.0,
-                "amount": round(float(row["amount"] or 0), 2),
-            }
-
         current_key, points = None, []
 
         def flush_inbound(key, pts):
@@ -1396,22 +1404,38 @@ def _labor_records(conn, start, end, user_id=None):
                 rec["hours"] = round(minutes / 60.0, 4)
 
         for row in conn.execute(
-            "SELECT %s AS day, TRIM(%s) AS person, %s AS t FROM inbound_lines "
-            "WHERE %s ORDER BY person, day, t" % (date_col, person_col, time_col, where),
+            "SELECT l.%s AS day, TRIM(l.%s) AS person, l.%s AS t, "
+            "COALESCE(l.%s, 0) * COALESCE(p.price, 0) AS amount "
+            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE l.%s ORDER BY TRIM(l.%s), l.%s, l.%s"
+            % (date_col, person_col, time_col, qty_col, where,
+               person_col, date_col, time_col),
             params_in,
         ):
-            point = _parse_dt(row["t"])
-            if point is None:
+            person = str(row["person"] or "").strip()
+            if not person:
                 continue
-            key = (row["day"], row["person"], role)
+            key = (row["day"], person, role)
             if key != current_key:
                 if current_key is not None:
                     flush_inbound(current_key, points)
                 current_key, points = key, []
-            points.append(point)
+            rec = add_record(records, key, row["day"], person, role)
+            rec["rows"] += 1
+            rec["amount"] += float(row["amount"] or 0)
+            point = _parse_dt(row["t"])
+            if point is not None:
+                points.append(point)
         if current_key is not None:
             flush_inbound(current_key, points)
-    return list(records.values())
+
+    for rec in records.values():
+        rec["amount"] = round(rec["amount"], 2)
+    order = {"pick": 0, "check": 1, "receive": 2, "putaway": 3}
+    return sorted(
+        records.values(),
+        key=lambda rec: (order[rec["role"]], rec["day"], rec["person"]),
+    )
 
 
 def _labor_new_group():
