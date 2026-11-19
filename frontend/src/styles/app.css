@@ -214,10 +214,10 @@ table.tbl td.note-strong { font-weight: 700; color: #101828; }
   color: var(--w-value-color, var(--text));
 }
 .kpi-unit { font-size: 12.5px; color: var(--muted); margin-left: 4px; font-weight: 400; }
-.kpi-sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
-.kpi-eta { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
-.kpi-up { color: var(--ok); font-variant-numeric: tabular-nums; }
-.kpi-down { color: var(--danger); font-variant-numeric: tabular-nums; }
+.kpi-sub { font-size: var(--w-sub-size, 12px); color: var(--w-sub-color, var(--muted)); margin-top: 6px; }
+.kpi-eta { font-size: var(--w-eta-size, 11.5px); color: var(--w-eta-color, var(--muted)); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.kpi-up { color: var(--w-sub-color, var(--ok)); font-variant-numeric: tabular-nums; }
+.kpi-down { color: var(--w-sub-color, var(--danger)); font-variant-numeric: tabular-nums; }
 
 /* 看板 KPI 数字带：与样卡 .kpis/.kpi 一致（6 列、88px 高、内容垂直居中） */
 .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
@@ -414,8 +414,8 @@ body.screen-mode .page { max-width: none; padding: 0; margin: 0; }
 body.screen-mode .kpi-value { font-size: max(32px, var(--w-value-size, 32px)); }
 body.screen-mode .kpi-label { font-size: max(14px, var(--w-title-size, 14px)); }
 body.screen-mode .kpi-unit { font-size: 14px; }
-body.screen-mode .kpi-sub { font-size: 12px; }
-body.screen-mode .kpi-eta { font-size: 13px; }
+body.screen-mode .kpi-sub { font-size: var(--w-sub-size, 12px); }
+body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 /* 窄屏收敛顶栏信息，避免横向溢出（正常大屏宽度不受影响） */
 @media (max-width: 1280px) {
   .screen-slide, .screen-head .screen-meta { display: none; }

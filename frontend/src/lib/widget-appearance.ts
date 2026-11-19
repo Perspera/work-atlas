@@ -21,9 +21,17 @@ export interface WidgetAppearance {
   titleSize?: number;
   /** KPI 数字字号（px）；留空 = 随卡片高度自动 */
   valueSize?: number;
+  /** KPI「较上日比较」那一行的字号（px） */
+  subSize?: number;
+  /** KPI「预计完成时间」那一行的字号（px） */
+  etaSize?: number;
   titleColor?: string;
   textColor?: string;
   valueColor?: string;
+  /** KPI「较上日比较」文字颜色 */
+  subColor?: string;
+  /** KPI「预计完成时间」文字颜色 */
+  etaColor?: string;
   background?: string;
   accent?: string;
   /** 隐藏标题栏（图表占满卡片） */
@@ -46,11 +54,21 @@ export const WIDGET_ALIGNS: { key: WidgetAlign; label: string }[] = [
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
-const COLOR_KEYS = ["titleColor", "textColor", "valueColor", "background", "accent"] as const;
+const COLOR_KEYS = [
+  "titleColor",
+  "textColor",
+  "valueColor",
+  "subColor",
+  "etaColor",
+  "background",
+  "accent",
+] as const;
 const SIZE_RANGES: Record<string, [number, number]> = {
   baseSize: [9, 24],
   titleSize: [10, 28],
   valueSize: [16, 72],
+  subSize: [8, 24],
+  etaSize: [8, 24],
 };
 
 export function isHexColor(value: unknown): value is string {
@@ -79,7 +97,7 @@ export function sanitizeAppearance(raw: unknown): WidgetAppearance | undefined {
   if (align === "center" || align === "left") clean.align = align;
   for (const key of Object.keys(SIZE_RANGES) as (keyof typeof SIZE_RANGES)[]) {
     const value = clampSize(key, source[key]);
-    if (value !== undefined) clean[key as "baseSize" | "titleSize" | "valueSize"] = value;
+    if (value !== undefined) (clean as unknown as Record<string, number>)[key] = value;
   }
   for (const key of COLOR_KEYS) {
     const value = source[key];
@@ -102,9 +120,13 @@ export function appearanceVars(app?: WidgetAppearance): Record<string, string> {
   if (!app) return vars;
   if (app.baseSize) vars["--w-base-size"] = `${app.baseSize}px`;
   if (app.titleSize) vars["--w-title-size"] = `${app.titleSize}px`;
+  if (app.subSize) vars["--w-sub-size"] = `${app.subSize}px`;
+  if (app.etaSize) vars["--w-eta-size"] = `${app.etaSize}px`;
   if (app.titleColor) vars["--w-title-color"] = app.titleColor;
   if (app.textColor) vars["--w-text-color"] = app.textColor;
   if (app.valueColor) vars["--w-value-color"] = app.valueColor;
+  if (app.subColor) vars["--w-sub-color"] = app.subColor;
+  if (app.etaColor) vars["--w-eta-color"] = app.etaColor;
   if (app.background) vars["--w-bg"] = app.background;
   if (app.accent) {
     vars["--w-accent"] = app.accent;

@@ -114,9 +114,13 @@ interface AppearanceDraft {
   baseSize: string;
   titleSize: string;
   valueSize: string;
+  subSize: string;
+  etaSize: string;
   titleColor: string;
   textColor: string;
   valueColor: string;
+  subColor: string;
+  etaColor: string;
   background: string;
   accent: string;
   hideHead: boolean;
@@ -129,9 +133,13 @@ function emptyDraft(): AppearanceDraft {
     baseSize: "",
     titleSize: "",
     valueSize: "",
+    subSize: "",
+    etaSize: "",
     titleColor: "",
     textColor: "",
     valueColor: "",
+    subColor: "",
+    etaColor: "",
     background: "",
     accent: "",
     hideHead: false,
@@ -147,9 +155,13 @@ function draftOf(raw?: WidgetAppearance): AppearanceDraft {
   if (app.baseSize) draft.baseSize = String(app.baseSize);
   if (app.titleSize) draft.titleSize = String(app.titleSize);
   if (app.valueSize) draft.valueSize = String(app.valueSize);
+  if (app.subSize) draft.subSize = String(app.subSize);
+  if (app.etaSize) draft.etaSize = String(app.etaSize);
   draft.titleColor = app.titleColor || "";
   draft.textColor = app.textColor || "";
   draft.valueColor = app.valueColor || "";
+  draft.subColor = app.subColor || "";
+  draft.etaColor = app.etaColor || "";
   draft.background = app.background || "";
   draft.accent = app.accent || "";
   draft.hideHead = app.hideHead === true;
@@ -169,9 +181,13 @@ function draftToAppearance(draft: AppearanceDraft): WidgetAppearance | undefined
     baseSize: size(draft.baseSize),
     titleSize: size(draft.titleSize),
     valueSize: size(draft.valueSize),
+    subSize: size(draft.subSize),
+    etaSize: size(draft.etaSize),
     titleColor: color(draft.titleColor),
     textColor: color(draft.textColor),
     valueColor: color(draft.valueColor),
+    subColor: color(draft.subColor),
+    etaColor: color(draft.etaColor),
     background: color(draft.background),
     accent: color(draft.accent),
     hideHead: draft.hideHead || undefined,
@@ -558,6 +574,38 @@ export function WidgetConfigModal({
             />
           </div>
         )}
+        {widget.type === "kpi" && (
+          <div className="field">
+            <label>
+              较上日比较字号 <span className="small muted">（px，留空=默认 12）</span>
+            </label>
+            <input
+              className="input"
+              type="number"
+              min={8}
+              max={24}
+              placeholder="12"
+              value={look.subSize}
+              onChange={(event) => patchLook({ subSize: event.target.value })}
+            />
+          </div>
+        )}
+        {widget.type === "kpi" && (
+          <div className="field">
+            <label>
+              预计完成时间字号 <span className="small muted">（px，留空=默认 11.5，大屏 13）</span>
+            </label>
+            <input
+              className="input"
+              type="number"
+              min={8}
+              max={24}
+              placeholder="自动"
+              value={look.etaSize}
+              onChange={(event) => patchLook({ etaSize: event.target.value })}
+            />
+          </div>
+        )}
         <div className="field">
           <label className="check">
             <input
@@ -588,6 +636,22 @@ export function WidgetConfigModal({
             value={look.valueColor}
             presets={TEXT_COLOR_PRESETS}
             onChange={(value) => patchLook({ valueColor: value })}
+          />
+        )}
+        {widget.type === "kpi" && (
+          <SwatchField
+            label="较上日比较颜色"
+            value={look.subColor}
+            presets={TEXT_COLOR_PRESETS}
+            onChange={(value) => patchLook({ subColor: value })}
+          />
+        )}
+        {widget.type === "kpi" && (
+          <SwatchField
+            label="预计完成时间颜色"
+            value={look.etaColor}
+            presets={TEXT_COLOR_PRESETS}
+            onChange={(value) => patchLook({ etaColor: value })}
           />
         )}
         <SwatchField

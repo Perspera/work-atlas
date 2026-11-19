@@ -25,8 +25,13 @@ from api.runtime import CONFIG, HUB, ApiError
 # 因此和前端一样做一次白名单收敛：非法值直接丢弃，不整单报错。
 _APPEARANCE_VARIANTS = ("card", "plain", "accent", "soft", "stripe", "tint")
 _APPEARANCE_ALIGNS = ("center", "left")
-_APPEARANCE_SIZES = {"baseSize": (9, 24), "titleSize": (10, 28), "valueSize": (16, 72)}
-_APPEARANCE_COLORS = ("titleColor", "textColor", "valueColor", "background", "accent")
+_APPEARANCE_SIZES = {
+    "baseSize": (9, 24), "titleSize": (10, 28), "valueSize": (16, 72),
+    "subSize": (8, 24), "etaSize": (8, 24),
+}
+_APPEARANCE_COLORS = (
+    "titleColor", "textColor", "valueColor", "subColor", "etaColor", "background", "accent",
+)
 _HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 _WIDGET_TYPES = (
     "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text",
