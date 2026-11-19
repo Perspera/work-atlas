@@ -34,6 +34,9 @@ interface UserRow {
   permissions: string[];
   allow: string[];
   deny: string[];
+  /** 所属用户组合并后的允许/拒绝（后端 api_users 批量计算），用于展示权限来源。 */
+  group_allow?: string[];
+  group_deny?: string[];
 }
 
 interface PermDef {
@@ -119,6 +122,45 @@ function collectPerms(state: Record<string, PermValue>) {
   return { allow, deny };
 }
 
+/** 选中用户组的权限并集（组拒绝优先于组允许），用于在用户弹窗里显示「继承自组」的来源。 */
+function groupPermState(groups: GroupRow[], groupIds: number[]): Record<string, PermValue> {
+  const wanted = new Set(groupIds);
+  const allow = new Set<string>();
+  const deny = new Set<string>();
+  groups.forEach((group) => {
+    if (!wanted.has(group.id)) return;
+    (group.allow || []).forEach((code) => allow.add(code));
+    (group.deny || []).forEach((code) => deny.add(code));
+  });
+  const state: Record<string, PermValue> = {};
+  allow.forEach((code) => {
+    state[code] = "allow";
+  });
+  deny.forEach((code) => {
+    state[code] = "deny";
+  });
+  return state;
+}
+
+/** 与后端 auth.merge_permissions 同口径：组允许 ∪ 直接允许，再被组拒绝/直接拒绝覆盖。 */
+function effectivePermCodes(
+  direct: Record<string, PermValue>,
+  viaGroup: Record<string, PermValue>,
+): Set<string> {
+  const allow = new Set<string>();
+  const deny = new Set<string>();
+  Object.entries(viaGroup).forEach(([code, value]) => {
+    if (value === "allow") allow.add(code);
+    if (value === "deny") deny.add(code);
+  });
+  Object.entries(direct).forEach(([code, value]) => {
+    if (value === "allow") allow.add(code);
+    if (value === "deny") deny.add(code);
+  });
+  deny.forEach((code) => allow.delete(code));
+  return allow;
+}
+
 const PAGE_ACTIONS: Record<string, string[]> = {
   waves: ["action.waves.create", "action.waves.update", "action.waves.delete"],
   orders: ["action.orders.override", "action.orders.archive"],
@@ -202,15 +244,35 @@ function PermChip({
   perm,
   label,
   value,
+  groupEffect,
   onChange,
 }: {
   perm: PermDef;
   label?: string;
   value: PermValue;
+  /** 选中用户组对该权限的合并结果（""=组未授予）；仅在用户弹窗传入。 */
+  groupEffect?: PermValue;
   onChange: (code: string, next: PermValue) => void;
 }) {
+  const source =
+    value === "allow"
+      ? "直接允许"
+      : value === "deny"
+        ? "直接拒绝"
+        : groupEffect === "allow"
+          ? "组允许"
+          : groupEffect === "deny"
+            ? "组拒绝"
+            : "";
+  const override = value === "allow" && groupEffect === "deny";
   return (
-    <label className="perm-chip" title={perm.description || perm.title}>
+    <label
+      className="perm-chip"
+      title={
+        (perm.description || perm.title) +
+        (source ? `（来源：${source}${override ? "，组拒绝会覆盖直接允许，最终不生效" : ""}）` : "")
+      }
+    >
       <span>{label || perm.title}</span>
       <select
         className="select"
@@ -221,6 +283,7 @@ function PermChip({
         <option value="allow">允许</option>
         <option value="deny">拒绝</option>
       </select>
+      {source && <span className="small muted">{source}</span>}
     </label>
   );
 }
@@ -228,10 +291,12 @@ function PermChip({
 function PermMatrix({
   perms,
   value,
+  groupEffects,
   onChange,
 }: {
   perms: PermDef[];
   value: Record<string, PermValue>;
+  groupEffects?: Record<string, PermValue>;
   onChange: (code: string, next: PermValue) => void;
 }) {
   const sections = matrixSections(perms);
@@ -245,10 +310,22 @@ function PermMatrix({
               <div className="perm-name">{row.title}</div>
               <div className="perm-actions">
                 {row.page && (
-                  <PermChip perm={row.page} label="页面" value={value[row.page.code] || ""} onChange={onChange} />
+                  <PermChip
+                    perm={row.page}
+                    label="页面"
+                    value={value[row.page.code] || ""}
+                    groupEffect={groupEffects?.[row.page.code] || ""}
+                    onChange={onChange}
+                  />
                 )}
                 {row.actions.map((perm) => (
-                  <PermChip key={perm.code} perm={perm} value={value[perm.code] || ""} onChange={onChange} />
+                  <PermChip
+                    key={perm.code}
+                    perm={perm}
+                    value={value[perm.code] || ""}
+                    groupEffect={groupEffects?.[perm.code] || ""}
+                    onChange={onChange}
+                  />
                 ))}
                 {!row.page && row.actions.length === 0 && <span className="muted small">—</span>}
               </div>
@@ -270,7 +347,7 @@ function UserModal({
   onSaved,
 }: {
   user: UserRow | null;
-  groups: GroupLite[];
+  groups: GroupRow[];
   perms: PermDef[];
   presets: Record<string, string[]>;
   roles: Record<string, string>;
@@ -289,6 +366,12 @@ function UserModal({
     permState(perms, user ? user.allow : presets.viewer || [], user ? user.deny : []),
   );
   const [busy, setBusy] = useState(false);
+  const viaGroup = groupPermState(groups, groupIds);
+  const direct = collectPerms(permValues);
+  const effective = effectivePermCodes(permValues, viaGroup);
+  const groupAllowCount = Object.values(viaGroup).filter((value) => value === "allow").length;
+  const groupDenyCount = Object.values(viaGroup).filter((value) => value === "deny").length;
+  const hasDirect = direct.allow.length > 0 || direct.deny.length > 0;
 
   const changeRole = (next: string) => {
     setRole(next);
@@ -408,11 +491,31 @@ function UserModal({
         </div>
       </div>
       <div className="field">
-        <label>权限点（逐项：继承 / 允许 / 拒绝）</label>
-        <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid #e6e9ef", borderRadius: 8, padding: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <label style={{ margin: 0 }}>权限点（逐项：继承 / 允许 / 拒绝）</label>
+          <span className="small muted" title="最终生效 =（组允许 ∪ 直接允许）−（组拒绝 ∪ 直接拒绝），拒绝优先">
+            最终生效 {effective.size} · 组授予 {groupAllowCount} · 组拒绝 {groupDenyCount} · 直接允许 {direct.allow.length} · 直接拒绝 {direct.deny.length}
+          </span>
+          <button
+            className="btn btn-sm"
+            disabled={!groupIds.length || !hasDirect}
+            title={groupIds.length ? "清除用户直接权限，之后完全跟随所属用户组" : "先选择所属用户组"}
+            onClick={() => {
+              if (!window.confirm("清除该用户的全部直接权限？之后权限只来自所属用户组，未授予项即为无权限。")) return;
+              setPermValues({});
+            }}
+          >
+            全部改为继承
+          </button>
+        </div>
+        <div className="small muted" style={{ marginTop: 4 }}>
+          「继承」表示不单独配置，最终权限取决于所属用户组；角色预设会写成用户的直接权限，可点「全部改为继承」改回完全跟随用户组。
+        </div>
+        <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid #e6e9ef", borderRadius: 8, padding: 10, marginTop: 6 }}>
           <PermMatrix
             perms={perms}
             value={permValues}
+            groupEffects={viaGroup}
             onChange={(code, next) => setPermValues((prev) => ({ ...prev, [code]: next }))}
           />
         </div>
@@ -939,7 +1042,7 @@ export default function AdminPage() {
 
   const usersQuery = useQuery({
     queryKey: ["admin", "users"],
-    queryFn: () => api<{ rows: UserRow[]; groups: GroupLite[] }>("/api/users"),
+    queryFn: () => api<{ rows: UserRow[]; groups: GroupRow[] }>("/api/users"),
   });
   const groupsQuery = useQuery({
     queryKey: ["admin", "groups"],
@@ -967,6 +1070,8 @@ export default function AdminPage() {
   const refreshPermissions = () => {
     void permsQuery.refetch();
     void groupsQuery.refetch();
+    // 组权限一变，用户的“最终生效权限”也随之变化，必须同时刷新用户列表。
+    void usersQuery.refetch();
   };
 
   const removeGroup = async (group: GroupRow) => {
@@ -1026,7 +1131,13 @@ export default function AdminPage() {
                       <span key={group.id}><Badge>{group.name}</Badge> </span>
                     ))}
                   </td>
-                  <td className="num">{(user.permissions || []).length}</td>
+                  <td
+                    className="num"
+                    title={`最终生效 ${(user.permissions || []).length} 项；组授予 ${(user.group_allow || []).length}、组拒绝 ${(user.group_deny || []).length}；直接允许 ${(user.allow || []).length}、直接拒绝 ${(user.deny || []).length}（拒绝优先）`}
+                  >
+                    {(user.permissions || []).length}
+                    <div className="small muted">组 {(user.group_allow || []).length} · 直接 {(user.allow || []).length}</div>
+                  </td>
                   <td>
                     {user.status === "active" ? <Badge kind="ok">启用</Badge> : <Badge kind="danger">停用</Badge>}
                   </td>

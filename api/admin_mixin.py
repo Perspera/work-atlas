@@ -28,9 +28,20 @@ class AdminMixin:
         for r in self.conn.execute("SELECT user_id, perm_code, effect FROM user_permissions"):
             item = direct.setdefault(r["user_id"], {"allow": [], "deny": []})
             item["allow" if r["effect"] == "allow" else "deny"].append(r["perm_code"])
+        by_group = {}
+        for r in self.conn.execute(
+            "SELECT gm.user_id, gp.perm_code, gp.effect FROM group_members gm "
+            "JOIN group_permissions gp ON gp.group_id = gm.group_id"
+        ):
+            item = by_group.setdefault(r["user_id"], {"allow": [], "deny": []})
+            item["allow" if r["effect"] == "allow" else "deny"].append(r["perm_code"])
         result = []
         for r in rows:
             own = direct.get(r["id"], {"allow": [], "deny": []})
+            via_group = by_group.get(r["id"], {"allow": [], "deny": []})
+            effective = auth.merge_permissions(
+                via_group["allow"], via_group["deny"], own["allow"], own["deny"]
+            )
             result.append(
                 {
                     "id": r["id"],
@@ -41,7 +52,9 @@ class AdminMixin:
                     "last_login_at": r["last_login_at"],
                     "created_at": r["created_at"],
                     "groups": groups.get(r["id"], []),
-                    "permissions": sorted(auth.effective_permissions(self.conn, r["id"])),
+                    "permissions": sorted(effective),
+                    "group_allow": sorted(set(via_group["allow"])),
+                    "group_deny": sorted(set(via_group["deny"])),
                     "allow": sorted(own["allow"]),
                     "deny": sorted(own["deny"]),
                 }

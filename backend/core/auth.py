@@ -197,8 +197,8 @@ def cleanup_sessions(conn):
 
 
 # ---------------------------------------------------------------- 权限
-def effective_permissions(conn, user_id):
-    """组权限并集 + 用户追加 - 用户拒绝（拒绝优先）。"""
+def group_permissions(conn, user_id):
+    """用户所属各组授予/拒绝的权限码（未做合并）。"""
     allow = set()
     deny = set()
     for row in conn.execute(
@@ -207,11 +207,30 @@ def effective_permissions(conn, user_id):
         (user_id,),
     ):
         (deny if row["effect"] == "deny" else allow).add(row["perm_code"])
+    return allow, deny
+
+
+def direct_permissions(conn, user_id):
+    """用户自身追加/拒绝的权限码（未做合并）。"""
+    allow = set()
+    deny = set()
     for row in conn.execute(
         "SELECT perm_code, effect FROM user_permissions WHERE user_id=?", (user_id,)
     ):
         (deny if row["effect"] == "deny" else allow).add(row["perm_code"])
-    return allow - deny
+    return allow, deny
+
+
+def merge_permissions(group_allow, group_deny, direct_allow, direct_deny):
+    """组权限并集 + 用户直接权限，再减去两侧拒绝（拒绝优先）。"""
+    return (set(group_allow) | set(direct_allow)) - (set(group_deny) | set(direct_deny))
+
+
+def effective_permissions(conn, user_id):
+    """最终生效权限：组与用户直接权限合并，拒绝优先。"""
+    group_allow, group_deny = group_permissions(conn, user_id)
+    direct_allow, direct_deny = direct_permissions(conn, user_id)
+    return merge_permissions(group_allow, group_deny, direct_allow, direct_deny)
 
 
 def has(user_perms, code):
