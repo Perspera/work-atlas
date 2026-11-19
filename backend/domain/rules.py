@@ -356,6 +356,9 @@ def wave_candidates(conn):
     出库就藏掉，当天就再也登记不上，整波行数就会漏计。
     COALESCE 保证库区/组波人/出库时间为 NULL 的行按"无值"处理，不会
     因为 `NULL <> 'GDZZQ'` 为 NULL 把整波丢掉。
+
+    已被登记过的波次（任意业务日、未删除）不再作为候选；登记被软删除后
+    会重新出现，方便改错后重新登记。
     """
     zones = [str(z).strip() for z in WAVE_CANDIDATE_EXCLUDED_ZONES if str(z).strip()]
     excluded = ""
@@ -371,7 +374,10 @@ def wave_candidates(conn):
         "SELECT wave_no, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
         "COALESCE(SUM(amount),0) AS amount, MIN(wave_time) AS wave_time, "
         "MIN(order_date) AS order_date, MAX(status) AS status "
-        "FROM ship_lines WHERE wave_no IS NOT NULL GROUP BY wave_no "
+        "FROM ship_lines WHERE wave_no IS NOT NULL "
+        "   AND NOT EXISTS (SELECT 1 FROM wave_registry w "
+        "                   WHERE w.wave_no = ship_lines.wave_no AND w.deleted_at IS NULL) "
+        "GROUP BY wave_no "
         "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
         "   AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
         + excluded +

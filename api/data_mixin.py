@@ -168,17 +168,9 @@ class DataMixin:
     def api_waves_candidates(self, _match, query):
         self.require("page.waves")
         date = self.biz_date(query)
-        registered = {
-            r["wave_no"]
-            for r in self.conn.execute(
-                "SELECT wave_no FROM wave_registry WHERE biz_date=? AND deleted_at IS NULL", (date,)
-            )
-        }
         rows = rules.wave_candidates(self.conn)
         result = []
         for r in rows:
-            if r["wave_no"] in registered:
-                continue
             result.append(
                 {
                     "wave_no": r["wave_no"],

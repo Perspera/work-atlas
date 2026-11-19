@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""波次候选单元测试：只列有组波人、未出库、且不含排除库区的波次。
+"""波次候选单元测试：只列有组波人、未出库、不含排除库区、且从未登记过的波次。
 
 用法：
     python tools/tests/test_wave_candidates.py
@@ -99,6 +99,26 @@ def main():
     rows = rules.wave_candidates(conn)
     ok = next((row for row in rows if row["wave_no"] == "W-OK"), {})
     check("清空备注后返回空串", ok.get("note") == "", dict(ok))
+
+    # 已登记过的波次不再是候选：任意业务日登记都算，软删除后恢复。
+    conn.execute(
+        "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?,?,?)",
+        ("2099-01-01", "W-PART", db.now_str()),
+    )
+    waves = [row["wave_no"] for row in rules.wave_candidates(conn)]
+    check("跨业务日已登记的波次不再出现在候选", waves == ["W-OK"], waves)
+    conn.execute(
+        "UPDATE wave_registry SET deleted_at=? WHERE biz_date=? AND wave_no=?",
+        (db.now_str(), "2099-01-01", "W-PART"),
+    )
+    waves = [row["wave_no"] for row in rules.wave_candidates(conn)]
+    check("登记软删除后波次回到候选", waves == ["W-PART", "W-OK"], waves)
+    conn.execute(
+        "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?,?,?)",
+        (DAY, "W-OK", db.now_str()),
+    )
+    waves = [row["wave_no"] for row in rules.wave_candidates(conn)]
+    check("同日已登记的波次不再出现在候选", waves == ["W-PART"], waves)
 
     # 空库不报错
     empty = _fresh_db()
