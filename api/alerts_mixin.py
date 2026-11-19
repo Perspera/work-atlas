@@ -58,6 +58,7 @@ class AlertsMixin:
             rows.append(
                 dict(
                     item,
+                    deadline=current.get("off_time") or item.get("deadline"),
                     lines=current.get("lines", 0),
                     checked=current.get("checked", 0),
                     remaining=current.get("remaining", 0),
@@ -65,6 +66,12 @@ class AlertsMixin:
                     done=current.get("done", False),
                     state=current.get("state", "no_data"),
                     remaining_minutes=current.get("remaining_minutes"),
+                    warehouse=current.get("warehouse"),
+                    off_time=current.get("off_time") or alerts.DEFAULT_OFF_TIME,
+                    lead_minutes=current.get("lead_minutes"),
+                    warn_at=current.get("warn_at"),
+                    template_id=current.get("template_id"),
+                    template_name=current.get("template_name") or "",
                 )
             )
         rows.sort(key=lambda x: (x["state"] not in ("overdue", "due_soon"), -(x.get("remaining") or 0)))
@@ -82,11 +89,102 @@ class AlertsMixin:
                 "rows": rows,
                 "users": users,
                 "can_manage": "action.alerts.manage" in self.perms,
-                "lead_minutes": int(db.get_meta(self.conn, "alert_lead_minutes") or 30),
+                "lead_minutes": int(db.get_meta(self.conn, "alert_lead_minutes") or alerts.DEFAULT_LEAD_MINUTES),
                 "repeat_minutes": int(db.get_meta(self.conn, "alert_repeat_minutes") or 15),
+                "default_off_time": alerts.DEFAULT_OFF_TIME,
+                "default_template_id": alerts.default_template_id(self.conn),
+                "warehouses": alerts.warehouse_rows(self.conn, date),
+                "templates": alerts.templates(self.conn),
                 "unread": alerts.unread_count(self.conn, self.user["id"]),
             }
         )
+
+    def api_alert_shift_save(self, _match, _query):
+        self.require("action.alerts.manage")
+        body = self.read_json()
+        date = (body.get("date") or "").strip()
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+            raise ApiError(400, "date 需为 YYYY-MM-DD")
+        warehouse = (body.get("warehouse") or "").strip()
+        if not warehouse:
+            raise ApiError(400, "缺少仓库")
+        off_time = (body.get("off_time") or "").strip()
+        if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", off_time):
+            raise ApiError(400, "下班时间格式应为 HH:MM")
+        template_id = body.get("template_id")
+        if template_id not in (None, ""):
+            try:
+                template_id = int(template_id)
+            except (TypeError, ValueError):
+                raise ApiError(400, "模板不正确")
+            if not self.conn.execute(
+                "SELECT 1 FROM alert_templates WHERE id=?", (template_id,)
+            ).fetchone():
+                raise ApiError(400, "模板不存在")
+        else:
+            template_id = None
+        alerts.save_shift(self.conn, date, warehouse, off_time, template_id)
+        db.audit(self.conn, self.user, self.client_ip(), "alerts.shift.save", warehouse,
+                 "%s %s %s" % (date, off_time, template_id or ""))
+        db.bump_version(self.conn)
+        HUB.broadcast(db.get_version(self.conn))
+        self.json_out({"ok": True})
+
+    def api_alert_template_save(self, _match, _query):
+        self.require("action.alerts.manage")
+        body = self.read_json()
+        name = (body.get("name") or "").strip()
+        if not name or len(name) > 40:
+            raise ApiError(400, "模板名称需为 1-40 个字符")
+        lines = body.get("lines")
+        if lines is None:
+            lines = []
+        if not isinstance(lines, list):
+            raise ApiError(400, "lines 需为数组")
+        cleaned = []
+        seen = set()
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            route = str(line.get("route") or "").strip()
+            if route in seen:
+                raise ApiError(400, "线路重复：%s" % (route or "兜底"))
+            seen.add(route)
+            try:
+                lead = int(line.get("lead_minutes"))
+            except (TypeError, ValueError):
+                raise ApiError(400, "提前分钟需为整数")
+            if lead < 0 or lead > 240:
+                raise ApiError(400, "提前分钟需在 0-240 之间")
+            cleaned.append({"route": route, "lead_minutes": lead})
+        if "" not in seen:
+            cleaned.append({"route": "", "lead_minutes": alerts.DEFAULT_LEAD_MINUTES})
+        try:
+            tid = alerts.save_template(self.conn, {
+                "id": body.get("id"),
+                "name": name,
+                "is_default": bool(body.get("is_default")),
+                "lines": cleaned,
+            })
+        except Exception as exc:  # sqlite UNIQUE 等
+            if "UNIQUE" in str(exc).upper():
+                raise ApiError(400, "模板名称已存在")
+            raise
+        db.audit(self.conn, self.user, self.client_ip(), "alerts.template.save", str(tid), name)
+        db.bump_version(self.conn)
+        HUB.broadcast(db.get_version(self.conn))
+        self.json_out({"ok": True, "id": tid})
+
+    def api_alert_template_delete(self, match, _query):
+        self.require("action.alerts.manage")
+        template_id = int(match.group(1))
+        ok, message = alerts.delete_template(self.conn, template_id)
+        if not ok:
+            raise ApiError(400, message)
+        db.audit(self.conn, self.user, self.client_ip(), "alerts.template.delete", str(template_id))
+        db.bump_version(self.conn)
+        HUB.broadcast(db.get_version(self.conn))
+        self.json_out({"ok": True})
 
     def api_alert_routes_save(self, _match, _query):
         self.require("action.alerts.manage")
@@ -94,15 +192,13 @@ class AlertsMixin:
         route = (body.get("route") or "").strip()
         if not route:
             raise ApiError(400, "缺少线路")
-        deadline = (body.get("deadline") or "").strip()
-        if deadline and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", deadline):
-            raise ApiError(400, "截止时间格式应为 HH:MM")
         enabled = 1 if body.get("enabled", True) else 0
+        # 截止时间已改由「仓库下班时间 − 提前分钟」派生；这里只保留启用与负责人
         self.conn.execute(
             "INSERT INTO route_settings(route, deadline, enabled, updated_at) VALUES(?,?,?,?) "
-            "ON CONFLICT(route) DO UPDATE SET deadline=excluded.deadline, enabled=excluded.enabled, "
+            "ON CONFLICT(route) DO UPDATE SET enabled=excluded.enabled, "
             "updated_at=excluded.updated_at",
-            (route, deadline or alerts.default_deadline(route), enabled, db.now_str()),
+            (route, alerts.default_deadline(route), enabled, db.now_str()),
         )
         if isinstance(body.get("owners"), list):
             self.conn.execute("DELETE FROM route_owners WHERE route=?", (route,))
@@ -114,7 +210,8 @@ class AlertsMixin:
                     )
                 except (TypeError, ValueError):
                     continue
-        db.audit(self.conn, self.user, self.client_ip(), "alerts.route.save", route, deadline)
+        db.audit(self.conn, self.user, self.client_ip(), "alerts.route.save", route,
+                 "enabled=%d" % enabled)
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})

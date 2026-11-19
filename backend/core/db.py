@@ -378,6 +378,31 @@ CREATE TABLE IF NOT EXISTS route_owners (
   PRIMARY KEY (route, user_id)
 );
 
+-- 预警时间模板：一套模板 = 若干条「线路 → 提前分钟」设置（route='' 为兜底）
+CREATE TABLE IF NOT EXISTS alert_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS alert_template_lines (
+  template_id INTEGER NOT NULL,
+  route TEXT NOT NULL DEFAULT '',
+  lead_minutes INTEGER NOT NULL,
+  PRIMARY KEY (template_id, route)
+);
+
+-- 仓库每日下班时间与选用的预警模板（下班时间每天可变）
+CREATE TABLE IF NOT EXISTS warehouse_shifts (
+  biz_date TEXT NOT NULL,
+  warehouse TEXT NOT NULL,
+  off_time TEXT,
+  template_id INTEGER,
+  updated_at TEXT,
+  PRIMARY KEY (biz_date, warehouse)
+);
+
 -- 站内通知 / 预警消息
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -830,6 +855,29 @@ def _migrate(conn):
                 "WHERE perm_code='page.sources' AND effect='allow'"
             )
             set_meta(conn, "perm_nav_v2", "1")
+    except sqlite3.Error:
+        pass
+
+    # 预警模板：始终保证有一套默认模板；首次种「标准模板」并带兜底 30 分钟
+    try:
+        has_default = conn.execute(
+            "SELECT 1 FROM alert_templates WHERE is_default=1 LIMIT 1"
+        ).fetchone()
+        if not has_default:
+            row = conn.execute("SELECT id FROM alert_templates ORDER BY id LIMIT 1").fetchone()
+            if row:
+                conn.execute("UPDATE alert_templates SET is_default=1 WHERE id=?", (row["id"],))
+            else:
+                cur = conn.execute(
+                    "INSERT INTO alert_templates(name, is_default, updated_at) "
+                    "VALUES('标准模板', 1, ?)",
+                    (now_str(),),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO alert_template_lines(template_id, route, lead_minutes) "
+                    "VALUES(?, '', 30)",
+                    (cur.lastrowid,),
+                )
     except sqlite3.Error:
         pass
 

@@ -1128,14 +1128,20 @@ def main():
     # 预警只对"今天"生效（历史业务日会被判为 closed），所以这里用今天判断
     alert_date = db_mod.today_str()
     completion = [r for r in rules_mod.route_completion(conn2, alert_date) if not r["done"]]
-    if completion:
+    states = {i["route"]: i for i in alerts_mod.status_now(conn2, alert_date)}
+    warehouse = ((states.get(completion[0]["route"]) if completion else None) or {}).get("warehouse") or ""
+    if completion and warehouse:
         route = completion[0]["route"]
-        old = conn2.execute("SELECT deadline FROM route_settings WHERE route=?", (route,)).fetchone()
-        old_deadline = old["deadline"] if old else None
+        old = conn2.execute(
+            "SELECT off_time, template_id FROM warehouse_shifts WHERE biz_date=? AND warehouse=?",
+            (alert_date, warehouse)).fetchone()
+        old_off = old["off_time"] if old else None
+        old_template = old["template_id"] if old else None
         from datetime import datetime, timedelta
-        deadline = (datetime.now() - timedelta(minutes=1)).strftime("%H:%M")
-        admin.call("PUT", "/api/alerts/routes", {"route": route, "deadline": deadline,
-                                                 "enabled": True, "owners": [1]})
+        off_time = (datetime.now() - timedelta(minutes=1)).strftime("%H:%M")
+        status, _ = admin.call("PUT", "/api/alerts/shift", {
+            "date": alert_date, "warehouse": warehouse, "off_time": off_time})
+        check("可保存仓库下班时间", status == 200, str(status))
         conn2.execute("DELETE FROM notifications")
         conn2.commit()
         created = alerts_mod.generate(conn2)
@@ -1144,9 +1150,9 @@ def main():
               any(m.get("route") == route for m in msgs["rows"]), "created=%s" % created)
         status, read = admin.call("POST", "/api/alerts/read", {"all": True})
         check("预警标记已读", status == 200 and read["unread"] == 0, str(read))
-        admin.call("PUT", "/api/alerts/routes", {"route": route,
-                                                 "deadline": old_deadline or "17:00",
-                                                 "enabled": True, "owners": []})
+        admin.call("PUT", "/api/alerts/shift", {
+            "date": alert_date, "warehouse": warehouse,
+            "off_time": old_off or alerts_mod.DEFAULT_OFF_TIME, "template_id": old_template})
         conn2.execute("DELETE FROM notifications")
         conn2.commit()
     else:
