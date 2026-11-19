@@ -5,7 +5,8 @@
 - 模板与组件库里的「库区作业进度」都开启了柱上数值；
 - 存量布局迁移只把匹配的三序列柱图打开 show_values，其他组件不动、且幂等；
 - 动力电池组件 14 列（无状态/经销商全称），金额列声明按元显示；
-- 超期未复核明细逐行带 overdue 标记（前端据此标红），未复核数正确。
+- 超期未复核明细逐行带 overdue 标记（前端据此标红），未复核数正确；
+- 表格组件的 fields/hidden_columns 配置会真正裁剪下发的列。
 
 用法：
     python tools/tests/test_overview_widgets.py
@@ -47,6 +48,8 @@ def _copy_db():
     conn = sqlite3.connect(dst, timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    # 复制的是运行中的旧库：先补齐新表（全部 IF NOT EXISTS），再跑迁移，和启动流程一致。
+    conn.executescript(db.SCHEMA)
     db._migrate(conn)
     return conn
 
@@ -186,6 +189,23 @@ def main():
         check("超期行未复核数正确", item.get("remaining") == 1, item.get("remaining"))
         check("超期组件所有行都标红", all(row.get("overdue") is True for row in overdue["rows"]),
               [row.get("overdue") for row in overdue["rows"]])
+
+        # 表格显示字段（fields/column_order/hidden_columns）必须真的裁剪后端下发的列，
+        # 否则「取消勾选运输单」只改了配置、页面照旧显示。
+        fields = ["group_no", "dealer", "route", "zone", "lines", "checked",
+                  "remaining", "amount", "deadline"]
+        filtered = widgets.run(conn, today, None, {
+            "dataset": "overdue",
+            "fields": fields,
+            "hidden_columns": ["wave_no", "tms_status"],
+            "limit": 5,
+        })
+        keys = [col.get("key") for col in (filtered.get("columns") or [])]
+        check("超期明细按 fields 裁剪并保留顺序", keys == fields, keys)
+        check("超期明细不再下发未勾选的运输单列", "tms_status" not in keys, keys)
+        check("超期明细行数据不受列裁剪影响",
+              any(row.get("group_no") == "GROUP-OVD" for row in filtered.get("rows") or []),
+              filtered.get("rows"))
     finally:
         conn.close()
     if FAILS:

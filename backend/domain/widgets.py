@@ -1300,6 +1300,29 @@ def _battery_payload(conn, biz_date, with_amount=True):
 
 
 # ---------------------------------------------------------------- 对外入口
+def _visible_columns(columns, spec):
+    """按组件配置裁剪表格列。
+
+    column_order 决定顺序（缺失时按后端原顺序），fields 非空且能命中列时作为
+    白名单，hidden_columns 最后剔除。旧布局可能只存了 hidden_columns；而
+    alerts 等组件的 fields 是 label/metrics、和固定列对不上，这时不能当白名单
+    用，否则会把整个表格清空。
+    """
+    columns = [c for c in (columns or []) if isinstance(c, dict) and c.get("key")]
+    if not columns:
+        return []
+    by_key = {str(c["key"]): c for c in columns}
+    fields = {str(k) for k in (spec.get("fields") or [])}
+    keys = [str(k) for k in (spec.get("column_order") or []) if str(k) in by_key]
+    if not keys:
+        keys = [str(c["key"]) for c in columns]
+    if fields & set(by_key):
+        keys = [k for k in keys if k in fields]
+        keys += [k for k in by_key if k in fields and k not in keys]
+    hidden = {str(k) for k in (spec.get("hidden_columns") or [])}
+    return [by_key[k] for k in keys if k not in hidden]
+
+
 def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
     """执行组件取数，返回统一结构（带缓存，按数据版本失效）。"""
     spec = normalize_spec(spec)
@@ -1309,6 +1332,8 @@ def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=
     if cached is not None:
         return cached
     data = _run_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
+    if data.get("kind") == "rows":
+        data["columns"] = _visible_columns(data.get("columns"), spec)
     _cache_put(key, data)
     return data
 

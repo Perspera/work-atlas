@@ -207,7 +207,7 @@ table.tbl td.note-strong { font-weight: 700; color: #101828; }
 /* ---------------- KPI 卡（固定页用） ---------------- */
 .kpi-row { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .kpi-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
-.kpi-label { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.kpi-label { color: var(--muted); font-size: var(--w-title-size, 12.5px); line-height: 1.4; }
 .kpi-value {
   font-size: var(--w-value-size, 30px); font-weight: 600; margin-top: 4px;
   font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.05;
@@ -411,7 +411,7 @@ body.screen-mode .page { max-width: none; padding: 0; margin: 0; }
 .screen-progress-bar { display: block; height: 100%; width: 0; background: var(--primary); animation: sc-grow linear forwards; }
 @keyframes sc-grow { from { width: 0; } to { width: 100%; } }
 body.screen-mode .kpi-value { font-size: max(32px, var(--w-value-size, 32px)); }
-body.screen-mode .kpi-label { font-size: 14px; }
+body.screen-mode .kpi-label { font-size: max(14px, var(--w-title-size, 14px)); }
 body.screen-mode .kpi-unit { font-size: 14px; }
 body.screen-mode .kpi-sub { font-size: 12px; }
 /* 窄屏收敛顶栏信息，避免横向溢出（正常大屏宽度不受影响） */
@@ -560,7 +560,6 @@ body.screen-mode .kpi-sub { font-size: 12px; }
    ============================================================ */
 .widget {
   --w-base-size: 13px;
-  --w-title-size: 13px;
   --w-title-color: var(--text);
   --w-text-color: var(--text);
   --w-value-color: var(--text);
@@ -598,7 +597,7 @@ body.screen-mode .kpi-sub { font-size: 12px; }
 /* 固定标题栏高度：编辑器里多出的操作按钮不再把标题栏撑高，两边内容区高度一致 */
 .widget .panel-head { height: 42px; min-height: 42px; padding: 0 14px; }
 .widget .panel-title {
-  font-size: var(--w-title-size);
+  font-size: var(--w-title-size, 13px);
   color: var(--w-title-color);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
