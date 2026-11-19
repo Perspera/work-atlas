@@ -1,0 +1,105 @@
+# -*- coding: utf-8 -*-
+"""完成率 KPI 的预计完成时间（completion_eta）口径。
+
+用法：
+    python tools/tests/test_completion_eta.py
+"""
+import os
+import sqlite3
+import sys
+import tempfile
+import shutil
+from datetime import datetime, timedelta
+
+BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, BASE)
+
+from backend.core import db  # noqa: E402
+from backend.domain import rules  # noqa: E402
+
+FAILS = []
+BIZ = db.today_str()
+
+
+def check(name, ok, detail=""):
+    print(("  [OK]   " if ok else "  [FAIL] ") + name + (("  " + str(detail)) if detail and not ok else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+def _conn(tmp):
+    conn = sqlite3.connect(os.path.join(tmp, "dashboard.db"), timeout=20, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(db.SCHEMA)
+    db._migrate(conn)
+    db.ensure_views(conn)
+    conn.execute(
+        "INSERT INTO wave_registry(biz_date, wave_no, carrier_override) VALUES(?,?,?)",
+        (BIZ, "W1", "线路A"),
+    )
+    return conn
+
+
+def _line(conn, wms, group, pick="", check="", out="", warehouse="WH1"):
+    conn.execute(
+        "INSERT INTO ship_lines(order_date, wave_no, wms_no, line_no, group_no, warehouse, "
+        "pick_time, check_time, out_time, amount) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (BIZ, "W1", wms, "1", group, warehouse, pick, check, out, 10),
+    )
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="eta_test_")
+    try:
+        conn = _conn(tmp)
+        for i in range(10):
+            _line(conn, "M%d" % i, "G1",
+                  pick=(BIZ + " 08:00:00") if i < 4 else "",
+                  check=(BIZ + " 08:30:00") if i < 2 else "",
+                  out=(BIZ + " 09:00:00") if i == 2 else "")
+
+        now = datetime.strptime(BIZ + " 09:00:00", "%Y-%m-%d %H:%M:%S")
+        eta = rules.completion_eta(conn, BIZ, None, "pick", now=now)
+        check("拣货：剩余 6 行", eta["remaining"] == 6, eta)
+        check("拣货：按首条 08:00 均速估算为 10:30", eta["eta"] == "10:30", eta)
+        check("拣货：速率 4 行/小时", eta["rate_per_hour"] == 4.0, eta)
+
+        check_eta = rules.completion_eta(conn, BIZ, None, "check", now=now)
+        check("复核：已复核=check_time 或 out_time", check_eta["remaining"] == 7, check_eta)
+        check("复核：预计完成时间晚于当前", check_eta["eta"] > "09:00", check_eta)
+
+        early = rules.completion_eta(conn, BIZ, None, "pick",
+                                     now=datetime.strptime(BIZ + " 08:03:00", "%Y-%m-%d %H:%M:%S"))
+        check("开工不足 5 分钟给「—」", early["eta"] == "—", early)
+
+        yesterday = (datetime.strptime(BIZ, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+        check("非当天不计算", rules.completion_eta(conn, yesterday, None, "pick", now=now) is None)
+
+        for i in range(4, 10):
+            conn.execute("UPDATE ship_lines SET pick_time=? WHERE wms_no=?", (BIZ + " 08:10:00", "M%d" % i))
+        done = rules.completion_eta(conn, BIZ, None, "pick", now=now)
+        check("全部拣完显示已完成", done["eta"] == "已完成" and done["remaining"] == 0, done)
+
+        empty = tempfile.mkdtemp(prefix="eta_empty_")
+        try:
+            conn2 = sqlite3.connect(os.path.join(empty, "dashboard.db"), timeout=20, isolation_level=None)
+            conn2.row_factory = sqlite3.Row
+            conn2.executescript(db.SCHEMA)
+            db._migrate(conn2)
+            db.ensure_views(conn2)
+            check("无数据返回「—」", rules.completion_eta(conn2, BIZ, None, "pick", now=now)["eta"] == "—")
+            conn2.close()
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+
+        if FAILS:
+            print("\n失败 %d 项：%s" % (len(FAILS), "；".join(FAILS)))
+            return 1
+        print("\n全部通过。")
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

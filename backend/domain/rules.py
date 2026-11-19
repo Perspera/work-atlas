@@ -1877,6 +1877,63 @@ def kpi(conn, biz_date, user_id=None, with_amount=True):
     return result
 
 
+def completion_eta(conn, biz_date, user_id=None, role="pick", filters=None, now=None):
+    """今日「拣货/复核完成率」卡的预计完成时间。
+
+    用今天首条作业时间到现在的均速估算剩余行数；只对今天有效，数据太少
+    或已全部完成时返回口径化文案。返回 {"eta", "remaining", "rate_per_hour"}。
+    """
+    if role not in ("pick", "check"):
+        return None
+    if biz_date != db.today_str():
+        return None
+    moment = now or datetime.now()
+    metric = "picked" if role == "pick" else "checked"
+    gsql, gp = groups_sql(conn, biz_date, user_id, filters)
+    row = conn.execute(
+        "SELECT COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(%s),0) AS done "
+        "FROM (%s) g" % (metric, gsql),
+        gp,
+    ).fetchone()
+    total = int(row["lines"] or 0)
+    done = int(row["done"] or 0)
+    remaining = max(0, total - done)
+    result = {"eta": "—", "remaining": remaining, "rate_per_hour": None}
+    if total <= 0:
+        return result
+    if remaining <= 0:
+        result["eta"] = "已完成"
+        return result
+    lsql, lp = lines_sql(conn, biz_date, user_id, filters)
+    if role == "pick":
+        done_cond = "pick_time IS NOT NULL AND pick_time <> ''"
+        time_expr = "pick_time"
+    else:
+        done_cond = ("((check_time IS NOT NULL AND check_time <> '') "
+                     "OR (out_time IS NOT NULL AND out_time <> ''))")
+        time_expr = "COALESCE(NULLIF(check_time,''), out_time)"
+    first = conn.execute(
+        "SELECT MIN(CASE WHEN %s THEN %s END) AS t FROM (%s) f" % (done_cond, time_expr, lsql),
+        lp,
+    ).fetchone()
+    started = _parse_dt(first["t"]) if first and first["t"] else None
+    if started is None or started > moment:
+        return result
+    elapsed_min = (moment - started).total_seconds() / 60.0
+    if elapsed_min < 5 or done <= 0:
+        return result
+    rate_per_min = done / elapsed_min
+    result["rate_per_hour"] = round(done / (elapsed_min / 60.0), 1)
+    eta_dt = moment + timedelta(minutes=remaining / rate_per_min)
+    if (eta_dt - moment) > timedelta(hours=48):
+        return result
+    if eta_dt.date() == moment.date():
+        result["eta"] = eta_dt.strftime("%H:%M")
+    elif (eta_dt.date() - moment.date()).days == 1:
+        result["eta"] = "次日 " + eta_dt.strftime("%H:%M")
+    return result
+
+
 def previous_biz_date(conn, biz_date):
     row = conn.execute(
         "SELECT biz_date FROM wave_registry WHERE deleted_at IS NULL AND biz_date < ? "

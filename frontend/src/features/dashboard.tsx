@@ -51,7 +51,7 @@ interface WidgetColumn {
 }
 
 export type WidgetData =
-  | { kind: "value"; value: number | string; metric: string; label: string; unit?: string; delta?: number | null; prev_value?: number | string; prev_date?: string }
+  | { kind: "value"; value: number | string; metric: string; label: string; unit?: string; delta?: number | null; prev_value?: number | string; prev_date?: string; eta?: string; eta_remaining?: number }
   | { kind: "series"; categories: string[]; series: WidgetSeries[]; dimension?: string }
   | { kind: "funnel"; items: { label: string; value: number }[] }
   | { kind: "rows"; rows: Record<string, unknown>[]; columns: WidgetColumn[]; total?: number; empty_text?: string; summary?: Record<string, number | null> }
@@ -412,6 +412,7 @@ export function WidgetBody({
             </span>
           )}
         </div>
+        {data.eta && <div className="kpi-eta">预计完成 {data.eta}</div>}
       </>
     );
   }

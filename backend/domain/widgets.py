@@ -1509,5 +1509,15 @@ def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, arch
         expr = _group_metric_sql(metric)
     row = conn.execute("SELECT COALESCE(%s,0) AS v FROM (%s) f" % (expr, base), params).fetchone()
     value = row["v"] if row else 0
-    return {"value": _format_value(metric, value), "metric": metric,
+    data = {"value": _format_value(metric, value), "metric": metric,
             "label": METRIC_META[metric]["label"], "unit": METRIC_META[metric].get("unit", "")}
+    if dataset == "orders" and metric in ("picked_rate", "checked_rate"):
+        eta = rules.completion_eta(
+            conn, biz_date, user_id,
+            "pick" if metric == "picked_rate" else "check",
+            spec.get("filter"),
+        )
+        if eta:
+            data["eta"] = eta["eta"]
+            data["eta_remaining"] = eta["remaining"]
+    return data
