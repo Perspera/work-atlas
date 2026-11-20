@@ -2345,6 +2345,24 @@ def group_label(group_no):
 ERP_RANK_LABEL = {3: "回传ERP失败", 2: "未回传ERP", 1: "回传ERP成功", 0: "未记录"}
 
 
+def _wave_filter(wave, column="g.wave_no"):
+    """把「WAVE-A,WAVE-B」拆成精确 IN 条件；空值表示不过滤。
+
+    页面下拉给的是精确波次号，多选时用逗号拼接。改成精确匹配后，
+    选 WAVE-AAA 不会再误带出 WAVE-AAA2；模糊搜索仍可用关键字 q。
+    """
+    parts = []
+    seen = set()
+    for token in str(wave or "").split(","):
+        token = token.strip()
+        if token and token not in seen:
+            seen.add(token)
+            parts.append(token)
+    if not parts:
+        return "", []
+    return "%s IN (%s)" % (column, ", ".join("?" for _ in parts)), parts
+
+
 def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
                  wave="", route="", region="", q="", included="all",
                  sort="reg", page=1, size=100, erp=None):
@@ -2369,9 +2387,10 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
     gsql, gp = groups_sql(conn, biz_date, user_id, include_excluded=True)
     # 表格筛选与 KPI 筛选分开：KPI 始终按「已登记口径」统计，不受 included 视图筛选影响。
     filter_conds, filter_params = [], []
-    if wave:
-        filter_conds.append("g.wave_no LIKE ?")
-        filter_params.append("%" + str(wave).strip() + "%")
+    wave_cond, wave_params = _wave_filter(wave, "g.wave_no")
+    if wave_cond:
+        filter_conds.append(wave_cond)
+        filter_params.extend(wave_params)
     if route:
         filter_conds.append("COALESCE(g.route,'未映射') LIKE ?")
         filter_params.append("%" + str(route).strip() + "%")
@@ -2508,9 +2527,10 @@ def _order_groups_archive(conn, biz_date, with_amount, wave, route, region, q,
                           included, sort, page, size, offset):
     filter_conds = ["biz_date = ?"]
     filter_params = [biz_date]
-    if wave:
-        filter_conds.append("wave_no LIKE ?")
-        filter_params.append("%" + str(wave).strip() + "%")
+    wave_cond, wave_params = _wave_filter(wave, "wave_no")
+    if wave_cond:
+        filter_conds.append(wave_cond)
+        filter_params.extend(wave_params)
     if route:
         filter_conds.append("COALESCE(route,'未映射') LIKE ?")
         filter_params.append("%" + str(route).strip() + "%")

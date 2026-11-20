@@ -78,13 +78,20 @@ def main():
         return rules.order_groups(conn, DAY, mode="live", **kw)["total"]
 
     check("不筛选时返回全部订单组", total() == 4, total())
-    check("波次号模糊匹配（部分片段）", total(wave="AAA") == 3, total(wave="AAA"))
-    check("波次号模糊匹配（大小写不敏感）", total(wave="bbb") == 1, total(wave="bbb"))
+    check("波次号精确匹配（单值）", total(wave="WAVE-AAA") == 2, total(wave="WAVE-AAA"))
+    check("波次号多选（逗号分隔）", total(wave="WAVE-AAA,WAVE-BBB") == 3,
+          total(wave="WAVE-AAA,WAVE-BBB"))
+    check("波次号多选忽略空格与空项", total(wave=" WAVE-AAA , , WAVE-BBB ,") == 3,
+          total(wave=" WAVE-AAA , , WAVE-BBB ,"))
+    check("波次号多选含不存在的波次", total(wave="WAVE-AAA,NOPE") == 2,
+          total(wave="WAVE-AAA,NOPE"))
+    check("波次号多选不匹配前缀", total(wave="WAVE-AAA2,WAVE-BBB") == 2,
+          total(wave="WAVE-AAA2,WAVE-BBB"))
     check("波次号无匹配返回 0", total(wave="ZZZ") == 0, total(wave="ZZZ"))
     check("承运商线路模糊匹配", total(route="顺丰") == 3, total(route="顺丰"))
     check("区域模糊匹配（单字）", total(region="华") == 4, total(region="华"))
-    check("多个条件同时生效", total(wave="AAA", route="顺丰", region="东") == 3,
-          total(wave="AAA", route="顺丰", region="东"))
+    check("多个条件同时生效", total(wave="WAVE-AAA", route="顺丰", region="东") == 2,
+          total(wave="WAVE-AAA", route="顺丰", region="东"))
     check("关键字仍覆盖经销商简称", total(q="华东") == 3, total(q="华东"))
 
     _archive(conn, 1, "A-1", "WAVE-AAA", "华东", "顺丰速运")
@@ -96,7 +103,9 @@ def main():
         return rules._order_groups_archive(conn, DAY, True, **args)["total"]
 
     check("存档口径：不筛选返回全部", arc() == 2, arc())
-    check("存档口径：波次号模糊匹配", arc(wave="AAA") == 1, arc(wave="AAA"))
+    check("存档口径：波次号精确匹配", arc(wave="WAVE-AAA") == 1, arc(wave="WAVE-AAA"))
+    check("存档口径：波次号多选", arc(wave="WAVE-AAA,WAVE-BBB") == 2,
+          arc(wave="WAVE-AAA,WAVE-BBB"))
     check("存档口径：线路模糊匹配", arc(route="顺丰") == 1, arc(route="顺丰"))
     check("存档口径：区域模糊匹配", arc(region="华") == 2, arc(region="华"))
     check("存档口径：无匹配返回 0", arc(region="西南") == 0, arc(region="西南"))

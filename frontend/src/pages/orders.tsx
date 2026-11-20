@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 
@@ -48,7 +48,7 @@ interface WaveRow {
 
 interface Filters {
   mode: "live" | "archive";
-  wave: string;
+  wave: string[];
   route: string;
   region: string;
   q: string;
@@ -194,13 +194,134 @@ function EditDialog({
   );
 }
 
+function WaveMultiSelect({
+  options,
+  value,
+  onChange,
+}: {
+  options: WaveRow[];
+  value: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [anchor, setAnchor] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (event: MouseEvent) => {
+      if (boxRef.current && !boxRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    const onReposition = () => setOpen(false);
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onReposition, true);
+    window.addEventListener("resize", onReposition);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onReposition, true);
+      window.removeEventListener("resize", onReposition);
+    };
+  }, [open]);
+
+  const label =
+    value.length === 0 ? "全部波次" : value.length === 1 ? value[0] : `已选 ${value.length} 个波次`;
+
+  return (
+    <div ref={boxRef} style={{ position: "relative" }}>
+      <button
+        ref={btnRef}
+        type="button"
+        className="btn"
+        style={{ height: 30, minWidth: 170, justifyContent: "space-between", display: "inline-flex" }}
+        onClick={() => {
+          if (!open && btnRef.current) {
+            const rect = btnRef.current.getBoundingClientRect();
+            setAnchor({ left: rect.left, top: rect.bottom + 4 });
+          }
+          setOpen((prev) => !prev);
+        }}
+      >
+        <span>{label}</span>
+        <span className="small muted">▾</span>
+      </button>
+      {open && anchor && (
+        <div
+          style={{
+            position: "fixed",
+            zIndex: 1000,
+            top: anchor.top,
+            left: anchor.left,
+            width: 260,
+            background: "#fff",
+            border: "1px solid #dfe4ea",
+            borderRadius: 8,
+            boxShadow: "0 10px 24px rgba(0,0,0,.12)",
+            padding: 8,
+          }}
+        >
+          <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => onChange(options.map((row) => row.wave_no))}
+            >
+              全选
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => onChange([])}>
+              清空
+            </button>
+          </div>
+          <div style={{ maxHeight: 240, overflow: "auto" }}>
+            {options.length === 0 && (
+              <div className="small muted" style={{ padding: 6 }}>
+                当日没有波次
+              </div>
+            )}
+            {options.map((row) => (
+              <label
+                key={row.wave_no}
+                className="check"
+                style={{ display: "flex", gap: 6, padding: "4px 2px", alignItems: "center" }}
+              >
+                <input
+                  type="checkbox"
+                  checked={value.includes(row.wave_no)}
+                  onChange={(event) => {
+                    const next = event.target.checked
+                      ? [...value, row.wave_no]
+                      : value.filter((item) => item !== row.wave_no);
+                    onChange(next);
+                  }}
+                />
+                <span>
+                  {row.wave_no}
+                  {row.pending ? "（待数据）" : ""}
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function OrdersPage() {
   const date = useBizDate();
   const meta = useMeta();
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
   const [searchParams] = useSearchParams();
-  const initialWave = searchParams.get("wave") || "";
+  const initialWave = (searchParams.get("wave") || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
   const [filters, setFilters] = useState<Filters>({
     mode: "live",
     wave: initialWave,
@@ -240,7 +361,7 @@ export default function OrdersPage() {
           mode: filters.mode,
           page: filters.page,
           size: filters.size,
-          wave: filters.wave,
+          wave: filters.wave.join(","),
           route: filters.route,
           region: filters.region,
           q: filters.q,
@@ -300,7 +421,7 @@ export default function OrdersPage() {
         <button
           className="btn"
           onClick={() => download("/api/export/order-groups", {
-            date, mode: filters.mode, wave: filters.wave, route: filters.route,
+            date, mode: filters.mode, wave: filters.wave.join(","), route: filters.route,
             region: filters.region, q: filters.q, included: filters.included, sort: filters.sort,
           })}
         >
@@ -328,20 +449,11 @@ export default function OrdersPage() {
             value={filters.mode}
             onChange={(mode) => setFilters((prev) => ({ ...prev, mode, page: 1 }))}
           />
-          <select
-            className="select"
-            style={{ height: 30, minWidth: 170 }}
+          <WaveMultiSelect
+            options={waves.data?.rows || []}
             value={draft.wave}
-            onChange={(event) => setDraft((prev) => ({ ...prev, wave: event.target.value }))}
-          >
-            <option value="">全部波次</option>
-            {(waves.data?.rows || []).map((row) => (
-              <option key={row.wave_no} value={row.wave_no}>
-                {row.wave_no}
-                {row.pending ? "（待数据）" : ""}
-              </option>
-            ))}
-          </select>
+            onChange={(next) => setDraft((prev) => ({ ...prev, wave: next }))}
+          />
           <input className="input" style={{ height: 30, width: 150 }} placeholder="承运商/线路"
             value={draft.route} onChange={(event) => setDraft((prev) => ({ ...prev, route: event.target.value }))} />
           <input className="input" style={{ height: 30, width: 110 }} placeholder="区域"
@@ -407,8 +519,8 @@ export default function OrdersPage() {
                           text={
                             filters.mode === "archive"
                               ? "该日期还没有存档（切到「实时登记」后点「存档今日」）"
-                              : filters.wave
-                                ? "该波次还没有订单组"
+                              : filters.wave.length > 0
+                                ? "所选波次还没有订单组"
                                 : "当天还没有订单组（先登记波次）"
                           }
                         />
