@@ -3,9 +3,9 @@
 
 判定口径：
   - 完成 = 该线路当天已登记订单组的**复核完成率 100%**（按行数，check_time 非空）
-  - 每条线路的预警时间 = 线路主仓「当天」下班时间 − 该线路模板里的提前分钟
-  - 提前提醒：now >= 预警时间，每个「天+线路+级别+下班时间」只发一次
-  - 超时告警：now >= 下班时间，按 15 分钟桶去重重复发送，直到完成或跨天
+  - 每条线路的预警时间 = 当日所选模板里该线路配置的预警时间（绝对时间，不随下班时间换算）
+  - 提前提醒：now >= 预警时间，每个「天+线路+级别+预警时间」只发一次
+  - 超时告警：now >= 线路主仓下班时间，按 15 分钟桶去重重复发送，直到完成或跨天
   - 接收人：线路负责人（route_owners）；没配负责人时兜底发管理员
 """
 from datetime import datetime
@@ -13,10 +13,8 @@ from datetime import datetime
 from backend.core import db
 from backend.domain import rules
 
-DEFAULT_OFF_TIME = "17:30"
-DEFAULT_LEAD_MINUTES = 30
-# 模板里「预警时间」按默认 17:30 下班换算，和「提前分钟」是同一时刻的两种表达
-REFERENCE_OFF_MINUTES = 17 * 60 + 30
+DEFAULT_OFF_TIME = "17:30"     # 仅用于展示与「超时」判定
+DEFAULT_WARN_TIME = "17:00"    # 模板兜底行的默认预警时间（绝对时间）
 
 DEFAULT_DEADLINE_AM = "12:00"
 DEFAULT_DEADLINE_PM = "17:00"
@@ -87,18 +85,17 @@ def settings(conn):
 
 # ---------------------------------------------------------------- 预警模板
 def templates(conn):
-    """全部模板；行内附带按默认 17:30 换算的预警时间。"""
+    """全部模板；线路行里带配置好的预警时间（绝对时间）。"""
     lines = {}
     for row in conn.execute(
-        "SELECT template_id, route, lead_minutes FROM alert_template_lines "
+        "SELECT template_id, route, warn_time FROM alert_template_lines "
         "ORDER BY CASE WHEN route='' THEN 1 ELSE 0 END, route"
     ):
-        lead = int(row["lead_minutes"] or 0)
+        warn = str(row["warn_time"] or "").strip() or DEFAULT_WARN_TIME
         lines.setdefault(row["template_id"], []).append(
             {
                 "route": row["route"] or "",
-                "lead_minutes": lead,
-                "warn_time": _fmt_minutes(REFERENCE_OFF_MINUTES - lead),
+                "warn_time": warn,
             }
         )
     result = []
@@ -173,19 +170,44 @@ def route_warehouse_map(conn, biz_date, user_id=None):
     return result
 
 
-def resolve_lead(lines, route):
-    """线路自己的提前分钟 → 模板兜底行 → 30 分钟。"""
-    fallback = DEFAULT_LEAD_MINUTES
+def resolve_warn(lines, route):
+    """线路自己的预警时间 → 模板兜底行 → 默认 17:00。"""
+    fallback = DEFAULT_WARN_TIME
     for line in lines or []:
         if line["route"] == route:
-            return int(line["lead_minutes"] or 0)
+            return str(line["warn_time"] or "").strip() or DEFAULT_WARN_TIME
         if line["route"] == "":
-            fallback = int(line["lead_minutes"] or 0)
+            fallback = str(line["warn_time"] or "").strip() or DEFAULT_WARN_TIME
     return fallback
 
 
 def _templates_by_id(conn):
     return {item["id"]: item for item in templates(conn)}
+
+
+def route_defaults(conn, biz_date):
+    """每条已配置线路的展示参数（下班时间、预警时间、模板），与当天是否作业无关。"""
+    shifts = shift_map(conn, biz_date)
+    tpls = _templates_by_id(conn)
+    default_tid = default_template_id(conn)
+    warehouses = route_warehouse_map(conn, biz_date)
+    result = {}
+    for item in settings(conn):
+        route = item["route"]
+        warehouse = warehouses.get(route)
+        shift = shifts.get(warehouse) or {}
+        template_id = shift.get("template_id") or default_tid
+        template = tpls.get(template_id) or {}
+        result[route] = {
+            "warehouse": warehouse,
+            "off_time": shift.get("off_time") or DEFAULT_OFF_TIME,
+            "warn_at": resolve_warn(template.get("lines") or [], route),
+            "template_id": template_id,
+            "template_name": template.get("name") or "",
+            "enabled": item.get("enabled", True),
+            "owners": item.get("owners", []),
+        }
+    return result
 
 
 def status_now(conn, biz_date, now=None):
@@ -194,30 +216,19 @@ def status_now(conn, biz_date, now=None):
     today = db.today_str()
     rows = rules.route_completion(conn, biz_date)
     ensure_settings(conn, [r["route"] for r in rows])
-    conf = {item["route"]: item for item in settings(conn)}
-    shifts = shift_map(conn, biz_date)
-    tpls = _templates_by_id(conn)
-    default_tid = default_template_id(conn)
-    warehouses = route_warehouse_map(conn, biz_date)
+    defaults = route_defaults(conn, biz_date)
     now_min = now.hour * 60 + now.minute
 
     result = []
     for item in rows:
         route = item["route"]
-        setting = conf.get(route) or {}
-        warehouse = warehouses.get(route)
-        shift = shifts.get(warehouse) or {}
-        off_time = shift.get("off_time") or DEFAULT_OFF_TIME
-        template_id = shift.get("template_id") or default_tid
-        template = tpls.get(template_id) or {}
-        lead = resolve_lead(template.get("lines") or [], route)
+        base = defaults.get(route) or {}
+        off_time = base.get("off_time") or DEFAULT_OFF_TIME
         off_min = _minutes_since_midnight(off_time)
-        warn_min = None if off_min is None else off_min - lead
+        warn_min = _minutes_since_midnight(base.get("warn_at"))
         remaining_min = None if off_min is None else off_min - now_min
-        warn_at = None
-        if warn_min is not None:
-            warn_at = "00:00" if warn_min < 0 else _fmt_minutes(warn_min)
-        enabled = setting.get("enabled", True)
+        warn_at = _fmt_minutes(warn_min) if warn_min is not None else None
+        enabled = base.get("enabled", True)
 
         if item["done"]:
             state = "done"
@@ -227,7 +238,7 @@ def status_now(conn, biz_date, now=None):
             state = "closed"
         elif remaining_min is not None and remaining_min <= 0:
             state = "overdue"
-        elif warn_min is not None and lead > 0 and now_min >= warn_min:
+        elif warn_min is not None and now_min >= warn_min:
             state = "due_soon"
         else:
             state = "running"
@@ -237,13 +248,12 @@ def status_now(conn, biz_date, now=None):
                 item,
                 deadline=off_time,
                 off_time=off_time,
-                warehouse=warehouse,
-                lead_minutes=lead,
+                warehouse=base.get("warehouse"),
                 warn_at=warn_at,
-                template_id=template_id,
-                template_name=template.get("name") or "",
+                template_id=base.get("template_id"),
+                template_name=base.get("template_name") or "",
                 enabled=enabled,
-                owners=setting.get("owners", []),
+                owners=base.get("owners", []),
                 remaining_minutes=remaining_min,
                 state=state,
             )
@@ -270,7 +280,7 @@ def _owners_for(conn, route):
     ]
 
 
-def generate(conn, biz_date=None, now=None, lead_minutes=None):
+def generate(conn, biz_date=None, now=None):
     """扫描并生成未读通知（幂等）。返回新建条数。"""
     now = now or datetime.now()
     biz_date = biz_date or db.today_str()
@@ -296,14 +306,13 @@ def generate(conn, biz_date=None, now=None, lead_minutes=None):
         else:
             bucket = 0
             level, kind = "warn", "route_due_soon"
-            title = "线路接近下班时间：%s" % item["route"]
+            title = "线路预警：%s" % item["route"]
             body = (
-                "下班 %s，提前 %d 分钟预警（%s）；当前复核完成率 %.1f%%，"
-                "剩余 %d 行未复核（共 %d 行）。"
-                % (item["off_time"], item["lead_minutes"], item["warn_at"] or "—",
-                   item["rate"] * 100, item["remaining"], item["lines"])
+                "预警时间 %s；当前复核完成率 %.1f%%，剩余 %d 行未复核（共 %d 行）。"
+                % (item["warn_at"] or "—", item["rate"] * 100, item["remaining"], item["lines"])
             )
-        dedupe = "%s|%s|%s|%s|%d" % (biz_date, item["route"], level, item["off_time"], bucket)
+        marker = item["warn_at"] if state == "due_soon" else item["off_time"]
+        dedupe = "%s|%s|%s|%s|%d" % (biz_date, item["route"], level, marker or "", bucket)
         for user_id in _owners_for(conn, item["route"]):
             per_user = "%s|u%d" % (dedupe, user_id)
             exists = conn.execute(
@@ -357,17 +366,19 @@ def save_template(conn, payload):
     conn.execute("DELETE FROM alert_template_lines WHERE template_id=?", (tid,))
     for line in payload.get("lines") or []:
         route = str(line.get("route") or "").strip()
+        warn_time = str(line.get("warn_time") or "").strip()
         conn.execute(
-            "INSERT OR REPLACE INTO alert_template_lines(template_id, route, lead_minutes) "
-            "VALUES(?,?,?)",
-            (tid, route, int(line.get("lead_minutes") or 0)),
+            "INSERT OR REPLACE INTO alert_template_lines(template_id, route, lead_minutes, warn_time) "
+            "VALUES(?,?,0,?)",
+            (tid, route, warn_time),
         )
     if not conn.execute(
         "SELECT 1 FROM alert_template_lines WHERE template_id=? AND route=''", (tid,)
     ).fetchone():
         conn.execute(
-            "INSERT INTO alert_template_lines(template_id, route, lead_minutes) VALUES(?,'',30)",
-            (tid,),
+            "INSERT INTO alert_template_lines(template_id, route, lead_minutes, warn_time) "
+            "VALUES(?,'',0,?)",
+            (tid, DEFAULT_WARN_TIME),
         )
     if not conn.execute("SELECT 1 FROM alert_templates WHERE is_default=1 LIMIT 1").fetchone():
         conn.execute("UPDATE alert_templates SET is_default=1 WHERE id=?", (tid,))

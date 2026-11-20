@@ -34,15 +34,13 @@ interface RouteRow {
   state: string;
   warehouse?: string | null;
   off_time?: string;
-  lead_minutes?: number | null;
   warn_at?: string | null;
   template_name?: string;
 }
 
 interface TemplateLine {
   route: string;
-  lead_minutes: number;
-  warn_time?: string;
+  warn_time: string;
 }
 
 interface AlertTemplate {
@@ -63,7 +61,6 @@ interface RoutesData {
   rows: RouteRow[];
   users: Owner[];
   can_manage: boolean;
-  lead_minutes: number;
   repeat_minutes: number;
   unread: number;
   default_off_time: string;
@@ -81,20 +78,6 @@ const STATE_TEXT: Record<string, { label: string; kind: string }> = {
   closed: { label: "非当日", kind: "" },
   no_data: { label: "无数据", kind: "" },
 };
-
-// 模板里「预警时间」按默认 17:30 下班换算，与「提前分钟」双向联动
-const REFERENCE_MINUTES = 17 * 60 + 30;
-
-function minutesOf(text: string): number {
-  const [hour, minute] = text.split(":").map((part) => Number(part));
-  if (!Number.isFinite(hour) || !Number.isFinite(minute)) return REFERENCE_MINUTES;
-  return hour * 60 + minute;
-}
-
-function timeOf(minutes: number): string {
-  const value = ((Math.round(minutes) % 1440) + 1440) % 1440;
-  return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
-}
 
 export default function AlertsPage() {
   const date = useBizDate();
@@ -207,7 +190,10 @@ export default function AlertsPage() {
       setTplId(template.id);
       setTplName(template.name);
       setTplDefault(template.is_default);
-      setTplLines((template.lines || []).map((line) => ({ route: line.route, lead_minutes: line.lead_minutes })));
+      setTplLines((template.lines || []).map((line) => ({
+        route: line.route,
+        warn_time: line.warn_time || "17:00",
+      })));
     } else {
       setTplId(null);
       setTplName("");
@@ -221,15 +207,22 @@ export default function AlertsPage() {
     if (template) openTemplates(template);
   };
 
-  const setLineLead = (index: number, raw: number) => {
-    const lead = Math.max(0, Math.min(240, Math.round(raw)));
-    setTplLines((prev) => prev.map((line, i) => (i === index ? { ...line, lead_minutes: lead } : line)));
+  const setLineWarn = (index: number, warn_time: string) => {
+    setTplLines((prev) => prev.map((line, i) => (i === index ? { ...line, warn_time } : line)));
   };
 
   const addTemplateLine = () => {
     const used = new Set(tplLines.map((line) => line.route));
-    const route = (routes.data?.rows || []).map((row) => row.route).find((item) => !used.has(item)) || "";
-    setTplLines((prev) => [...prev, { route, lead_minutes: 30 }]);
+    const route = (routes.data?.rows || []).map((row) => row.route).find((item) => !used.has(item));
+    if (route) {
+      setTplLines((prev) => [...prev, { route, warn_time: "17:00" }]);
+      return;
+    }
+    if (!used.has("")) {
+      setTplLines((prev) => [...prev, { route: "", warn_time: "17:00" }]);
+      return;
+    }
+    toast("所有线路都已配置", "err");
   };
 
   const saveTemplate = async () => {
@@ -238,7 +231,7 @@ export default function AlertsPage() {
       return;
     }
     const seen = new Set<string>();
-    const lines: { route: string; lead_minutes: number }[] = [];
+    const lines: { route: string; warn_time: string }[] = [];
     for (const line of tplLines) {
       const route = line.route.trim();
       if (seen.has(route)) {
@@ -246,7 +239,7 @@ export default function AlertsPage() {
         return;
       }
       seen.add(route);
-      lines.push({ route, lead_minutes: line.lead_minutes });
+      lines.push({ route, warn_time: line.warn_time });
     }
     try {
       await api("/api/alerts/templates", {
@@ -285,7 +278,7 @@ export default function AlertsPage() {
     <>
       <PageHead
         title="预警中心"
-        sub="按仓库下班时间与线路预警模板提醒；临近/超时自动通知线路负责人（复核完成率 100% 视为完成）"
+        sub="按模板里各线路的预警时间提醒，超时按下班时间；临近/超时自动通知线路负责人（复核完成率 100% 视为完成）"
       >
         <button className="btn" onClick={markAll}>全部已读</button>
         <button className="btn" onClick={refresh}>刷新</button>
@@ -350,7 +343,7 @@ export default function AlertsPage() {
         <div style={{ marginTop: 14 }}>
           <Panel
             title="今日仓库下班时间"
-            sub="下班时间每天可变（正常 17:30，加班可改）；线路取当日行数最多的仓库，再按模板提前预警"
+            sub="下班时间每天可变（正常 17:30，加班可改），用于超时判定；预警时间由所选模板决定"
             flush
           >
             <div className="table-wrap">
@@ -417,9 +410,15 @@ export default function AlertsPage() {
           <div style={{ marginTop: 14 }}>
             <Panel
               title="线路下班时间与负责人"
-              sub={`按「仓库下班时间 − 提前分钟」提醒；超时后每 ${routes.data.repeat_minutes} 分钟重复`}
+              sub={`按模板里每条线路的预警时间提醒（到点提醒，不随下班时间换算）；超时后每 ${routes.data.repeat_minutes} 分钟重复`}
               actions={
-                <button className="btn btn-sm" onClick={() => openTemplates()}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const list = routes.data?.templates || [];
+                    openTemplates(list.find((item) => item.is_default) || list[0]);
+                  }}
+                >
                   管理预警模板
                 </button>
               }
@@ -453,9 +452,6 @@ export default function AlertsPage() {
                           <td className="nowrap">{row.off_time || "-"}</td>
                           <td className="nowrap">
                             {row.warn_at || "-"}
-                            {row.lead_minutes !== null && row.lead_minutes !== undefined && (
-                              <div className="small muted">提前 {row.lead_minutes} 分钟</div>
-                            )}
                           </td>
                           <td>{names}</td>
                           <td className="num">{row.lines}</td>
@@ -492,11 +488,10 @@ export default function AlertsPage() {
           <div className="field">
             <label>主仓 / 下班时间</label>
             <div className="small muted">
-              {editing.route.warehouse || "未识别"} · {editing.route.off_time || "-"} ·{" "}
-              模板「{editing.route.template_name || "标准模板"}」 · 提前 {editing.route.lead_minutes ?? 30} 分钟
-              （预警 {editing.route.warn_at || "-"}）
+              {editing.route.warehouse || "未识别"} · 下班 {editing.route.off_time || "-"} ·{" "}
+              模板「{editing.route.template_name || "标准模板"}」 · 预警 {editing.route.warn_at || "-"}
             </div>
-            <div className="small muted">下班时间与模板在页面顶部「今日仓库下班时间」中调整。</div>
+            <div className="small muted">下班时间与模板在页面顶部「今日仓库下班时间」中调整；预警时间是模板里的绝对时间。</div>
           </div>
           <div className="field">
             <label>启用预警</label>
@@ -580,14 +575,13 @@ export default function AlertsPage() {
             </label>
           </div>
           <div className="field">
-            <label>逐条线路设置（预警时间按默认 17:30 下班换算，与提前分钟联动）</label>
+            <label>逐条线路设置预警时间（到点提醒，不随下班时间换算）</label>
             <div className="table-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
                     <th>线路</th>
                     <th>预警时间</th>
-                    <th>提前分钟</th>
                     <th>操作</th>
                   </tr>
                 </thead>
@@ -614,28 +608,16 @@ export default function AlertsPage() {
                         <input
                           className="input"
                           type="time"
-                          value={timeOf(REFERENCE_MINUTES - line.lead_minutes)}
-                          onChange={(event) => {
-                            const lead = REFERENCE_MINUTES - minutesOf(event.target.value);
-                            setLineLead(index, lead);
-                          }}
+                          value={line.warn_time}
+                          onChange={(event) => setLineWarn(index, event.target.value)}
                           style={{ width: 110 }}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          className="input"
-                          type="number"
-                          min={0}
-                          max={240}
-                          value={line.lead_minutes}
-                          onChange={(event) => setLineLead(index, Number(event.target.value))}
-                          style={{ width: 90 }}
                         />
                       </td>
                       <td>
                         <button
                           className="btn btn-sm btn-ghost"
+                          disabled={!line.route}
+                          title={line.route ? "删除这条线路" : "兜底行必须保留"}
                           onClick={() => setTplLines((prev) => prev.filter((_, i) => i !== index))}
                         >
                           删除
@@ -648,7 +630,7 @@ export default function AlertsPage() {
             </div>
             <div className="row" style={{ marginTop: 8, gap: 8 }}>
               <button className="btn btn-sm" onClick={addTemplateLine}>添加线路</button>
-              <span className="small muted">实际触发 = 今日下班时间 − 提前分钟；提前 0 分钟表示不提前提醒。</span>
+              <span className="small muted">预警时间配置几点就几点提醒；未单独配置的线路用兜底行。超时仍按下班时间判定。</span>
             </div>
           </div>
         </Modal>

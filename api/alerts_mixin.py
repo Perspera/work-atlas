@@ -52,9 +52,12 @@ class AlertsMixin:
         alerts.ensure_settings(self.conn, [i["route"] for i in state])
         conf = alerts.settings(self.conn)
         state_by_route = {i["route"]: i for i in state}
+        # 当天没有作业数据时 status_now 不返回该线路；仍按仓库下班时间 + 模板给出
+        # 预警时间/模板，避免配置了模板却在列表里显示“-”。
+        defaults = alerts.route_defaults(self.conn, date)
         rows = []
         for item in conf:
-            current = state_by_route.get(item["route"]) or {}
+            current = state_by_route.get(item["route"]) or defaults.get(item["route"]) or {}
             rows.append(
                 dict(
                     item,
@@ -68,13 +71,18 @@ class AlertsMixin:
                     remaining_minutes=current.get("remaining_minutes"),
                     warehouse=current.get("warehouse"),
                     off_time=current.get("off_time") or alerts.DEFAULT_OFF_TIME,
-                    lead_minutes=current.get("lead_minutes"),
                     warn_at=current.get("warn_at"),
                     template_id=current.get("template_id"),
                     template_name=current.get("template_name") or "",
                 )
             )
-        rows.sort(key=lambda x: (x["state"] not in ("overdue", "due_soon"), -(x.get("remaining") or 0)))
+        rows.sort(
+            key=lambda x: (
+                x["state"] not in ("overdue", "due_soon"),
+                -(x.get("remaining") or 0),
+                x.get("route") or "",
+            )
+        )
         users = []
         if "action.alerts.manage" in self.perms:
             users = [
@@ -89,7 +97,6 @@ class AlertsMixin:
                 "rows": rows,
                 "users": users,
                 "can_manage": "action.alerts.manage" in self.perms,
-                "lead_minutes": int(db.get_meta(self.conn, "alert_lead_minutes") or alerts.DEFAULT_LEAD_MINUTES),
                 "repeat_minutes": int(db.get_meta(self.conn, "alert_repeat_minutes") or 15),
                 "default_off_time": alerts.DEFAULT_OFF_TIME,
                 "default_template_id": alerts.default_template_id(self.conn),
@@ -150,15 +157,12 @@ class AlertsMixin:
             if route in seen:
                 raise ApiError(400, "线路重复：%s" % (route or "兜底"))
             seen.add(route)
-            try:
-                lead = int(line.get("lead_minutes"))
-            except (TypeError, ValueError):
-                raise ApiError(400, "提前分钟需为整数")
-            if lead < 0 or lead > 240:
-                raise ApiError(400, "提前分钟需在 0-240 之间")
-            cleaned.append({"route": route, "lead_minutes": lead})
+            warn_time = str(line.get("warn_time") or "").strip()
+            if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", warn_time):
+                raise ApiError(400, "预警时间格式应为 HH:MM")
+            cleaned.append({"route": route, "warn_time": warn_time})
         if "" not in seen:
-            cleaned.append({"route": "", "lead_minutes": alerts.DEFAULT_LEAD_MINUTES})
+            cleaned.append({"route": "", "warn_time": alerts.DEFAULT_WARN_TIME})
         try:
             tid = alerts.save_template(self.conn, {
                 "id": body.get("id"),

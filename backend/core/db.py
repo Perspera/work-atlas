@@ -390,6 +390,7 @@ CREATE TABLE IF NOT EXISTS alert_template_lines (
   template_id INTEGER NOT NULL,
   route TEXT NOT NULL DEFAULT '',
   lead_minutes INTEGER NOT NULL,
+  warn_time TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (template_id, route)
 );
 
@@ -858,7 +859,15 @@ def _migrate(conn):
     except sqlite3.Error:
         pass
 
-    # 预警模板：始终保证有一套默认模板；首次种「标准模板」并带兜底 30 分钟
+    # 预警模板：模板里配置的预警时间即实际提醒时间（绝对时间，不再按下班时间换算）。
+    # 历史行没有 warn_time，统一补 17:00；此后以配置值为准。
+    _ensure_column(conn, "alert_template_lines", "warn_time", "TEXT")
+    conn.execute(
+        "UPDATE alert_template_lines SET warn_time='17:00' "
+        "WHERE warn_time IS NULL OR TRIM(warn_time)=''"
+    )
+
+    # 始终保证有一套默认模板；首次种「标准模板」并带兜底行
     try:
         has_default = conn.execute(
             "SELECT 1 FROM alert_templates WHERE is_default=1 LIMIT 1"
@@ -874,8 +883,8 @@ def _migrate(conn):
                     (now_str(),),
                 )
                 conn.execute(
-                    "INSERT OR IGNORE INTO alert_template_lines(template_id, route, lead_minutes) "
-                    "VALUES(?, '', 30)",
+                    "INSERT OR IGNORE INTO alert_template_lines(template_id, route, lead_minutes, warn_time) "
+                    "VALUES(?, '', 0, '17:00')",
                     (cur.lastrowid,),
                 )
     except sqlite3.Error:
