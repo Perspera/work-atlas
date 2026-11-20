@@ -74,6 +74,34 @@ h1, h2, h3, h4 { margin: 0; font-weight: 600; }
   background: var(--rule); color: var(--muted);
   font-size: 10px; font-weight: 400; line-height: 17px;
 }
+
+/* 人工作业量：可展开的导航父项 + 缩进子项 */
+.nav-labor { display: flex; flex-direction: column; gap: 1px; }
+.nav-parent {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  width: 100%; padding: 6px 9px; border: 0; border-radius: var(--radius-ctl);
+  background: transparent; color: var(--text); font: inherit; font-size: 13px;
+  line-height: 1.5; text-align: left; cursor: pointer;
+}
+.nav-parent:hover { background: var(--rule); }
+.nav-parent.on { background: var(--raised); }
+.nav-parent.on .nav-parent-label { font-weight: 500; }
+.nav-parent-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-caret {
+  flex: 0 0 auto; width: 20px; height: 20px; display: grid; place-items: center;
+  color: var(--muted);
+}
+.nav-parent:hover .nav-caret { color: var(--text); }
+.nav-caret svg { transition: transform .15s ease; }
+.nav-labor.open .nav-caret svg { transform: rotate(180deg); }
+.nav-subs {
+  display: flex; flex-direction: column; gap: 1px;
+  margin: 1px 0 3px 15px; padding-left: 9px;
+  border-left: 1px solid var(--rule);
+}
+.nav-subs a { padding: 5px 8px; color: var(--muted); font-size: 12.5px; }
+.nav-subs a:hover { color: var(--text); background: var(--rule); }
+.nav-subs a.active { color: var(--text); background: var(--raised); font-weight: 500; }
 .side-foot {
   margin-top: 20px; padding: 12px 8px 0; border-top: 1px solid var(--rule);
   font-size: 12px; color: var(--muted); line-height: 1.6;
@@ -339,6 +367,15 @@ table.tbl td.note-strong { font-weight: 700; color: #101828; }
   }
   .brand { padding: 0 10px 0 0; }
   .nav { flex-direction: row; flex-wrap: wrap; }
+  .nav-group { display: contents; }
+  .nav-labor { display: flex; flex-direction: column; flex: 1 0 100%; gap: 1px; }
+  .nav-parent { flex: 0 0 auto; }
+  .nav-subs {
+    flex: 0 0 auto; flex-direction: row; flex-wrap: wrap; gap: 4px;
+    margin: 0 0 4px; padding: 0; border-left: 0; align-items: center;
+  }
+  .nav-subs a { height: 28px; padding: 0 9px; background: var(--rule); }
+  .nav-subs a.active { background: var(--raised); }
   .grp { display: none; }
   .side-foot { display: none; }
   .kpi-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }

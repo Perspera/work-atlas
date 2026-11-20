@@ -1,15 +1,17 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { useBizDate } from "../lib/hooks";
+import { LABOR_TABS, type LaborTab } from "../lib/labor-tabs";
 import { hasPerm, useApp } from "../lib/store";
 import type { LaborData, LaborGroup } from "../lib/types";
-import { Empty, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
+import { Empty, Loading, PageHead, Panel } from "../components/ui";
 import { WidgetGrid, usePageLayout } from "../features/dashboard";
 import LaborDetailPanel from "../features/labor-detail";
-import { LaborGroupsDialog } from "../features/labor-groups";
+import { LaborGroupsPanel } from "../features/labor-groups";
 import { LaborSummaryPanel } from "../features/labor-summary";
 
 interface BreakRow {
@@ -37,18 +39,16 @@ export function groupBadge(group: LaborGroup | null) {
   return <span className="badge">未分组</span>;
 }
 
-function SettingsDialog({
-  onClose,
-  onSaved,
+function SettingsPanel({
   date,
   archived,
   canArchive,
+  onSaved,
 }: {
-  onClose: () => void;
-  onSaved: () => void;
   date: string;
   archived: boolean;
   canArchive: boolean;
+  onSaved: () => void;
 }) {
   const toast = useApp((state) => state.toast);
   const [gap, setGap] = useState("");
@@ -77,6 +77,7 @@ function SettingsDialog({
         body: { gap_minutes: Number(gap), breaks: rows },
       });
       toast("作业设置已保存", "ok");
+      setBusy(false);
       onSaved();
     } catch (error) {
       toast((error as Error).message, "err");
@@ -117,15 +118,13 @@ function SettingsDialog({
   };
 
   return (
-    <Modal
+    <Panel
       title="作业设置 · 工时口径与存档"
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy || !loaded} onClick={save}>保存并生效</button>
-        </>
+      sub="相邻作业间隔、休息时段与人效存档；保存后对新计算生效"
+      actions={
+        <button className="btn btn-primary" disabled={busy || !loaded} onClick={save}>
+          保存并生效
+        </button>
       }
     >
       <div className="field">
@@ -155,89 +154,107 @@ function SettingsDialog({
             </button>
           </div>
         ))}
-        <button className="btn btn-sm" onClick={() => setRows([...rows, { start: "", end: "", enabled: true, note: "" }])}>
+        <button className="btn btn-sm" style={{ alignSelf: "flex-start" }} onClick={() => setRows([...rows, { start: "", end: "", enabled: true, note: "" }])}>
           + 添加休息时段
         </button>
       </div>
       <div className="field">
         <label>存档</label>
-        {canArchive && (
-          <button className="btn btn-sm" disabled={busy} onClick={archive}>
-            {archived ? "重新存档本日（覆盖）" : "存档本日"}
-          </button>
-        )}{" "}
-        {canArchive && (
-          <button className="btn btn-sm" disabled={busy} onClick={rearchive}>
-            按新口径重新存档全部日期
-          </button>
-        )}
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {canArchive && (
+            <button className="btn btn-sm" disabled={busy} onClick={archive}>
+              {archived ? "重新存档本日（覆盖）" : "存档本日"}
+            </button>
+          )}
+          {canArchive && (
+            <button className="btn btn-sm" disabled={busy} onClick={rearchive}>
+              按新口径重新存档全部日期
+            </button>
+          )}
+        </div>
         <div className="small muted" style={{ marginTop: 4 }}>
           自动归档照常运行；已存档日期可在这里手动覆盖。历史查看/导出在「数据源 → 每日归档 → 人效归档」。
         </div>
       </div>
-    </Modal>
+    </Panel>
   );
 }
+
+const TAB_SUBS: Record<LaborTab, string> = {
+  live: "一人一组、拣货/复核/收货/上架四类作业都计入 · 人效 = 行数 ÷ 有效作业工时",
+  summary: "仅统计名单内人员 · 周 / 月 / 季度汇总（含金额与上期对比）",
+  detail: "名单内全部人员的四类作业行数 / 工时 / 人效 / 金额；工时可直接校正，并填写当天备注",
+  groups: "人员按拣货 / 复核 / 收货 / 机动分组；一人只能归一个组，名单外作业不计入",
+  settings: "工时口径、休息时段与人效存档",
+};
 
 export default function LaborPage() {
   const date = useBizDate();
   const me = useApp((state) => state.me);
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<"live" | "summary" | "detail">("live");
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [groupsOpen, setGroupsOpen] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const canSettings = hasPerm(me, "action.labor.settings");
+
+  const rawTab = searchParams.get("tab") || "";
+  const known = LABOR_TABS.some((item) => item.key === rawTab);
+  let tab: LaborTab = known ? (rawTab as LaborTab) : "live";
+  if (tab === "settings" && !canSettings) tab = "live";
+
+  const setTab = (next: LaborTab) => {
+    const params = new URLSearchParams(searchParams);
+    if (next === "live") params.delete("tab");
+    else params.set("tab", next);
+    setSearchParams(params, { replace: true });
+  };
+
+  useEffect(() => {
+    if (rawTab === tab) return;
+    const params = new URLSearchParams(searchParams);
+    if (tab === "live") params.delete("tab");
+    else params.set("tab", tab);
+    setSearchParams(params, { replace: true });
+  }, [rawTab, tab, searchParams, setSearchParams]);
 
   const layout = usePageLayout("labor");
   const { data, error, refetch } = useQuery({
     queryKey: ["labor", date],
     queryFn: () => api<LaborData>("/api/labor", { query: { date } }),
-    enabled: Boolean(date) && tab === "live",
+    enabled: Boolean(date),
   });
 
-  const canSettings = hasPerm(me, "action.labor.settings");
   const roster = data?.roster;
   const configured = roster?.configured === true;
   const ungrouped = data?.ungrouped;
+
+  const refresh = () => {
+    if (tab === "live") {
+      void refetch();
+      void queryClient.invalidateQueries({ queryKey: ["widget"] });
+    } else if (tab === "detail") {
+      void queryClient.invalidateQueries({ queryKey: ["labor-detail"] });
+      void queryClient.invalidateQueries({ queryKey: ["labor"] });
+      void queryClient.invalidateQueries({ queryKey: ["widget"] });
+    } else if (tab === "groups") {
+      void queryClient.invalidateQueries({ queryKey: ["labor-groups"] });
+      void queryClient.invalidateQueries({ queryKey: ["labor"] });
+    } else if (tab === "settings") {
+      void queryClient.invalidateQueries({ queryKey: ["labor-settings"] });
+      void queryClient.invalidateQueries({ queryKey: ["labor"] });
+    } else {
+      void queryClient.invalidateQueries({ queryKey: ["labor-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["page", "labor_summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["widget"] });
+    }
+  };
 
   return (
     <>
       <PageHead
         title="人工作业量"
-        sub={
-          tab === "live"
-            ? `按作业日期统计 ${data?.date || date} · 一人一组、拣货/复核/收货/上架四类作业都计入 · 人效 = 行数 ÷ 有效作业工时`
-            : tab === "summary"
-              ? "按作业日期统计 · 仅统计名单内人员 · 周 / 月 / 季度汇总（含金额与上期对比）"
-              : "名单内全部人员的四类作业行数 / 工时 / 人效 / 金额；工时可直接校正，并填写当天备注"
-        }
+        sub={tab === "live" ? `按作业日期统计 ${data?.date || date} · ${TAB_SUBS.live}` : TAB_SUBS[tab]}
       >
-        <Seg
-          items={[
-            { key: "live", label: "实时" },
-            { key: "summary", label: "汇总" },
-            { key: "detail", label: "人员明细" },
-          ]}
-          value={tab}
-          onChange={setTab}
-        />
-        <button className="btn" onClick={() => setGroupsOpen(true)}>人员分组</button>
-        {canSettings && <button className="btn" onClick={() => setSettingsOpen(true)}>作业设置</button>}
-        <button className="btn" onClick={() => {
-          if (tab === "live") {
-            void refetch();
-            void queryClient.invalidateQueries({ queryKey: ["widget"] });
-          } else if (tab === "detail") {
-            void queryClient.invalidateQueries({ queryKey: ["labor-detail"] });
-            void queryClient.invalidateQueries({ queryKey: ["labor"] });
-            void queryClient.invalidateQueries({ queryKey: ["widget"] });
-          } else {
-            void queryClient.invalidateQueries({ queryKey: ["labor-summary"] });
-            void queryClient.invalidateQueries({ queryKey: ["page", "labor_summary"] });
-            void queryClient.invalidateQueries({ queryKey: ["widget"] });
-          }
-        }}>
-          刷新
-        </button>
+        <button className="btn" onClick={refresh}>刷新</button>
       </PageHead>
 
       {tab === "live" && data && (
@@ -259,15 +276,26 @@ export default function LaborPage() {
           ) : (
             <>人员名单未配置：暂按全部人员统计。配置后只统计名单内人员。</>
           )}
-          <button className="btn btn-sm" onClick={() => setGroupsOpen(true)}>查看名单</button>
+          <button className="btn btn-sm" onClick={() => setTab("groups")}>查看名单</button>
         </div>
       )}
 
       {tab === "summary" && (
-        <LaborSummaryPanel date={date} onOpenGroups={() => setGroupsOpen(true)} />
+        <LaborSummaryPanel date={date} onOpenGroups={() => setTab("groups")} />
       )}
 
       {tab === "detail" && <LaborDetailPanel date={date} />}
+
+      {tab === "groups" && <LaborGroupsPanel onSaved={() => void refetch()} />}
+
+      {tab === "settings" && canSettings && (
+        <SettingsPanel
+          date={date}
+          archived={Boolean(data?.archived)}
+          canArchive={Boolean(hasPerm(me, "action.labor.archive"))}
+          onSaved={() => void refetch()}
+        />
+      )}
 
       {tab === "live" && (
         <>
@@ -290,35 +318,13 @@ export default function LaborPage() {
                 复核 {ungrouped.check.people} 人 / {num(ungrouped.check.rows)} 行；
                 收货 {ungrouped.receive.people} 人 / {num(ungrouped.receive.rows)} 行；
                 上架 {ungrouped.putaway.people} 人 / {num(ungrouped.putaway.rows)} 行。
-                <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => setGroupsOpen(true)}>去配置名单</button>
+                <button className="btn btn-sm" style={{ marginLeft: 8 }} onClick={() => setTab("groups")}>去配置名单</button>
               </div>
             </Panel>
           )}
 
           {!data && !error && <Loading />}
         </>
-      )}
-
-      {settingsOpen && (
-        <SettingsDialog
-          onClose={() => setSettingsOpen(false)}
-          onSaved={() => {
-            setSettingsOpen(false);
-            void refetch();
-          }}
-          date={date}
-          archived={Boolean(data?.archived)}
-          canArchive={Boolean(hasPerm(me, "action.labor.archive"))}
-        />
-      )}
-
-      {groupsOpen && (
-        <LaborGroupsDialog
-          onClose={() => {
-            setGroupsOpen(false);
-            void refetch();
-          }}
-        />
       )}
     </>
   );

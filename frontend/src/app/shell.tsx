@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { clock } from "../lib/format";
 import { startEventStream, useMeta } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
+import { LABOR_TABS } from "../lib/labor-tabs";
 import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
+
+const LABOR_COLLAPSED_KEY = "nav-labor-collapsed";
 
 interface AlertRow {
   id: number;
@@ -121,8 +124,21 @@ export function Shell() {
   const touch = useApp((state) => state.touch);
   const meta = useMeta();
   const navigate = useNavigate();
+  const location = useLocation();
   const [bellOpen, setBellOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [laborOpen, setLaborOpen] = useState(() => {
+    try {
+      return sessionStorage.getItem(LABOR_COLLAPSED_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const [dateOpen, setDateOpen] = useState(false);
+  const [dateMonth, setDateMonth] = useState("");
+  const [dateAnchor, setDateAnchor] = useState<{ left: number; top: number } | null>(null);
+  const dateBtnRef = useRef<HTMLButtonElement>(null);
+  const datePanelRef = useRef<HTMLDivElement>(null);
   const [pwdOpen, setPwdOpen] = useState(false);
   const initialised = useRef(false);
 
@@ -135,10 +151,44 @@ export function Shell() {
     }
   }, [meta.data, date, setDate]);
 
+  // 进入人工作业量时自动展开；用户手动收起后本次会话保持收起。
+  useEffect(() => {
+    if (location.pathname !== "/labor") return;
+    try {
+      if (sessionStorage.getItem(LABOR_COLLAPSED_KEY) === "1") return;
+    } catch {
+      // 忽略隐私模式下 sessionStorage 不可用
+    }
+    setLaborOpen(true);
+  }, [location.pathname]);
+
   useEffect(() => {
     touch(clock());
     return startEventStream();
   }, [touch]);
+
+  useEffect(() => {
+    if (!dateOpen) return;
+    const onDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (datePanelRef.current?.contains(target) || dateBtnRef.current?.contains(target)) return;
+      setDateOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDateOpen(false);
+    };
+    const onMove = () => setDateOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onMove);
+    window.addEventListener("resize", onMove);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onMove);
+      window.removeEventListener("resize", onMove);
+    };
+  }, [dateOpen]);
 
   useEffect(() => {
     if (!bellOpen && !menuOpen) return;
@@ -163,18 +213,48 @@ export function Shell() {
 
   const today = meta.data?.today || date;
   const dates = meta.data?.biz_dates || [];
-  const dateLabel = (item: (typeof dates)[number]) => {
+  const monthGroups: { month: string; items: typeof dates }[] = [];
+  for (const item of dates) {
+    const month = item.biz_date.slice(0, 7);
+    const last = monthGroups[monthGroups.length - 1];
+    if (last && last.month === month) last.items.push(item);
+    else monthGroups.push({ month, items: [item] });
+  }
+  const dateBits = (item: (typeof dates)[number]) => {
     const bits: string[] = [];
     if (item.biz_date === today || item.is_today) bits.push("今天");
     if (item.waves) bits.push(`登记 ${item.waves}`);
     if (item.archived) bits.push("已存档");
     if (!item.waves && item.data_lines) bits.push(`有数据 ${item.data_lines}`);
-    return item.biz_date + (bits.length ? `（${bits.join(" · ")}）` : "");
+    return bits.join(" · ");
   };
+  const dateLabel = (item: (typeof dates)[number]) => {
+    const bits = dateBits(item);
+    return item.biz_date + (bits ? `（${bits}）` : "");
+  };
+  const currentItem = dates.find((item) => item.biz_date === date);
 
   const badge = unread.data?.unread || 0;
 
   const groups = navGroups(PAGES.filter((page) => hasPerm(me, page.perm)));
+
+  const laborActive = location.pathname === "/labor";
+  const laborTabParam = new URLSearchParams(location.search).get("tab") || "live";
+  const laborTab = LABOR_TABS.some((item) => item.key === laborTabParam) ? laborTabParam : "live";
+  const laborTabs = LABOR_TABS.filter((item) => !item.perm || hasPerm(me, item.perm));
+  const laborHref = (key: string) => (key === "live" ? "/labor" : `/labor?tab=${key}`);
+  const toggleLabor = () => {
+    setLaborOpen((open) => {
+      const next = !open;
+      try {
+        if (next) sessionStorage.removeItem(LABOR_COLLAPSED_KEY);
+        else sessionStorage.setItem(LABOR_COLLAPSED_KEY, "1");
+      } catch {
+        // 忽略隐私模式下 sessionStorage 不可用
+      }
+      return next;
+    });
+  };
 
   return (
     <>
@@ -188,12 +268,45 @@ export function Shell() {
             {groups.map((group) => (
               <div key={group.name} className="nav-group">
                 <div className="grp">{group.name}</div>
-                {group.pages.map((page) => (
-                  <NavLink key={page.key} to={`/${page.key}`} className={({ isActive }) => (isActive ? "active" : "")}>
-                    <span>{page.title}</span>
-                    {page.note && <span className="nav-note">{page.note}</span>}
-                  </NavLink>
-                ))}
+                {group.pages.map((page) =>
+                  page.key === "labor" ? (
+                    <div key={page.key} className={`nav-labor${laborOpen ? " open" : ""}`}>
+                      <button
+                        type="button"
+                        className={`nav-parent${laborActive && !laborOpen ? " on" : ""}`}
+                        aria-expanded={laborOpen}
+                        aria-controls="nav-labor-subs"
+                        onClick={toggleLabor}
+                      >
+                        <span className="nav-parent-label">{page.title}</span>
+                        <span className="nav-caret" aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                            strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M4 6.5 8 10.5l4-4" />
+                          </svg>
+                        </span>
+                      </button>
+                      {laborOpen && (
+                        <div className="nav-subs" id="nav-labor-subs">
+                          {laborTabs.map((item) => (
+                            <Link
+                              key={item.key}
+                              to={laborHref(item.key)}
+                              className={laborActive && laborTab === item.key ? "active" : ""}
+                            >
+                              {item.label}
+                            </Link>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <NavLink key={page.key} to={`/${page.key}`} className={({ isActive }) => (isActive ? "active" : "")}>
+                      <span>{page.title}</span>
+                      {page.note && <span className="nav-note">{page.note}</span>}
+                    </NavLink>
+                  ),
+                )}
               </div>
             ))}
           </nav>
@@ -207,19 +320,138 @@ export function Shell() {
         <div className="main">
           <div className="mainbar">
             <div className="topbar-right">
-              <select
-                className="select"
-                style={{ height: 30, minWidth: 150 }}
-                value={date}
-                onChange={(event) => setDate(event.target.value)}
-              >
-                {dates.length === 0 && <option value={date}>{date}</option>}
-                {dates.map((item) => (
-                  <option key={item.biz_date} value={item.biz_date}>
-                    {dateLabel(item)}
-                  </option>
-                ))}
-              </select>
+              <div style={{ position: "relative" }}>
+                <button
+                  ref={dateBtnRef}
+                  type="button"
+                  className="btn"
+                  aria-haspopup="listbox"
+                  aria-expanded={dateOpen}
+                  style={{ height: 30, minWidth: 170, justifyContent: "space-between", display: "inline-flex" }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (!dateOpen && dateBtnRef.current) {
+                      const rect = dateBtnRef.current.getBoundingClientRect();
+                      const width = Math.min(280, window.innerWidth - 16);
+                      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+                      setDateAnchor({ left, top: rect.bottom + 4 });
+                      const currentMonth = date ? date.slice(0, 7) : "";
+                      setDateMonth(
+                        monthGroups.some((group) => group.month === currentMonth)
+                          ? currentMonth
+                          : monthGroups[0]?.month || "",
+                      );
+                    }
+                    setDateOpen((open) => !open);
+                  }}
+                >
+                  <span
+                    style={{
+                      maxWidth: 240,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {currentItem ? dateLabel(currentItem) : date}
+                  </span>
+                  <span className="small muted">▾</span>
+                </button>
+                {dateOpen && dateAnchor && (
+                  <div
+                    ref={datePanelRef}
+                    role="listbox"
+                    style={{
+                      position: "fixed",
+                      zIndex: 1000,
+                      left: dateAnchor.left,
+                      top: dateAnchor.top,
+                      width: "min(280px, calc(100vw - 16px))",
+                      maxHeight: "min(440px, 70vh)",
+                      overflowY: "auto",
+                      background: "#fff",
+                      border: "1px solid #dfe4ea",
+                      borderRadius: 8,
+                      boxShadow: "0 12px 30px rgba(0,0,0,.16)",
+                      padding: 6,
+                    }}
+                  >
+                    {dates.length === 0 && (
+                      <div className="small muted" style={{ padding: 8 }}>{date}（暂无其他业务日）</div>
+                    )}
+                    {dates.length > 0 && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 4,
+                          padding: "2px 4px 6px",
+                          borderBottom: "1px solid #eef1f5",
+                          marginBottom: 4,
+                          position: "sticky",
+                          top: -6,
+                          background: "#fff",
+                          zIndex: 1,
+                        }}
+                      >
+                        {monthGroups.map((group) => {
+                          const active = (dateMonth || group.month) === group.month;
+                          return (
+                            <button
+                              key={group.month}
+                              type="button"
+                              onClick={() => setDateMonth(group.month)}
+                              style={{
+                                padding: "4px 8px",
+                                borderRadius: 6,
+                                border: `1px solid ${active ? "#1d5fbf" : "#dfe4ea"}`,
+                                background: active ? "#eef4ff" : "#fff",
+                                color: active ? "#1d5fbf" : "inherit",
+                                fontSize: 12,
+                                cursor: "pointer",
+                              }}
+                            >
+                              {`${group.month.slice(0, 4)} 年 ${Number(group.month.slice(5, 7))} 月`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {(monthGroups.find((group) => group.month === dateMonth)?.items ||
+                      monthGroups[0]?.items ||
+                      []).map((item) => (
+                          <button
+                            key={item.biz_date}
+                            type="button"
+                            role="option"
+                            aria-selected={item.biz_date === date}
+                            onClick={() => {
+                              setDate(item.biz_date);
+                              setDateOpen(false);
+                            }}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              gap: 8,
+                              width: "100%",
+                              padding: "6px 8px",
+                              border: "none",
+                              borderRadius: 6,
+                              cursor: "pointer",
+                              textAlign: "left",
+                              fontSize: 13,
+                              background: item.biz_date === date ? "#eef4ff" : "transparent",
+                              color: item.biz_date === date ? "#1d5fbf" : "inherit",
+                            }}
+                          >
+                            <span>{item.biz_date}</span>
+                            <span className="small muted" style={{ whiteSpace: "nowrap" }}>{dateBits(item)}</span>
+                          </button>
+                        ))}
+                  </div>
+                )}
+              </div>
               {date && today && date !== today && (
                 <button className="btn btn-sm" style={{ height: 26 }} onClick={() => setDate(today)}>
                   回到今天

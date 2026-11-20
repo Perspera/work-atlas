@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { useApp } from "../lib/store";
-import { Loading, Modal } from "../components/ui";
+import { Loading } from "../components/ui";
 import type { LaborGroupsData, LaborGroup } from "../lib/types";
 
 const GROUPS: { key: LaborGroup; label: string }[] = [
@@ -22,7 +22,7 @@ function groupBadge(group: LaborGroup | null) {
   return <span className="badge">未加入</span>;
 }
 
-export function LaborGroupsDialog({ onClose }: { onClose: () => void }) {
+export function LaborGroupsPanel({ onSaved }: { onSaved?: () => void }) {
   const toast = useApp((state) => state.toast);
   const queryClient = useQueryClient();
   const [groups, setGroups] = useState<Record<LaborGroup, string[]>>(EMPTY);
@@ -134,11 +134,24 @@ export function LaborGroupsDialog({ onClose }: { onClose: () => void }) {
       });
       toast("人员名单已保存", "ok");
       queryClient.invalidateQueries();
-      onClose();
+      setBusy(false);
+      onSaved?.();
     } catch (err) {
       toast((err as Error).message, "err");
       setBusy(false);
     }
+  };
+
+  const reset = () => {
+    if (!data) return;
+    setGroups({
+      pick: data.pick.map((item) => item.person),
+      check: data.check.map((item) => item.person),
+      receive: data.receive.map((item) => item.person),
+      flexible: data.flexible.map((item) => item.person),
+    });
+    setSearches({ pick: "", check: "", receive: "", flexible: "" });
+    setSelected(new Set());
   };
 
   const chips = (group: LaborGroup) => {
@@ -166,19 +179,16 @@ export function LaborGroupsDialog({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal
-      title="人员分组 · 一人只能归一个组"
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>取消</button>
+    <>
+      <div className="toolbar" style={{ marginBottom: 10, justifyContent: "space-between" }}>
+        <div className="small muted">人员分组 · 一人只能归一个组；改动后点「保存名单」生效</div>
+        <div className="toolbar">
+          <button className="btn" disabled={!loaded || busy} onClick={reset}>重置</button>
           <button className="btn btn-primary" disabled={!loaded || busy || !canEdit} onClick={save}>
             保存名单
           </button>
-        </>
-      }
-    >
+        </div>
+      </div>
       {isLoading && <Loading text="加载人员名单" />}
       {error && <div className="widget-error">{(error as Error).message}</div>}
       {data && (
@@ -301,6 +311,6 @@ export function LaborGroupsDialog({ onClose }: { onClose: () => void }) {
           </div>
         </>
       )}
-    </Modal>
+    </>
   );
 }
