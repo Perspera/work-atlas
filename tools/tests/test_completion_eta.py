@@ -68,6 +68,39 @@ def main():
         check("复核：已复核=check_time 或 out_time", check_eta["remaining"] == 7, check_eta)
         check("复核：预计完成时间晚于当前", check_eta["eta"] > "09:00", check_eta)
 
+        # 休息时段（默认 12:00-13:00）不计入已作业时长，预计时间也要跳过未到的午休
+        tmp2 = tempfile.mkdtemp(prefix="eta_break_past_")
+        tmp3 = tempfile.mkdtemp(prefix="eta_break_ahead_")
+        tmp4 = tempfile.mkdtemp(prefix="eta_break_inside_")
+        try:
+            conn2 = _conn(tmp2)
+            for i in range(10):
+                _line(conn2, "B%d" % i, "G1", pick=(BIZ + " 10:00:00") if i < 4 else "")
+            past = rules.completion_eta(
+                conn2, BIZ, None, "pick",
+                now=datetime.strptime(BIZ + " 12:30:00", "%Y-%m-%d %H:%M:%S"))
+            check("已发生的午休不计入已作业时长", past["rate_per_hour"] == 2.0, past)
+            check("当前正处于午休：从 13:00 起算，预计 16:00", past["eta"] == "16:00", past)
+
+            conn3 = _conn(tmp3)
+            for i in range(10):
+                _line(conn3, "C%d" % i, "G1", pick=(BIZ + " 11:00:00") if i < 4 else "")
+            ahead = rules.completion_eta(
+                conn3, BIZ, None, "pick",
+                now=datetime.strptime(BIZ + " 11:50:00", "%Y-%m-%d %H:%M:%S"))
+            check("跨过尚未开始的午休，预计 14:05", ahead["eta"] == "14:05", ahead)
+
+            conn4 = _conn(tmp4)
+            for i in range(10):
+                _line(conn4, "D%d" % i, "G1", pick=(BIZ + " 12:10:00") if i < 4 else "")
+            inside = rules.completion_eta(
+                conn4, BIZ, None, "pick",
+                now=datetime.strptime(BIZ + " 12:20:00", "%Y-%m-%d %H:%M:%S"))
+            check("全部作业都发生在午休内：给「—」", inside["eta"] == "—", inside)
+        finally:
+            for path in (tmp2, tmp3, tmp4):
+                shutil.rmtree(path, ignore_errors=True)
+
         early = rules.completion_eta(conn, BIZ, None, "pick",
                                      now=datetime.strptime(BIZ + " 08:03:00", "%Y-%m-%d %H:%M:%S"))
         check("开工不足 5 分钟给「—」", early["eta"] == "—", early)

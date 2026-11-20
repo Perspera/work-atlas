@@ -807,6 +807,37 @@ def work_minutes(points, gap_cap=30, breaks=None):
     return total
 
 
+def _break_overlap_minutes(a, b, breaks):
+    """[a, b) 与休息时段重叠的分钟数。"""
+    if not breaks or b <= a:
+        return 0.0
+    total = 0.0
+    for start, end in breaks:
+        lo = max(a, start)
+        hi = min(b, end)
+        if hi > lo:
+            total += (hi - lo).total_seconds() / 60.0
+    return total
+
+
+def _advance_work_minutes(cur, need, breaks):
+    """从 cur 起累计 need 分钟作业时间，跳过休息时段，返回完成时刻。"""
+    if need <= 0:
+        return cur
+    for start, end in sorted(breaks or []):
+        if end <= cur:
+            continue
+        if cur < start:
+            span = (start - cur).total_seconds() / 60.0
+            if need <= span:
+                return cur + timedelta(minutes=need)
+            need -= span
+            cur = end
+        else:
+            cur = max(cur, end)
+    return cur + timedelta(minutes=need)
+
+
 def _roster_signature(conn):
     """人员名单指纹：名单变了，只按数据版本失效的缓存也要立刻换键。"""
     try:
@@ -1880,8 +1911,9 @@ def kpi(conn, biz_date, user_id=None, with_amount=True):
 def completion_eta(conn, biz_date, user_id=None, role="pick", filters=None, now=None):
     """今日「拣货/复核完成率」卡的预计完成时间。
 
-    用今天首条作业时间到现在的均速估算剩余行数；只对今天有效，数据太少
-    或已全部完成时返回口径化文案。返回 {"eta", "remaining", "rate_per_hour"}。
+    用今天首条作业时间到现在的均速估算剩余行数；休息时段不计入已作业时长，
+    预计完成时间也会跳过尚未到来的休息时段。只对今天有效，数据太少或已全部
+    完成时返回口径化文案。返回 {"eta", "remaining", "rate_per_hour"}。
     """
     if role not in ("pick", "check"):
         return None
@@ -1919,12 +1951,14 @@ def completion_eta(conn, biz_date, user_id=None, role="pick", filters=None, now=
     started = _parse_dt(first["t"]) if first and first["t"] else None
     if started is None or started > moment:
         return result
+    breaks = work_break_ranges(conn, biz_date)
     elapsed_min = (moment - started).total_seconds() / 60.0
-    if elapsed_min < 5 or done <= 0:
+    worked_min = elapsed_min - _break_overlap_minutes(started, moment, breaks)
+    if worked_min < 5 or done <= 0:
         return result
-    rate_per_min = done / elapsed_min
-    result["rate_per_hour"] = round(done / (elapsed_min / 60.0), 1)
-    eta_dt = moment + timedelta(minutes=remaining / rate_per_min)
+    rate_per_min = done / worked_min
+    result["rate_per_hour"] = round(done / (worked_min / 60.0), 1)
+    eta_dt = _advance_work_minutes(moment, remaining / rate_per_min, breaks)
     if (eta_dt - moment) > timedelta(hours=48):
         return result
     if eta_dt.date() == moment.date():
