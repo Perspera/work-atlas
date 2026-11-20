@@ -55,6 +55,11 @@ def main():
     removed = battery.unconfirm(conn, [item])
     check("可取消登记", removed.get("removed") == 1, str(removed))
 
+    header, export_rows = battery.export_table(
+        conn, order_from=date, order_to=date, reg_from="1990-01-01", reg_to="1990-01-02",
+        with_amount=True)
+    check("导出支持登记日期过滤", bool(header) and export_rows == [], len(export_rows))
+
     prior = [dict(r) for r in conn.execute("SELECT part_code FROM battery_parts").fetchall()]
     tmp = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8-sig")
     try:

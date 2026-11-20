@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api, download } from "../lib/api";
@@ -72,6 +72,17 @@ function toDealerForm(row: BatteryRow): DealerForm {
 
 const keyOf = (row: BatteryRow) => ({ order_date: row.order_date, group_no: row.group_no, part_code: row.part_code });
 
+/** 业务日字符串减一天（本地日期，避免 UTC 偏移）。 */
+function prevDay(date: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || "");
+  if (!match) return date;
+  const day = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  day.setDate(day.getDate() - 1);
+  const mm = String(day.getMonth() + 1).padStart(2, "0");
+  const dd = String(day.getDate()).padStart(2, "0");
+  return `${day.getFullYear()}-${mm}-${dd}`;
+}
+
 export default function BatteryPage() {
   const date = useBizDate();
   const meta = useMeta();
@@ -80,13 +91,36 @@ export default function BatteryPage() {
   const canManage = hasPerm(me, "action.battery.manage");
 
   const [mode, setMode] = useState<"live" | "archive">("live");
-  const [filters, setFilters] = useState({ from: date, to: date, q: "", status: "", page: 1 });
-  const [draft, setDraft] = useState({ from: date, to: date, q: "", status: "" });
+  const [filters, setFilters] = useState({
+    from: prevDay(date),
+    to: date,
+    regFrom: "",
+    regTo: "",
+    q: "",
+    status: "",
+    page: 1,
+  });
+  const [draft, setDraft] = useState({
+    from: prevDay(date),
+    to: date,
+    regFrom: "",
+    regTo: "",
+    q: "",
+    status: "",
+  });
   const [selected, setSelected] = useState<BatteryRow[]>([]);
   const [addressRow, setAddressRow] = useState<BatteryRow | null>(null);
   const [dealerForm, setDealerForm] = useState<DealerForm | null>(null);
   const partsInput = useRef<HTMLInputElement>(null);
   const today = meta.data?.today || date;
+
+  // 实时模式下订单日期默认「昨天 ~ 今天」，随顶部业务日自动重置
+  useEffect(() => {
+    if (mode !== "live" || !date) return;
+    const from = prevDay(date);
+    setFilters((prev) => ({ ...prev, from, to: date, regFrom: "", regTo: "", page: 1 }));
+    setDraft((prev) => ({ ...prev, from, to: date, regFrom: "", regTo: "" }));
+  }, [date, mode]);
 
   const path = mode === "archive" ? "/api/battery/archive" : "/api/battery/rows";
 
@@ -97,7 +131,12 @@ export default function BatteryPage() {
         query: {
           ...(mode === "archive"
             ? { from: filters.from, to: filters.to }
-            : { order_from: filters.from, order_to: filters.to }),
+            : {
+                order_from: filters.from,
+                order_to: filters.to,
+                reg_from: filters.regFrom,
+                reg_to: filters.regTo,
+              }),
           q: filters.q,
           status: filters.status,
           page: filters.page,
@@ -231,7 +270,14 @@ export default function BatteryPage() {
         <button className="btn" onClick={() => download(
           mode === "archive" ? "/api/export/battery-archive" : "/api/export/battery",
           {
-            ...(mode === "archive" ? { from: filters.from, to: filters.to } : { order_from: filters.from, order_to: filters.to }),
+            ...(mode === "archive"
+              ? { from: filters.from, to: filters.to }
+              : {
+                  order_from: filters.from,
+                  order_to: filters.to,
+                  reg_from: filters.regFrom,
+                  reg_to: filters.regTo,
+                }),
             q: filters.q, status: filters.status,
           },
         )}>导出 Excel</button>
@@ -283,16 +329,43 @@ export default function BatteryPage() {
         </div>
         <div className="panel-body">
           <div className="grid cols-4">
-            <div className="field">
-              <label>{mode === "archive" ? "登记日期从" : "订单日期从"}</label>
-              <input className="input" type="date" value={draft.from}
-                onChange={(event) => setDraft((prev) => ({ ...prev, from: event.target.value }))} />
-            </div>
-            <div className="field">
-              <label>{mode === "archive" ? "登记日期到" : "订单日期到"}</label>
-              <input className="input" type="date" value={draft.to}
-                onChange={(event) => setDraft((prev) => ({ ...prev, to: event.target.value }))} />
-            </div>
+            {mode === "live" ? (
+              <>
+                <div className="field">
+                  <label>订单日期从</label>
+                  <input className="input" type="date" value={draft.from}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, from: event.target.value }))} />
+                </div>
+                <div className="field">
+                  <label>订单日期到</label>
+                  <input className="input" type="date" value={draft.to}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, to: event.target.value }))} />
+                </div>
+                <div className="field">
+                  <label>登记日期从</label>
+                  <input className="input" type="date" value={draft.regFrom}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, regFrom: event.target.value }))} />
+                </div>
+                <div className="field">
+                  <label>登记日期到</label>
+                  <input className="input" type="date" value={draft.regTo}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, regTo: event.target.value }))} />
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="field">
+                  <label>登记日期从</label>
+                  <input className="input" type="date" value={draft.from}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, from: event.target.value }))} />
+                </div>
+                <div className="field">
+                  <label>登记日期到</label>
+                  <input className="input" type="date" value={draft.to}
+                    onChange={(event) => setDraft((prev) => ({ ...prev, to: event.target.value }))} />
+                </div>
+              </>
+            )}
             <div className="field">
               <label>状态</label>
               <select className="select" value={draft.status}

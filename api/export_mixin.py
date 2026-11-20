@@ -85,6 +85,8 @@ class ExportMixin:
             self.conn,
             order_from=(query.get("from") or query.get("order_from") or [""])[0].strip(),
             order_to=(query.get("to") or query.get("order_to") or [""])[0].strip(),
+            reg_from=(query.get("reg_from") or [""])[0].strip(),
+            reg_to=(query.get("reg_to") or [""])[0].strip(),
             q=(query.get("q") or [""])[0].strip(),
             status=(query.get("status") or [""])[0].strip(),
             with_amount=self.with_amount(),

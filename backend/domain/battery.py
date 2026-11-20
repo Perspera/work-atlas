@@ -311,10 +311,12 @@ BATTERY_EXPORT_HEADERS = [
 ]
 
 
-def export_table(conn, order_from="", order_to="", q="", status="", with_amount=True):
+def export_table(conn, order_from="", order_to="", q="", status="", with_amount=True,
+                 reg_from="", reg_to=""):
     """动力电池登记明细（不分页，导出用）：返回 (表头, 行数据)。"""
     data = rows(conn, q=q, status=status, page=1, page_size=None,
-                with_amount=with_amount, order_from=order_from, order_to=order_to)
+                with_amount=with_amount, order_from=order_from, order_to=order_to,
+                reg_from=reg_from, reg_to=reg_to)
     items = []
     for item in data["rows"]:
         items.append([
