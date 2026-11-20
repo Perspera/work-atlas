@@ -2,14 +2,26 @@ import ReactEChartsCore from "echarts-for-react/lib/core";
 import * as echarts from "echarts/core";
 import { BarChart as EBar, FunnelChart as EFunnel, LineChart as ELine, PieChart as EPie } from "echarts/charts";
 import { GridComponent, LegendComponent, TooltipComponent } from "echarts/components";
+import { LabelLayout } from "echarts/features";
 import { CanvasRenderer } from "echarts/renderers";
 import type { ReactNode } from "react";
 
 import { num, pct } from "../lib/format";
 import type { Series } from "../lib/types";
 
-// 只注册用到的图表与组件，避免整包 echarts 进首屏
-echarts.use([EBar, ELine, EPie, EFunnel, GridComponent, TooltipComponent, LegendComponent, CanvasRenderer]);
+// 只注册用到的图表与组件，避免整包 echarts 进首屏。
+// LabelLayout 必须注册，否则 labelLayout（错开重叠数值）不生效，标签会叠在一起。
+echarts.use([
+  EBar,
+  ELine,
+  EPie,
+  EFunnel,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  CanvasRenderer,
+  LabelLayout,
+]);
 
 const PALETTE = ["#1d5fbf", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0e7490"];
 
@@ -82,7 +94,8 @@ function baseOption(
           return value ? String(params.value) : "";
         },
       },
-      labelLayout: { hideOverlap: true },
+      // 数值全部保留，重叠时沿垂直方向错开，避免多个数挤成一串
+      labelLayout: { moveOverlap: "shiftY" },
     })),
   };
 }
@@ -153,6 +166,8 @@ export function LineChart({
         color: labelColor || "#5b6472",
         fontSize,
       },
+      // 折线多点/多序列的数值上下错开，不隐藏
+      labelLayout: { moveOverlap: "shiftY" },
     })),
   };
   return <ReactEChartsCore echarts={echarts} notMerge style={{ height }} option={lineOption} />;
@@ -192,10 +207,14 @@ export function DonutChart({
             avoidLabelOverlap: true,
             label: {
               show: Boolean(showValues),
+              position: "outside",
               formatter: "{b} {c}",
               color: labelInk,
               fontSize,
             },
+            labelLine: { show: Boolean(showValues), length: 10, length2: 8 },
+            // 饼图扇区多时把重叠的数值标签上下错开，而不是隐藏
+            labelLayout: { moveOverlap: "shiftY" },
             data: rows.map((row) => ({ name: row.label, value: row.value })),
           },
         ],
