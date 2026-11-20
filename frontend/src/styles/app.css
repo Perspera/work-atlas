@@ -242,9 +242,37 @@ table.tbl td.note-strong { font-weight: 700; color: #101828; }
 .seg button.on { background: var(--raised); color: var(--text); font-weight: 500; }
 
 /* ---------------- 登录 / 初始化 ---------------- */
-.auth-wrap { min-height: 100vh; display: grid; place-items: center; padding: 24px;
-  background: radial-gradient(1200px 600px at 50% -10%, #1b2a44 0%, #121c2e 60%, #0d1424 100%); }
-.auth-card { width: 380px; max-width: 100%; background: #fff; border-radius: 14px; padding: 28px; box-shadow: 0 20px 60px rgba(0, 0, 0, .35); }
+.auth-wrap { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px;
+  background-color: #0d1424;
+  background-image:
+    linear-gradient(90deg, rgba(9, 17, 31, .16) 0%, rgba(9, 17, 31, .30) 52%, rgba(9, 17, 31, .52) 100%),
+    var(--auth-hero, none);
+  background-size: cover, cover;
+  background-position: center, center;
+  background-repeat: no-repeat, no-repeat; }
+.auth-card { width: 340px; max-width: 100%; padding: 26px; border-radius: 16px;
+  background: rgba(255, 255, 255, .58);
+  border: 1px solid rgba(255, 255, 255, .5);
+  -webkit-backdrop-filter: blur(40px) saturate(160%);
+  backdrop-filter: blur(40px) saturate(160%);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .48);
+  transform: translateY(clamp(16px, 10vh, 120px)); }
+.auth-card .auth-sub, .auth-card .auth-foot, .auth-card .field label { color: #414a57; }
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .auth-card { background: rgba(255, 255, 255, .95); }
+}
+@media (min-width: 900px) {
+  .auth-wrap { justify-items: end;
+    padding-right: max(40px, min(420px, 40px + (100vw - 1500px) * .4)); }
+}
+@media (max-width: 720px) {
+  .auth-wrap { padding: 16px;
+    background-image:
+      linear-gradient(180deg, rgba(9, 17, 31, .38) 0%, rgba(9, 17, 31, .66) 100%),
+      var(--auth-hero, none);
+    background-position: center, 22% top; }
+  .auth-card { transform: none; }
+}
 .auth-title { font-size: 20px; font-weight: 650; margin-bottom: 4px; }
 .auth-sub { color: var(--muted); font-size: 12.5px; margin-bottom: 20px; }
 .auth-card .btn { width: 100%; height: 38px; margin-top: 4px; }

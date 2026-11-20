@@ -1,11 +1,15 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 
+import loginHero from "../assets/login-hero.jpg";
 import { api } from "../lib/api";
 import type { Me } from "../lib/types";
 
 function AuthShell({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
-    <div className="auth-wrap">
+    <div
+      className="auth-wrap"
+      style={{ "--auth-hero": `url(${loginHero})` } as CSSProperties}
+    >
       <div className="auth-card">
         <div className="auth-title">{title}</div>
         <div className="auth-sub">{sub}</div>
