@@ -123,6 +123,19 @@ def main():
             "filter": {"group": "check"}, "metrics": ["check_rows"], "limit": 5,
         })
         check("分组筛选保留", (spec.get("filter") or {}).get("group") == "check", str(spec))
+
+        person_presets = [
+            item for item in widgets.PRESETS
+            if (item.get("spec") or {}).get("dataset") == "labor_summary_person"
+        ]
+        check("人员工作量汇总有可添加预设", len(person_presets) >= 3,
+              str([item.get("key") for item in person_presets]))
+        check("人员工作量预设含柱图与明细表",
+              {"bar", "table"} <= {item.get("type") for item in person_presets},
+              str([item.get("type") for item in person_presets]))
+        check("人员工作量预设维度为 person",
+              all((item.get("spec") or {}).get("dimension") == "person" for item in person_presets),
+              str([(item.get("spec") or {}).get("dimension") for item in person_presets]))
     finally:
         try:
             conn.close()
