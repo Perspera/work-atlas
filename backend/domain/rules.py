@@ -398,9 +398,13 @@ def data_range(conn):
 
 # ---------------------------------------------------------------- 今日订单量 / 漏登记
 def pending_lines(conn, biz_date, user_id=None, filters=None):
-    """待组波：所选订单日期中，波次号为空/NULL 的明细行。"""
+    """待组波：所选订单日期中，波次号为空/NULL 且未关闭的明细行。"""
     day_sql, day_params = day_lines_sql(conn, biz_date, user_id, filters)
-    sql = day_sql + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
+    sql = (
+        day_sql
+        + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
+        + " AND COALESCE(TRIM(f.status), '') <> '关闭'"
+    )
     row = conn.execute(
         "SELECT COUNT(*) AS lines, COUNT(DISTINCT f.group_no) AS groups, "
         "COALESCE(SUM(f.amount),0) AS amount FROM (%s) f" % sql,
@@ -414,11 +418,15 @@ def pending_lines(conn, biz_date, user_id=None, filters=None):
 
 
 def pending_detail(conn, biz_date, user_id=None, page=1, page_size=50, filters=None):
-    """待组波明细分页（空波次号行）。"""
+    """待组波明细分页（空波次号且未关闭的行）。"""
     page = max(1, int(page or 1))
     page_size = max(1, min(200, int(page_size or 50)))
     day_sql, day_params = day_lines_sql(conn, biz_date, user_id, filters)
-    where = day_sql + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
+    where = (
+        day_sql
+        + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
+        + " AND COALESCE(TRIM(f.status), '') <> '关闭'"
+    )
     summary = conn.execute(
         "SELECT COUNT(*) AS lines, COUNT(DISTINCT f.group_no) AS groups, "
         "COALESCE(SUM(f.amount),0) AS amount FROM (%s) f" % where,

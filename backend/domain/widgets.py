@@ -836,7 +836,10 @@ def _trend_series(conn, spec, with_amount):
 def _coverage_series(conn, biz_date, user_id, spec):
     dim = COVERAGE_DIM.get(spec["dimension"], COVERAGE_DIM["route"])
     day_sql, day_params = rules.day_lines_sql(conn, biz_date, user_id, spec["filter"])
-    pending_sql = day_sql + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
+    pending_sql = day_sql + (
+        " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
+        " AND COALESCE(TRIM(f.status), '') <> '关闭'"
+    )
     reg_sql, reg_params = rules.lines_sql(conn, biz_date, user_id, spec["filter"])
     all_rows = conn.execute(
         "SELECT %s AS label, COUNT(*) AS lines, COALESCE(SUM(amount),0) AS amount "
