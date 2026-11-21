@@ -205,6 +205,7 @@ function WaveMultiSelect({
 }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<{ left: number; top: number } | null>(null);
 
@@ -216,16 +217,21 @@ function WaveMultiSelect({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
-    const onReposition = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      // 面板内部列表自身滚动时不关闭，只有页面/外层滚动才收起
+      const target = event.target;
+      if (panelRef.current && target instanceof Node && panelRef.current.contains(target)) return;
+      setOpen(false);
+    };
     document.addEventListener("mousedown", onDocClick);
     document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("scroll", onReposition, true);
-    window.addEventListener("resize", onReposition);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
     return () => {
       document.removeEventListener("mousedown", onDocClick);
       document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("scroll", onReposition, true);
-      window.removeEventListener("resize", onReposition);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
     };
   }, [open]);
 
@@ -252,6 +258,7 @@ function WaveMultiSelect({
       </button>
       {open && anchor && (
         <div
+          ref={panelRef}
           style={{
             position: "fixed",
             zIndex: 1000,
