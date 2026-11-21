@@ -167,10 +167,11 @@ export function LineChart({
         color: labelColor || "#5b6472",
         fontSize,
       },
-      // 同一时刻多条线的数值按序列上下错开固定间距，避免两条线数值接近时叠在一起
-      labelLayout: () => ({
-        dy: (index - (lineCount - 1) / 2) * 18,
-      }),
+      // 同一时刻多条线的数值按序列上下错开，再由 shiftY 兜底避免仍贴在一起
+      labelLayout: {
+        dy: (index - (lineCount - 1) / 2) * 22,
+        moveOverlap: "shiftY",
+      },
     })),
   };
   return <ReactEChartsCore echarts={echarts} notMerge style={{ height }} option={lineOption} />;
