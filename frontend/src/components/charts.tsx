@@ -151,7 +151,6 @@ export function LineChart({
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
   const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
-  const lineCount = Math.max(series.length, 1);
   const lineOption = {
     ...option,
     series: series.map((item, index) => ({
@@ -167,10 +166,17 @@ export function LineChart({
         color: labelColor || "#5b6472",
         fontSize,
       },
-      // 同一时刻多条线的数值按序列上下错开，再由 shiftY 兜底避免仍贴在一起
-      labelLayout: {
-        dy: (index - (lineCount - 1) / 2) * 22,
-        moveOverlap: "shiftY",
+      // 同一时刻多条线的数值按大小排序上下错开：值越高越靠上，相邻至少 22px
+      labelLayout: (params: { dataIndex: number }) => {
+        const at = params.dataIndex;
+        const mine = Number(item.values[at] ?? 0);
+        let rank = 0;
+        series.forEach((other, otherIndex) => {
+          if (otherIndex === index) return;
+          const value = Number(other.values[at] ?? 0);
+          if (value > mine || (value === mine && otherIndex < index)) rank += 1;
+        });
+        return { dy: (rank - (series.length - 1) / 2) * 22 };
       },
     })),
   };
