@@ -151,9 +151,10 @@ export function LineChart({
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
   const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
+  const lineCount = Math.max(series.length, 1);
   const lineOption = {
     ...option,
-    series: series.map((item) => ({
+    series: series.map((item, index) => ({
       name: item.name,
       type: "line",
       data: item.values,
@@ -166,8 +167,10 @@ export function LineChart({
         color: labelColor || "#5b6472",
         fontSize,
       },
-      // 折线多点/多序列的数值上下错开，不隐藏
-      labelLayout: { moveOverlap: "shiftY" },
+      // 同一时刻多条线的数值按序列上下错开固定间距，避免两条线数值接近时叠在一起
+      labelLayout: () => ({
+        dy: (index - (lineCount - 1) / 2) * 18,
+      }),
     })),
   };
   return <ReactEChartsCore echarts={echarts} notMerge style={{ height }} option={lineOption} />;
