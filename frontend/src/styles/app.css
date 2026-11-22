@@ -606,6 +606,9 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 .tbl tfoot td { font-weight: 600; background: #f8fafc; border-top: 2px solid #e2e8f0; }
 .tbl tr.danger-row td { background: #fff1f2; color: #b42318; }
 .tbl td.danger-text { color: #b42318; font-weight: 700; }
+/* 未达标：底色填充（不是只改字体颜色） */
+.tbl td.danger-fill { background: #fee4e2; color: #912018; font-weight: 600; }
+.tbl tr:hover td.danger-fill { background: #fcd9d6; }
 
 /* 表格列宽/列顺序编辑 */
 .table-col-resize {

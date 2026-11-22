@@ -18,6 +18,7 @@ import BatteryPage from "./pages/battery";
 import BoardPage from "./pages/board";
 import DashboardPage from "./pages/dashboard";
 import LaborPage from "./pages/labor";
+import MetricsPage from "./pages/metrics";
 import OrdersPage from "./pages/orders";
 import OutboundPage from "./pages/outbound";
 import OverviewPage from "./pages/overview";
@@ -44,6 +45,8 @@ function pageElement(page: PageDef) {
       return <AlertsPage />;
     case "dashboard":
       return <DashboardPage />;
+    case "metrics":
+      return <MetricsPage />;
     case "sources":
       return <SourcesPage />;
     case "outbound":
