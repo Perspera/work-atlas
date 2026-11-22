@@ -1,0 +1,508 @@
+# -*- coding: utf-8 -*-
+"""指标监控：三个运营指标的 SQL 口径与聚合。
+
+指标（目标值）：
+- 非新品拦截率 96.5%（行级；事业部与凯程分别算，再按固定 75/25 合并）
+- 新品拦截率 90.0%（行级，同样要求 采购数量 = 满足数量）
+- BO 订单七天满足率 70.0%（销售时间−提交日期 > 1 天的订单里，7 天内的占比）
+
+拦截率分子条件（复刻源表 F/H 列）：
+    订单行未被剔除 且 提交→满足 ≤ 1 个自然日 且 采购数量 = 满足数量
+    且 满足方式 ∈ 本地配送中心（含在途/替代件）
+剔除条件（复刻源表 E/G 列）：LC ∈ {O,T}、受控件=是、已关闭、满足方式为空；
+    新品另加"件号在新品清单内"，非新品反之。
+
+BO 七天满足率（复刻源表 I/J 列）：
+    分母 = 剔除 中心库库存满足（含替代件）、满足方式空、LC∈{O,T}、已关闭、
+           受控件=是 之后，再要求 提交→销售 > 1 天（销售时间为空按源表 IFERROR
+           语义仍进分母、永不算满足）；
+    分子 = 其中 提交→销售 ≤ 7 天的。
+    成熟窗口 = 提交日期 ≤ 数据日 − 7（数据日 = 最近一次导出日）。
+"""
+
+import os
+from datetime import datetime, timedelta
+
+from backend.collect import pms_ingest
+
+TARGET_REGULAR = 0.965
+TARGET_NEW = 0.90
+TARGET_BO = 0.70
+WEIGHT_HQ = 0.75
+WEIGHT_KC = 0.25
+MATURE_DAYS = 7
+
+LOCAL_MODES = (
+    "本地配送中心库存满足",
+    "本地配送中心库存满足(替代件)",
+    "本地配送中心在途满足",
+    "本地配送中心在途满足（替代件)",
+    "本地配送中心在途满足（替代件）",
+    "本地配送中心满足(替换件)",
+)
+CENTRAL_MODES = ("中心库库存满足", "中心库库存满足(替代件)")
+
+LOCAL_SQL = "(" + ",".join("'%s'" % m for m in LOCAL_MODES) + ")"
+CENTRAL_SQL = "(" + ",".join("'%s'" % m for m in CENTRAL_MODES) + ")"
+
+#: 与新品/非新品无关的公共剔除项
+BASE_OK = (
+    "COALESCE(TRIM(lc),'') NOT IN ('O','T') "
+    "AND COALESCE(TRIM(is_controlled),'') <> '是' "
+    "AND COALESCE(TRIM(is_satisfied),'') <> '已关闭' "
+    "AND COALESCE(TRIM(satisfy_mode),'') <> ''"
+)
+#: 拦截成功的公共条件（不含 e_denom/g_denom 前置）
+HIT_OK = (
+    "days_to_sale IS NOT NULL AND days_to_sale <= 1 "
+    "AND qty IS NOT NULL AND satisfy_qty IS NOT NULL AND qty = satisfy_qty "
+    "AND TRIM(COALESCE(satisfy_mode,'')) IN " + LOCAL_SQL
+)
+#: BO 分母的公共剔除项（政策三条 + 源表两条）
+BO_BASE = (
+    "COALESCE(TRIM(satisfy_mode),'') <> '' "
+    "AND TRIM(COALESCE(satisfy_mode,'')) NOT IN " + CENTRAL_SQL + " "
+    "AND COALESCE(TRIM(lc),'') NOT IN ('O','T') "
+    "AND COALESCE(TRIM(is_controlled),'') <> '是' "
+    "AND COALESCE(TRIM(is_satisfied),'') <> '已关闭'"
+)
+
+VIEW_SQL = """
+DROP VIEW IF EXISTS v_pms_calc;
+CREATE VIEW v_pms_calc AS
+WITH base AS (
+  SELECT
+    l.*,
+    CASE WHEN TRIM(COALESCE(l.sale_org,'')) = '凯程'
+         THEN '凯程汽车' ELSE '品牌事业部' END               AS brand_group,
+    CASE WHEN n.part_code IS NOT NULL THEN 1 ELSE 0 END     AS is_new,
+    CASE WHEN COALESCE(TRIM(l.satisfy_mode),'') = '' THEN 1 ELSE 0 END AS mode_blank,
+    CASE WHEN COALESCE(TRIM(d.owner),'') = '' THEN '未分配' ELSE TRIM(d.owner) END AS owner_name,
+    COALESCE(NULLIF(TRIM(d.region_group),''),'未分配')       AS region_group
+  FROM pms_line l
+  LEFT JOIN pms_newpart n ON n.part_code = l.part_code
+  LEFT JOIN pms_dealer_owner d ON d.dealer_code = l.dealer_code
+),
+flagged AS (
+  SELECT
+    base.*,
+    CASE WHEN ({base_ok}) AND is_new = 0 THEN 1 ELSE 0 END AS e_denom,
+    CASE WHEN ({base_ok}) AND is_new = 1 THEN 1 ELSE 0 END AS g_denom,
+    CASE WHEN ({bo_base}) AND (days_to_sale IS NULL OR days_to_sale > 1)
+         THEN 1 ELSE 0 END                                 AS i_denom
+  FROM base
+)
+SELECT
+  flagged.*,
+  CASE WHEN e_denom = 1 AND ({hit_ok}) THEN 1 ELSE 0 END    AS f_hit,
+  CASE WHEN g_denom = 1 AND ({hit_ok}) THEN 1 ELSE 0 END    AS h_hit,
+  CASE WHEN i_denom = 1 AND days_to_sale IS NOT NULL AND days_to_sale <= {mature}
+       THEN 1 ELSE 0 END                                   AS j_hit
+FROM flagged
+""".format(
+    base_ok=BASE_OK,
+    bo_base=BO_BASE,
+    hit_ok=HIT_OK,
+    mature=MATURE_DAYS,
+)
+
+
+def ensure_view(conn):
+    pms_ingest.ensure_schema(conn)
+    conn.executescript(VIEW_SQL)
+
+
+# ------------------------------------------------------------------ 小工具
+
+def _f(value):
+    return float(value) if value is not None else 0.0
+
+
+def _i(value):
+    return int(round(_f(value)))
+
+
+def _rate(numer, denom):
+    return (numer / denom) if denom else None
+
+
+def _pp(rate, target):
+    return None if rate is None else (rate - target) * 100.0
+
+
+def gap_diff(numer, denom, target):
+    """满足差额 = 分母×目标 − 分子。负数 = 已超额，与源表 J12 同号。"""
+    return int(round(denom * target - numer)) if denom else 0
+
+
+def wilson(numer, denom, z=1.96):
+    """95% Wilson 区间（比例不用正态近似，小样本也能看）。"""
+    if not denom:
+        return None, None
+    p = numer / denom
+    div = 1 + z * z / denom
+    center = (p + z * z / (2 * denom)) / div
+    half = z * ((p * (1 - p) / denom + z * z / (4 * denom * denom)) ** 0.5) / div
+    return max(0.0, center - half), min(1.0, center + half)
+
+
+def shift_day(day, delta):
+    return (datetime.strptime(day[:10], "%Y-%m-%d") + timedelta(days=delta)).strftime("%Y-%m-%d")
+
+
+def month_bounds(day):
+    return day[:7] + "-01", day
+
+
+def data_date(conn):
+    """数据日 = 最近一次导出的日期（用户明确：不额外做 T+1 硬规则）。"""
+    ensure_view(conn)
+    row = conn.execute("SELECT MAX(export_date) AS d FROM pms_line").fetchone()
+    return row["d"] if row and row["d"] else None
+
+
+# ------------------------------------------------------------------ 聚合
+
+def daily(conn, start, end, mature_until):
+    """按提交日期一行，三段指标全在里面。BO 只统计成熟窗口内的提交日。"""
+    rows = conn.execute(
+        """
+        SELECT submit_date,
+               SUM(CASE WHEN brand_group = '品牌事业部' THEN e_denom ELSE 0 END) AS hq_e,
+               SUM(CASE WHEN brand_group = '品牌事业部' THEN f_hit ELSE 0 END)   AS hq_f,
+               SUM(CASE WHEN brand_group = '凯程汽车' THEN e_denom ELSE 0 END)   AS kc_e,
+               SUM(CASE WHEN brand_group = '凯程汽车' THEN f_hit ELSE 0 END)     AS kc_f,
+               SUM(g_denom) AS new_g, SUM(h_hit) AS new_h,
+               SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS bo_i,
+               SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS bo_j,
+               COUNT(*) AS lines
+        FROM v_pms_calc
+        WHERE submit_date >= ? AND submit_date <= ?
+        GROUP BY submit_date ORDER BY submit_date
+        """,
+        (mature_until, mature_until, start, end),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def owners(conn, start, end, mature_until):
+    rows = conn.execute(
+        """
+        SELECT owner_name AS owner,
+               SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
+               SUM(g_denom) AS new_denom, SUM(h_hit) AS new_hit,
+               SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS bo_denom,
+               SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS bo_hit,
+               COUNT(*) AS lines
+        FROM v_pms_calc
+        WHERE submit_date >= ? AND submit_date <= ?
+        GROUP BY owner_name
+        ORDER BY e_denom DESC
+        """,
+        (mature_until, mature_until, start, end),
+    ).fetchall()
+    out = []
+    for r in rows:
+        item = dict(r)
+        item["rate"] = _rate(_i(r["f_hit"]), _i(r["e_denom"]))
+        item["new_rate"] = _rate(_i(r["new_hit"]), _i(r["new_denom"]))
+        item["bo_rate"] = _rate(_i(r["bo_hit"]), _i(r["bo_denom"]))
+        out.append(item)
+    return out
+
+
+def modes(conn, start, end):
+    rows = conn.execute(
+        """
+        SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode,
+               COUNT(*) AS lines, SUM(f_hit) AS hit, SUM(amount) AS amount
+        FROM v_pms_calc
+        WHERE submit_date >= ? AND submit_date <= ?
+        GROUP BY 1 ORDER BY lines DESC
+        """,
+        (start, end),
+    ).fetchall()
+    return [
+        {
+            "mode": r["mode"],
+            "lines": _i(r["lines"]),
+            "hit": _i(r["hit"]),
+            # 采购金额合计（元），展示端换算成万元
+            "amount": round(float(r["amount"] or 0), 2),
+        }
+        for r in rows
+    ]
+
+
+def quality(conn, start, end):
+    spans = (start, end)
+
+    def one(extra, params=()):
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM v_pms_calc "
+            "WHERE submit_date >= ? AND submit_date <= ? AND " + extra,
+            spans + params,
+        ).fetchone()
+        return _i(row["c"]) if row else 0
+
+    return [
+        {
+            "code": "Q01",
+            "name": "采购数量 ≠ 满足数量",
+            "value": one(
+                "qty IS NOT NULL AND satisfy_qty IS NOT NULL AND qty <> satisfy_qty"
+            ),
+            "note": "新品与非新品都要求数量一致才算拦截成功，这些行只算半个满足",
+            "level": "INFO",
+        },
+        {
+            "code": "Q02",
+            "name": "满足方式为空",
+            "value": one("mode_blank = 1"),
+            "note": "政策第三条：不纳入评价；拦截率分母和 BO 分母都不进",
+            "level": "INFO",
+        },
+        {
+            "code": "Q03",
+            "name": "经销商关闭的订单行",
+            "value": one("TRIM(COALESCE(is_satisfied,'')) = '已关闭'"),
+            "note": "政策第二条：不纳入评价",
+            "level": "INFO",
+        },
+        {
+            "code": "Q04",
+            "name": "中心库满足的订单行",
+            "value": one("TRIM(COALESCE(satisfy_mode,'')) IN " + CENTRAL_SQL),
+            "note": "政策第一条：不进 BO 七天满足率分母，但仍计入拦截率分母",
+            "level": "INFO",
+        },
+        {
+            "code": "Q05",
+            "name": "未匹配负责人",
+            "value": one("owner_name = '未分配'"),
+            "note": "经销商负责人映射缺这条编码，负责人维度会少算",
+            "level": "WARN",
+        },
+        {
+            "code": "Q06",
+            "name": "LC=O/T 或受控件",
+            "value": one(
+                "(COALESCE(TRIM(lc),'') IN ('O','T') OR COALESCE(TRIM(is_controlled),'') = '是')"
+            ),
+            "note": "订单已取消/受控，按源表规则整行剔除",
+            "level": "INFO",
+        },
+        {
+            "code": "Q07",
+            "name": "无销售时间但有分母",
+            "value": one("days_to_sale IS NULL AND mode_blank = 0 AND is_new = 0"),
+            "note": "源表 IFERROR 语义：进拦截率分母但永远不算拦截成功，会压低约 0.5pp",
+            "level": "WARN",
+        },
+        {
+            "code": "Q08",
+            "name": "提交日期晚于数据日",
+            "value": one("submit_date > ?", (data_date(conn) or "9999-12-31",)),
+            "note": "导出里混进了未来日期的行（时区/补录），已于窗口外不参与统计",
+            "level": "WARN",
+        },
+    ]
+
+
+def summary(conn, config=None):
+    ensure_view(conn)
+    day = data_date(conn)
+    if not day:
+        return {
+            "ready": False,
+            "message": "还没有采集到 PMS 导出，请确认 config.json 的 pms_root，或点「重新采集」。",
+        }
+    start, end = month_bounds(day)
+    mature_until = shift_day(day, -MATURE_DAYS)
+
+    rows = conn.execute(
+        """
+        SELECT brand_group,
+               SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
+               SUM(g_denom) AS g_denom, SUM(h_hit) AS h_hit,
+               SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS i_denom,
+               SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS j_hit
+        FROM v_pms_calc
+        WHERE submit_date >= ? AND submit_date <= ?
+        GROUP BY brand_group
+        """,
+        (mature_until, mature_until, start, end),
+    ).fetchall()
+    per_brand = {r["brand_group"]: dict(r) for r in rows}
+
+    def pack(brand):
+        d = per_brand.get(brand) or {}
+        numer, denom = _i(d.get("f_hit")), _i(d.get("e_denom"))
+        rate = _rate(numer, denom)
+        lo, hi = wilson(numer, denom)
+        return {
+            "name": brand,
+            "numer": numer,
+            "denom": denom,
+            "rate": rate,
+            "gap_pp": _pp(rate, TARGET_REGULAR),
+            "diff": gap_diff(numer, denom, TARGET_REGULAR),
+            "ci_low": lo,
+            "ci_high": hi,
+        }
+
+    hq, kc = pack("品牌事业部"), pack("凯程汽车")
+    mix_rate = None
+    if hq["rate"] is not None and kc["rate"] is not None:
+        mix_rate = WEIGHT_HQ * hq["rate"] + WEIGHT_KC * kc["rate"]
+    mix_diff = int(
+        round(
+            WEIGHT_HQ * gap_diff(hq["numer"], hq["denom"], TARGET_REGULAR)
+            * 1.0
+            + WEIGHT_KC * gap_diff(kc["numer"], kc["denom"], TARGET_REGULAR)
+        )
+    )
+
+    new_numer = sum(_i(v.get("h_hit")) for v in per_brand.values())
+    new_denom = sum(_i(v.get("g_denom")) for v in per_brand.values())
+    bo_numer = sum(_i(v.get("j_hit")) for v in per_brand.values())
+    bo_denom = sum(_i(v.get("i_denom")) for v in per_brand.values())
+    new_lo, new_hi = wilson(new_numer, new_denom)
+    bo_lo, bo_hi = wilson(bo_numer, bo_denom)
+
+    # 按品牌分段的日表：BO 只统计成熟窗口内的提交日
+    daily_rows = []
+    for r in daily(conn, start, end, mature_until):
+        hq_e, hq_f = _i(r["hq_e"]), _i(r["hq_f"])
+        kc_e, kc_f = _i(r["kc_e"]), _i(r["kc_f"])
+        hq_rate, kc_rate = _rate(hq_f, hq_e), _rate(kc_f, kc_e)
+        mix = None
+        if hq_rate is not None and kc_rate is not None:
+            mix = WEIGHT_HQ * hq_rate + WEIGHT_KC * kc_rate
+        daily_rows.append(
+            {
+                "date": r["submit_date"],
+                "lines": _i(r["lines"]),
+                "hq_denom": hq_e,
+                "hq_numer": hq_f,
+                "hq_rate": hq_rate,
+                "kc_denom": kc_e,
+                "kc_numer": kc_f,
+                "kc_rate": kc_rate,
+                "mix_rate": mix,
+                "new_denom": _i(r["new_g"]),
+                "new_numer": _i(r["new_h"]),
+                "new_rate": _rate(_i(r["new_h"]), _i(r["new_g"])),
+                "bo_denom": _i(r["bo_i"]),
+                "bo_numer": _i(r["bo_j"]),
+                "bo_rate": _rate(_i(r["bo_j"]), _i(r["bo_i"])),
+                "mature": r["submit_date"] <= mature_until,
+            }
+        )
+
+    total_lines = _i(
+        conn.execute(
+            "SELECT COUNT(*) AS c FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?",
+            (start, end),
+        ).fetchone()["c"]
+    )
+
+    return {
+        "ready": True,
+        "data_date": day,
+        "month": day[:7],
+        "export_date": pms_ingest.meta(conn, "export_date"),
+        "source_file": pms_ingest.meta(conn, "source_file"),
+        "pms_root": (config or {}).get("pms_root") or "",
+        "loaded_at": pms_ingest.meta(conn, "loaded_at"),
+        "latest_error": pms_ingest.meta(conn, "last_error"),
+        "mature_until": mature_until,
+        "line_count": _i(
+            conn.execute("SELECT COUNT(*) AS c FROM pms_line").fetchone()["c"]
+        ),
+        "window_lines": total_lines,
+        "weights": {"hq": WEIGHT_HQ, "kc": WEIGHT_KC},
+        "regular": {
+            "hq": hq,
+            "kc": kc,
+            "mix_rate": mix_rate,
+            "mix_gap_pp": _pp(mix_rate, TARGET_REGULAR),
+            "mix_diff": mix_diff,
+            "target": TARGET_REGULAR,
+        },
+        "newpart": {
+            "numer": new_numer,
+            "denom": new_denom,
+            "rate": _rate(new_numer, new_denom),
+            "target": TARGET_NEW,
+            "gap_pp": _pp(_rate(new_numer, new_denom), TARGET_NEW),
+            "diff": gap_diff(new_numer, new_denom, TARGET_NEW),
+            "ci_low": new_lo,
+            "ci_high": new_hi,
+        },
+        "bo": {
+            "numer": bo_numer,
+            "denom": bo_denom,
+            "rate": _rate(bo_numer, bo_denom),
+            "target": TARGET_BO,
+            "gap_pp": _pp(_rate(bo_numer, bo_denom), TARGET_BO),
+            "diff": gap_diff(bo_numer, bo_denom, TARGET_BO),
+            "ci_low": bo_lo,
+            "ci_high": bo_hi,
+            "mature_until": mature_until,
+        },
+        "daily": daily_rows,
+        "owners": owners(conn, start, end, mature_until),
+        "modes": modes(conn, start, end),
+        "quality": quality(conn, start, end),
+    }
+
+
+def line_page(conn, start, end, owner=None, brand=None, only_miss=False, page=1, size=50):
+    ensure_view(conn)
+    where = ["submit_date >= ?", "submit_date <= ?"]
+    params = [start, end]
+    if owner:
+        where.append("owner_name = ?")
+        params.append(owner)
+    if brand in ("品牌事业部", "凯程汽车"):
+        where.append("brand_group = ?")
+        params.append(brand)
+    if only_miss:
+        where.append("e_denom = 1 AND f_hit = 0")
+    clause = " AND ".join(where)
+    total = _i(
+        conn.execute("SELECT COUNT(*) AS c FROM v_pms_calc WHERE " + clause, params).fetchone()["c"]
+    )
+    size = max(1, min(int(size or 50), 500))
+    page = max(1, int(page or 1))
+    rows = conn.execute(
+        "SELECT submit_date, order_no, dealer_name, owner_name, part_code, part_name, "
+        "order_type, satisfy_mode, satisfy_qty, qty, days_to_sale, brand_group, is_new, "
+        "f_hit, h_hit "
+        "FROM v_pms_calc WHERE " + clause +
+        " ORDER BY submit_date DESC, order_no LIMIT ? OFFSET ?",
+        params + [size, (page - 1) * size],
+    ).fetchall()
+    return {
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": max(1, (total + size - 1) // size),
+        "rows": [dict(r) for r in rows],
+    }
+
+
+def _src_db():
+    """一期加工库已作废删除；返回 None，改由 data/seed/*.csv 初始化两个维表。"""
+    return None
+
+
+def scan(conn, config, force=False):
+    """采集一次（供接口与后台线程共用）。"""
+    return pms_ingest.scan(conn, config, force=force, src_db=_src_db())
+
+
+def maybe_scan(conn, config):
+    """后台线程调用，自带 10 分钟节流，避免频繁扫网络盘。"""
+    return pms_ingest.maybe_scan(conn, config, src_db=_src_db())

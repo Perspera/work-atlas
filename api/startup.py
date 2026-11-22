@@ -15,6 +15,7 @@ from backend.archives import archive_refresh
 from backend.core import auth
 from backend.core import db
 from backend.collect import ingest
+from backend.domain import metrics as pms_metrics
 from backend.archives import source_archive
 from backend.core import templates
 from api.boards_init import ensure_page_dashboards
@@ -452,6 +453,8 @@ def ensure_page_layouts_v12(conn):
 NEW_PERMISSION_GRANTS = (
     ("action.labor.remark", "action.labor.adjust"),
     ("action.parts.import", "action.scan"),
+    # 指标监控页：已能看看板总台的人，一并看到指标监控
+    ("page.metrics", "page.dashboard"),
 )
 
 
@@ -685,6 +688,15 @@ def scanner_loop():
                     source_archive.cleanup(conn)
                 except Exception:  # noqa: BLE001
                     log_line("归档清理失败\n%s" % traceback.format_exc())
+                try:
+                    pms = pms_metrics.maybe_scan(conn, CONFIG)
+                    if pms and not pms.get("skipped"):
+                        log_line(
+                            "PMS 指标采集：%s 行（导出日 %s，用时 %ss）"
+                            % (pms.get("lines"), pms.get("export_date"), pms.get("seconds"))
+                        )
+                except Exception:  # noqa: BLE001
+                    log_line("PMS 指标采集失败\n%s" % traceback.format_exc())
             try:
                 created = alerts.generate(conn)
                 if created:

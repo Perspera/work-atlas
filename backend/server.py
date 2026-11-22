@@ -42,6 +42,7 @@ from api.admin_mixin import AdminMixin
 from api.export_mixin import ExportMixin
 from api.archive_mixin import ArchiveMixin
 from api.wms_mixin import WmsMixin
+from api.metrics_mixin import MetricsMixin
 from api.boards_init import (
     ensure_default_dashboards,
     ensure_page_dashboards,
@@ -96,7 +97,7 @@ from api.startup import (
 
 
 # ---------------------------------------------------------------- Handler
-class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, BaseHTTPRequestHandler):
+class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, MetricsMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "OpsDashboard/1.0"
     conn = None

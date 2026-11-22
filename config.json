@@ -19,6 +19,7 @@
     }
   },
   "sample_dirs": [],
+  "pms_root": "Z:\\2024采购计划资料\\计划草稿",
   "web_dir": "dist",
   "port": 8787,
   "bind": "0.0.0.0",

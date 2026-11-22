@@ -120,4 +120,12 @@ ROUTES = [
             ("GET", r"^/api/outbound-archive/query$", "api_outbound_archive_query"),
             ("GET", r"^/api/export/outbound-archive$", "api_export_outbound_archive"),
             ("GET", r"^/api/export/unmapped-dealers$", "api_export_unmapped_dealers"),
+            # 指标监控（非新品拦截率 / 新品拦截率 / BO 订单七天满足率）
+            ("GET", r"^/api/metrics/summary$", "api_metrics_summary"),
+            ("GET", r"^/api/metrics/lines$", "api_metrics_lines"),
+            ("POST", r"^/api/metrics/scan$", "api_metrics_scan"),
+            ("GET", r"^/api/metrics/dealers$", "api_metrics_dealers"),
+            ("PUT", r"^/api/metrics/dealers$", "api_metrics_dealer_save"),
+            ("PUT", r"^/api/metrics/dealers/bulk$", "api_metrics_dealer_bulk"),
+            ("POST", r"^/api/metrics/download$", "api_metrics_download"),
 ]

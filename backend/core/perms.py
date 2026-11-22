@@ -10,6 +10,7 @@ PERMISSIONS = [
     # 页面
     ("page.overview", "页面", "今日总览", "查看总览页"),
     ("page.volume", "页面", "单量分析", "查看单量分析页"),
+    ("page.metrics", "页面", "指标监控", "查看非新品/新品拦截率与 BO 七天满足率"),
     ("page.waves", "页面", "波次登记", "查看波次登记页"),
     ("page.orders", "页面", "订单组登记", "查看订单组台账（含每日存档）"),
     ("page.battery", "页面", "动力电池登记", "查看动力电池订单组登记"),
@@ -87,6 +88,7 @@ PRESETS = {
     "viewer": {
         "page.overview",
         "page.volume",
+        "page.metrics",
         "page.labor",
         "page.alerts",
         "page.screen",
