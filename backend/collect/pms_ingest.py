@@ -518,7 +518,9 @@ def seed_from_csv(conn):
 
     ensure_schema(conn)
     out = {"dealer": 0, "newpart": 0}
-    seed_dir = os.path.join(paths.DATA_DIR, "seed")
+    # 种子放在仓库根 seeds/，随发布包一起上服务器；data/ 目录不进发布包（旧位置仅作兼容）
+    seed_dirs = [os.path.join(paths.BASE_DIR, "seeds"), os.path.join(paths.DATA_DIR, "seed")]
+    seed_dir = next((d for d in seed_dirs if os.path.isdir(d)), seed_dirs[0])
     dealer_csv = os.path.join(seed_dir, "pms_dealer_owner.csv")
     newpart_csv = os.path.join(seed_dir, "pms_newpart.csv")
     if os.path.isfile(dealer_csv) and not conn.execute(
