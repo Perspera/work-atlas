@@ -828,6 +828,24 @@ def _break_overlap_minutes(a, b, breaks):
     return total
 
 
+def _break_ranges_horizon(conn, biz_date, days=3):
+    """把休息时段展开到 biz_date 起连续 days 天。
+
+    预计完成时间可能落在次日，_advance_work_minutes 必须拿到后续日期的休息时段，
+    否则跨天的预计时间会把第二天的午休也算成作业时间。48 小时上限内最多跨 3 天。
+    """
+    try:
+        base = datetime.strptime(biz_date, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return []
+    ranges = []
+    for offset in range(max(1, days)):
+        ranges.extend(
+            work_break_ranges(conn, (base + timedelta(days=offset)).strftime("%Y-%m-%d"))
+        )
+    return ranges
+
+
 def _advance_work_minutes(cur, need, breaks):
     """从 cur 起累计 need 分钟作业时间，跳过休息时段，返回完成时刻。"""
     if need <= 0:
@@ -1922,6 +1940,10 @@ def completion_eta(conn, biz_date, user_id=None, role="pick", filters=None, now=
     用今天首条作业时间到现在的均速估算剩余行数；休息时段不计入已作业时长，
     预计完成时间也会跳过尚未到来的休息时段。只对今天有效，数据太少或已全部
     完成时返回口径化文案。返回 {"eta", "remaining", "rate_per_hour"}。
+
+    均速只统计「当天完成」的行：跨天作业的波次里常有前一天拣完/复核完的行，
+    若用全量行的最早时间做起点，隔夜时间会被当成作业时长，均速被压到几十分之一，
+    预计完成时间就会被推到次日甚至两天后（超过 48 小时则显示「—」）。
     """
     if role not in ("pick", "check"):
         return None
@@ -1952,20 +1974,22 @@ def completion_eta(conn, biz_date, user_id=None, role="pick", filters=None, now=
         done_cond = ("((check_time IS NOT NULL AND check_time <> '') "
                      "OR (out_time IS NOT NULL AND out_time <> ''))")
         time_expr = "COALESCE(NULLIF(check_time,''), out_time)"
-    first = conn.execute(
-        "SELECT MIN(CASE WHEN %s THEN %s END) AS t FROM (%s) f" % (done_cond, time_expr, lsql),
-        lp,
+    today_row = conn.execute(
+        "SELECT COUNT(*) AS n, MIN(%s) AS t FROM (%s) f "
+        "WHERE (%s) AND substr(%s, 1, 10) = ?" % (time_expr, lsql, done_cond, time_expr),
+        lp + [biz_date],
     ).fetchone()
-    started = _parse_dt(first["t"]) if first and first["t"] else None
-    if started is None or started > moment:
+    done_today = int(today_row["n"] or 0) if today_row else 0
+    started = _parse_dt(today_row["t"]) if today_row and today_row["t"] else None
+    if started is None or started > moment or done_today <= 0:
         return result
-    breaks = work_break_ranges(conn, biz_date)
+    breaks = _break_ranges_horizon(conn, biz_date)
     elapsed_min = (moment - started).total_seconds() / 60.0
     worked_min = elapsed_min - _break_overlap_minutes(started, moment, breaks)
-    if worked_min < 5 or done <= 0:
+    if worked_min < 5:
         return result
-    rate_per_min = done / worked_min
-    result["rate_per_hour"] = round(done / (worked_min / 60.0), 1)
+    rate_per_min = done_today / worked_min
+    result["rate_per_hour"] = round(done_today / (worked_min / 60.0), 1)
     eta_dt = _advance_work_minutes(moment, remaining / rate_per_min, breaks)
     if (eta_dt - moment) > timedelta(hours=48):
         return result

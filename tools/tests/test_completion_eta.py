@@ -68,6 +68,28 @@ def main():
         check("复核：已复核=check_time 或 out_time", check_eta["remaining"] == 7, check_eta)
         check("复核：预计完成时间晚于当前", check_eta["eta"] > "09:00", check_eta)
 
+        # 跨天作业：波次里包含前一天完成的行时，均速只按今天完成的行算；
+        # 否则隔夜时间会被当成作业时长，预计完成时间被推到次日甚至两天后。
+        tmp5 = tempfile.mkdtemp(prefix="eta_carryover_")
+        try:
+            conn5 = _conn(tmp5)
+            prev_day = (datetime.strptime(BIZ, "%Y-%m-%d") - timedelta(days=1)).strftime("%Y-%m-%d")
+            for i in range(10):
+                _line(conn5, "K%d" % i, "G1",
+                      pick=(prev_day + " 13:00:00") if i < 4 else (BIZ + " 08:00:00") if i == 4 else "",
+                      check=(prev_day + " 13:30:00") if i < 4 else (BIZ + " 08:30:00") if i < 6 else "")
+            carry_pick = rules.completion_eta(conn5, BIZ, None, "pick", now=now)
+            check("跨天补拣：剩余仍按全量行算", carry_pick["remaining"] == 5, carry_pick)
+            check("跨天补拣：均速只算今天完成的行", carry_pick["rate_per_hour"] == 1.0, carry_pick)
+            check("跨天补拣：不再被推到次日", carry_pick["eta"] == "15:00", carry_pick)
+
+            carry_check = rules.completion_eta(conn5, BIZ, None, "check", now=now)
+            check("跨天补复核：剩余仍按全量行算", carry_check["remaining"] == 4, carry_check)
+            check("跨天补复核：均速只算今天完成的行", carry_check["rate_per_hour"] == 4.0, carry_check)
+            check("跨天补复核：当天 10:00 完成", carry_check["eta"] == "10:00", carry_check)
+        finally:
+            shutil.rmtree(tmp5, ignore_errors=True)
+
         # 休息时段（默认 12:00-13:00）不计入已作业时长，预计时间也要跳过未到的午休
         tmp2 = tempfile.mkdtemp(prefix="eta_break_past_")
         tmp3 = tempfile.mkdtemp(prefix="eta_break_ahead_")
