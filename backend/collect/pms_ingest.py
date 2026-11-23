@@ -15,11 +15,13 @@
 """
 
 import hashlib
+import io
 import os
 import re
+import shutil
 import zipfile
 import xml.etree.ElementTree as ET
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from backend import paths  # noqa: F401  (保持与其它 collect 模块一致的导入面)
 
@@ -347,26 +349,32 @@ YEAR_DIR_RE = re.compile(r"^(\d{4})年$")
 TARGET_FILE = "派单监控表.xlsx"
 
 
+#: 页面上传文件的默认保留天数（只清本机 upload 根，不碰 Z 盘）
+UPLOAD_KEEP_DAYS = 14
+
+
 def pms_root(config):
     root = (config or {}).get("pms_root") or ""
     return root if root and os.path.isdir(root) else ""
 
 
-def discover_latest(config):
-    """返回 (export_date, file_path)，找不到返回 (None, None)。
+def upload_root(config):
+    """页面直传的落盘根：默认 data/pms_upload，可用 pms_upload_dir 覆盖。"""
+    raw = str((config or {}).get("pms_upload_dir") or "").strip()
+    if raw:
+        return raw if os.path.isabs(raw) else os.path.join(paths.BASE_DIR, raw)
+    return os.path.join(paths.DATA_DIR, "pms_upload")
 
-    兼容两种落盘方式：
-    1. 人工导出：``<月份>/<M>月<D>日/派单监控表.xlsx``（按文件夹名取导出日）
-    2. 自动下载：``<月份>/派单监控表.xlsx``（平铺，按文件修改时间取导出日）
-    """
-    root = pms_root(config)
-    if not root:
-        return None, None
-    best = None
+
+def _candidates(root, source):
+    """列出一个根下的全部《派单监控表.xlsx》候选（日期子目录 + 月目录平铺）。"""
+    out = []
+    if not root or not os.path.isdir(root):
+        return out
     try:
         years = [d for d in os.listdir(root) if YEAR_DIR_RE.match(d)]
     except OSError:
-        return None, None
+        return out
     for ydir in years:
         y = int(YEAR_DIR_RE.match(ydir).group(1))
         ybase = os.path.join(root, ydir)
@@ -375,17 +383,26 @@ def discover_latest(config):
         except OSError:
             continue
         for mdir in months:
-            m = int(MONTH_DIR_RE.match(mdir).group(1))
             mbase = os.path.join(ybase, mdir)
-            # 2) 平铺：自动下载器直接写到月份目录
+            # 1) 平铺：自动下载器直接写到月份目录，导出日取文件修改时间
             flat = os.path.join(mbase, TARGET_FILE)
             if os.path.isfile(flat):
                 try:
-                    iso = date.fromtimestamp(os.path.getmtime(flat)).isoformat()
+                    mtime = os.path.getmtime(flat)
+                    iso = date.fromtimestamp(mtime).isoformat()
                 except (OSError, OverflowError, ValueError):
                     iso = None
-                if iso and (best is None or iso >= best[0]):
-                    best = (iso, flat)
+                if iso:
+                    out.append(
+                        {
+                            "export_date": iso,
+                            "path": flat,
+                            "source": source,
+                            "kind": "month_file",
+                            "mtime": mtime,
+                        }
+                    )
+            # 2) 日期子目录：导出日取文件夹名
             try:
                 days = [d for d in os.listdir(mbase) if DAY_DIR_RE.match(d)]
             except OSError:
@@ -397,11 +414,144 @@ def discover_latest(config):
                     continue
                 try:
                     iso = date(y, int(mm), int(dd)).isoformat()
+                    mtime = os.path.getmtime(path)
+                except (OSError, OverflowError, ValueError):
+                    continue
+                out.append(
+                    {
+                        "export_date": iso,
+                        "path": path,
+                        "source": source,
+                        "kind": "day_dir",
+                        "mtime": mtime,
+                    }
+                )
+    return out
+
+
+def discover_source(config, today=None):
+    """扫 Z 盘 pms_root 与本机 upload 根，返回应入库的那一份导出（或 None）。
+
+    选优顺序：当天日期优先 → 当天里 mtime 最新 → Z 盘优先；当天没有则
+    回退最近一次（日期 ≤ 今天）。
+    """
+    today = today or date.today().isoformat()
+    pool = _candidates(pms_root(config), "pms") + _candidates(upload_root(config), "upload")
+    if not pool:
+        return None
+    todays = [c for c in pool if c["export_date"] == today]
+    if todays:
+        pool = todays
+    else:
+        past = [c for c in pool if c["export_date"] <= today]
+        pool = past or pool
+    return max(
+        pool,
+        key=lambda c: (c["export_date"], c["mtime"], 1 if c["source"] == "pms" else 0),
+    )
+
+
+# ---------------------------------------------------------------- 本机上传
+
+
+def upload_target(config, day=None):
+    """上传文件的落点：<upload>/<YYYY>年/<M>月/<M月D日>/派单监控表.xlsx。"""
+    day = day or date.today().isoformat()
+    y, m, d = (int(x) for x in day.split("-"))
+    return os.path.join(
+        upload_root(config), "%04d年" % y, "%d月" % m, "%d月%d日" % (m, d), TARGET_FILE
+    )
+
+
+def save_upload(config, raw, day=None):
+    """保存页面直传的 xlsx（只写本机 upload 根），返回落盘路径。"""
+    if not raw:
+        raise ValueError("上传的文件是空的")
+    if raw[:4] != b"PK\x03\x04":
+        raise ValueError("只支持 PMS 导出的 .xlsx 文件（当前文件不是 xlsx）")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as handle:
+            handle.namelist()
+    except zipfile.BadZipFile:
+        raise ValueError("文件不是有效的 xlsx（压缩包损坏）")
+    target = upload_target(config, day)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = "%s.tmp-%d" % (target, os.getpid())
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(raw)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    prune_uploads(config)
+    return target
+
+
+def prune_uploads(config, keep_days=None):
+    """清掉 upload 根下超过保留期的日期目录（只动本机上传，不碰 Z 盘）。"""
+    try:
+        keep = int(
+            keep_days
+            if keep_days is not None
+            else (config or {}).get("pms_upload_keep_days") or UPLOAD_KEEP_DAYS
+        )
+    except (TypeError, ValueError):
+        keep = UPLOAD_KEEP_DAYS
+    keep = max(1, keep)
+    root = upload_root(config)
+    if not os.path.isdir(root):
+        return 0
+    cutoff = date.today() - timedelta(days=keep)
+    removed = 0
+    try:
+        years = [d for d in os.listdir(root) if YEAR_DIR_RE.match(d)]
+    except OSError:
+        return 0
+    for ydir in years:
+        y = int(YEAR_DIR_RE.match(ydir).group(1))
+        ybase = os.path.join(root, ydir)
+        if not os.path.isdir(ybase):
+            continue
+        try:
+            months = [d for d in os.listdir(ybase) if MONTH_DIR_RE.match(d)]
+        except OSError:
+            continue
+        for mdir in months:
+            mbase = os.path.join(ybase, mdir)
+            if not os.path.isdir(mbase):
+                continue
+            try:
+                days = [d for d in os.listdir(mbase) if DAY_DIR_RE.match(d)]
+            except OSError:
+                continue
+            for ddir in days:
+                mm, dd = (int(x) for x in DAY_DIR_RE.match(ddir).groups())
+                try:
+                    folder_day = date(y, mm, dd)
                 except ValueError:
                     continue
-                if best is None or iso > best[0]:
-                    best = (iso, path)
-    return best if best else (None, None)
+                if folder_day >= cutoff:
+                    continue
+                try:
+                    shutil.rmtree(os.path.join(mbase, ddir))
+                    removed += 1
+                except OSError:
+                    continue
+            try:
+                if not os.listdir(mbase):
+                    os.rmdir(mbase)
+            except OSError:
+                pass
+        try:
+            if not os.listdir(ybase):
+                os.rmdir(ybase)
+        except OSError:
+            pass
+    return removed
 
 
 # ---------------------------------------------------------------- 入库
@@ -562,7 +712,7 @@ def seed_from_csv(conn):
                     (
                         code,
                         (item.get("part_name") or "").strip(),
-                        (item.get("list_month") or "2026-11").strip(),
+                        (item.get("list_month") or date.today().strftime("%Y-%m")).strip(),
                         datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     )
                 )
@@ -574,6 +724,143 @@ def seed_from_csv(conn):
             )
             out["newpart"] = len(rows)
     return out
+
+
+# ---------------------------------------------------------------- 新品清单
+
+NEWPART_HEADERS = {
+    "part_code": ("备件编码", "配件编码", "备件编号", "配件编号", "备件代码", "配件代码"),
+    "part_name": ("备件名称", "配件名称", "备件全称", "配件全称"),
+    "list_month": ("清单月份", "月份", "新品月份", "明细月份"),
+}
+
+
+def normalize_month(value, default=None):
+    """把 2026-11 / 2026/11 / 202611 / 2026年11月 / 11月 归一成 YYYY-MM。"""
+    if isinstance(value, (datetime, date)):
+        return value.strftime("%Y-%m")
+    text = str(value or "").strip()
+    if not text:
+        return default
+    text = text.replace("年", "-").replace("月", "-").replace("/", "-")
+    text = text.replace(".", "-").replace("日", "").strip("- ")
+    text = re.sub(r"\s+", "", text)
+    match = re.match(r"^(\d{4})-(\d{1,2})(?:-\d{1,2})?$", text)
+    if match:
+        year, month = int(match.group(1)), int(match.group(2))
+        if 1 <= month <= 12:
+            return "%04d-%02d" % (year, month)
+    match = re.match(r"^(\d{4})(\d{2})$", text)
+    if match:
+        year, month = int(match.group(1)), int(match.group(2))
+        if 1 <= month <= 12:
+            return "%04d-%02d" % (year, month)
+    match = re.match(r"^(\d{1,2})$", text)
+    if match and 1 <= int(match.group(1)) <= 12:
+        return "%04d-%02d" % (date.today().year, int(match.group(1)))
+    return default
+
+
+def import_newpart(conn, path, month=None, source_name=None):
+    """导入新品清单：整表替换 pms_newpart，并记录清单月份。
+
+    表头需含「备件编码」；「备件名称」「清单月份」可选。没有有效数据行时
+    抛 ValueError，库里的旧清单保持不动。
+    """
+    from backend.collect import ingest as file_ingest
+
+    ensure_schema(conn)
+    if not os.path.isfile(path):
+        raise ValueError("上传的文件不存在")
+    sheets = file_ingest.read_any(path)
+    rows_by_code = {}
+    for _sheet, rows in sheets:
+        if not rows:
+            continue
+        hdr, mapping, _hits = file_ingest.find_header(rows, NEWPART_HEADERS)
+        if hdr is None or "part_code" not in mapping:
+            continue
+        code_idx = mapping["part_code"]
+        name_idx = mapping.get("part_name")
+        month_idx = mapping.get("list_month")
+        for raw in rows[hdr + 1:]:
+            if not raw:
+                continue
+            code = ""
+            if code_idx < len(raw) and raw[code_idx] is not None:
+                code = str(raw[code_idx]).strip()
+            if not code or code in ("合计", "小计"):
+                continue
+            name = ""
+            if name_idx is not None and name_idx < len(raw) and raw[name_idx] is not None:
+                name = str(raw[name_idx]).strip()
+            raw_month = raw[month_idx] if month_idx is not None and month_idx < len(raw) else None
+            rows_by_code[code] = (code, name, normalize_month(raw_month, None))
+    if not rows_by_code:
+        wanted = "、".join(NEWPART_HEADERS["part_code"])
+        raise ValueError("没读到新品明细行：请确认表头含「%s」，且至少有一行数据" % wanted)
+
+    fallback = (
+        normalize_month(month, None)
+        or (meta(conn, "export_date") or "")[:7]
+        or date.today().strftime("%Y-%m")
+    )
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    imported = [
+        (code, name, imp_month or fallback, stamp)
+        for code, name, imp_month in rows_by_code.values()
+    ]
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM pms_newpart")
+        conn.executemany(
+            "INSERT OR REPLACE INTO pms_newpart (part_code, part_name, list_month, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            imported,
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    all_months = sorted({row[2] for row in imported})
+    set_meta(conn, "newpart_month", all_months[-1])
+    set_meta(conn, "newpart_months", ",".join(all_months))
+    set_meta(conn, "newpart_count", str(len(imported)))
+    set_meta(conn, "newpart_imported_at", stamp)
+    set_meta(conn, "newpart_source_name", source_name or os.path.basename(path))
+    return {
+        "count": len(imported),
+        "list_month": all_months[-1],
+        "list_months": all_months,
+        "imported_at": stamp,
+    }
+
+
+def newpart_status(conn):
+    """当前库里的新品清单：条数 / 清单月份 / 最近导入时间。"""
+    ensure_schema(conn)
+    row = conn.execute(
+        "SELECT COUNT(*) AS c, MAX(list_month) AS month FROM pms_newpart"
+    ).fetchone()
+    months = [
+        r["list_month"]
+        for r in conn.execute(
+            "SELECT DISTINCT list_month FROM pms_newpart "
+            "WHERE list_month IS NOT NULL AND TRIM(list_month) <> '' ORDER BY list_month"
+        ).fetchall()
+    ]
+    count = int(row["c"] or 0) if row else 0
+    list_month = (
+        (row["month"] if row and row["month"] else "")
+        or meta(conn, "newpart_month")
+        or None
+    )
+    return {
+        "count": count,
+        "list_month": list_month,
+        "list_months": months,
+        "imported_at": meta(conn, "newpart_imported_at") or None,
+    }
 
 
 def _stamp(path):
@@ -588,9 +875,15 @@ def scan(conn, config, force=False, src_db=None):
     """检查是否有更新的导出，有则整表重灌。返回状态 dict。"""
     ensure_schema(conn)
     seed_dimensions(conn, src_db)
-    export_date, path = discover_latest(config)
-    if not export_date:
-        return {"skipped": True, "reason": "未找到 PMS 导出目录", "export_date": None, "changed": False}
+    picked = discover_source(config)
+    if not picked:
+        return {
+            "skipped": True,
+            "reason": "未找到派单监控表（Z 盘当天文件夹或本机上传）",
+            "export_date": None,
+            "changed": False,
+        }
+    export_date, path = picked["export_date"], picked["path"]
     stamp = _stamp(path)
     changed = stamp != meta(conn, "source_stamp", "")
     current = meta(conn, "export_date")
@@ -605,11 +898,14 @@ def scan(conn, config, force=False, src_db=None):
     seconds = (datetime.now() - started).total_seconds()
     set_meta(conn, "last_error", "")
     set_meta(conn, "source_stamp", stamp)
+    set_meta(conn, "source_kind", "upload" if picked["source"] == "upload" else "z")
     return {
         "skipped": False,
         "changed": changed,
         "export_date": export_date,
         "path": path,
+        "source": picked["source"],
+        "kind": picked["kind"],
         "lines": total,
         "seconds": round(seconds, 1),
     }

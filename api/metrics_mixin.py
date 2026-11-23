@@ -1,9 +1,15 @@
 # -*- coding: utf-8 -*-
 """指标监控：非新品拦截率 / 新品拦截率 / BO 订单七天满足率"""
 
+import os
+import tempfile
 import traceback
+import urllib.parse
+from datetime import date
 
-from api.runtime import CONFIG, ApiError, log_line
+from api.runtime import CONFIG, HUB, ApiError, log_line
+from backend.collect import pms_ingest
+from backend.core import db
 from backend.domain import metrics
 
 # PMS 走「半自动」：登录要人工验证码、服务端导出又是现算（很慢），
@@ -70,8 +76,8 @@ class MetricsMixin:
 
     # ---------------------------------------------------------- 重新计算（半自动）
     _SEMI_AUTO_HINT = (
-        "半自动模式：在 PMS 里导出《派单监控表.xlsx》，放到 %s 下（月目录或 11月NN日 日期子目录都行），"
-        "再点「重新计算」即可入库重算。"
+        "当天取数：把 PMS 导出的《派单监控表.xlsx》放进 Z 盘当天文件夹 %s\\<YYYY>年<M>月<M月D日>\\，"
+        "或直接点右上「上传派单监控表」；再点「重新计算」即可入库重算。"
     )
 
     def _pms_meta(self):
@@ -100,9 +106,16 @@ class MetricsMixin:
         hint = self._SEMI_AUTO_HINT % (root or "配置里的 pms_root")
         lines = report.get("lines") or after.get("line_count") or 0
         if report.get("skipped"):
-            message = "没有发现新的导出文件，仍按库内 %s 行计算（%s）" % (
+            loaded = after.get("export_date") or ""
+            tail = (
+                ""
+                if loaded == date.today().isoformat()
+                else "；今天的数据还没到（最近导出 %s）" % (loaded or "-")
+            )
+            message = "没有发现新的导出文件，仍按库内 %s 行计算（%s）%s" % (
                 after.get("line_count") or 0,
                 path or "PMS 目录",
+                tail,
             )
         elif picked:
             message = "已按新导出重算：%s 行（导出日 %s，文件 %s）" % (
@@ -129,6 +142,97 @@ class MetricsMixin:
             }
         )
         return self.json_out(payload)
+
+    # ---------------------------------------------------------- 页面直传
+
+    def api_metrics_pms_upload(self, _match, _query):
+        """上传当天《派单监控表.xlsx》：只存服务器本机 data/pms_upload，再重算。"""
+        self.require("action.metrics.pms_upload")
+        raw = self.read_body(limit=64 * 1024 * 1024)
+        try:
+            path = pms_ingest.save_upload(CONFIG, raw)
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        try:
+            report = metrics.scan(self.conn, CONFIG, force=True)
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(500, "上传已保存但入库失败：%s" % exc)
+        lines = report.get("lines") or 0
+        db.audit(
+            self.conn,
+            self.user,
+            self.client_ip(),
+            "metrics.pms.upload",
+            "",
+            "path=%s lines=%s" % (path, lines),
+        )
+        HUB.broadcast(db.get_version(self.conn))
+        log_line("PMS 页面上传：%s 行（导出日 %s）" % (lines, report.get("export_date")))
+        self.json_out(
+            {
+                "ok": True,
+                "lines": lines,
+                "export_date": report.get("export_date"),
+                "source_file": pms_ingest.meta(self.conn, "source_file"),
+                "changed": bool(report.get("changed")),
+                "message": "已上传并重算：%s 行（导出日 %s）"
+                % (lines, report.get("export_date") or ""),
+            }
+        )
+
+    def api_metrics_newpart_import(self, _match, _query):
+        """上传新品明细 CSV/XLSX：整表替换清单并记清单月份。"""
+        self.require("action.metrics.newpart_import")
+        raw = self.read_body(limit=32 * 1024 * 1024)
+        if not raw:
+            raise ApiError(400, "没有内容")
+        suffix = ".xlsx" if raw[:4] == b"PK\x03\x04" else ".csv"
+        tmp = tempfile.NamedTemporaryFile(prefix="pms_newpart_", suffix=suffix, delete=False)
+        try:
+            tmp.write(raw)
+            tmp.close()
+            try:
+                result = pms_ingest.import_newpart(self.conn, tmp.name)
+            except ValueError as exc:
+                raise ApiError(400, "新品清单导入失败：%s" % exc)
+        finally:
+            try:
+                os.remove(tmp.name)
+            except OSError:
+                pass
+        metrics.ensure_view(self.conn)
+        db.audit(
+            self.conn,
+            self.user,
+            self.client_ip(),
+            "metrics.newpart.import",
+            "",
+            "count=%s month=%s" % (result.get("count"), result.get("list_month")),
+        )
+        HUB.broadcast(db.get_version(self.conn))
+        log_line(
+            "新品清单导入：%s 条（清单月份 %s）" % (result.get("count"), result.get("list_month"))
+        )
+        self.json_out({"ok": True, **result})
+
+    def api_metrics_newpart_template(self, _match, _query):
+        """下载新品明细 CSV 模板（带示例行与当月）。"""
+        self.require("page.metrics")
+        month = date.today().strftime("%Y-%m")
+        body = (
+            "\ufeff备件编码,备件名称,清单月份\n"
+            "C857F210714-0190,进水管总成,%s\n" % month
+        ).encode("utf-8")
+        filename = "新品明细模板.csv"
+        self._send(
+            200,
+            body,
+            "text/csv; charset=utf-8",
+            {
+                "Content-Disposition": "attachment; filename*=UTF-8''%s"
+                % urllib.parse.quote(filename)
+            },
+        )
 
     # ---------------------------------------------------------- 经销商负责人
     _DEALER_UNIVERSE = (

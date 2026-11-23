@@ -50,6 +50,8 @@ PERMISSIONS = [
     ("action.alerts.manage", "动作", "预警规则与负责人", "配线路截止时间、指定负责人"),
     ("action.screen.config", "动作", "大屏配置", "配大屏轮播清单与间隔"),
     ("action.scan", "动作", "立即扫描数据源", "手动触发数据重新导入"),
+    ("action.metrics.pms_upload", "动作", "上传派单监控表", "上传 PMS 导出的《派单监控表.xlsx》，只存服务器本机 data/pms_upload"),
+    ("action.metrics.newpart_import", "动作", "导入新品明细", "上传新品明细 CSV/XLSX，整表替换新品清单并记清单月份"),
     ("action.parts.import", "动作", "导入备件主数据", "导入备件主数据（调拨价），用于收货/上架金额换算"),
     ("action.dealers.manage", "动作", "维护经销商映射", "导入/编辑 全称-简称-区域-线路"),
     ("action.dashboard.edit", "动作", "编辑看板布局", "拖拽、增删、配置组件"),

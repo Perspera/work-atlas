@@ -128,4 +128,7 @@ ROUTES = [
             ("PUT", r"^/api/metrics/dealers$", "api_metrics_dealer_save"),
             ("PUT", r"^/api/metrics/dealers/bulk$", "api_metrics_dealer_bulk"),
             ("POST", r"^/api/metrics/download$", "api_metrics_download"),
+            ("POST", r"^/api/metrics/pms/upload$", "api_metrics_pms_upload"),
+            ("POST", r"^/api/metrics/newpart/import$", "api_metrics_newpart_import"),
+            ("GET", r"^/api/metrics/newpart/template$", "api_metrics_newpart_template"),
 ]

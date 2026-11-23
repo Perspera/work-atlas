@@ -407,11 +407,19 @@ def summary(conn, config=None):
         ).fetchone()["c"]
     )
 
+    export_date = pms_ingest.meta(conn, "export_date")
+    today = datetime.now().strftime("%Y-%m-%d")
+    list_status = pms_ingest.newpart_status(conn)
+    list_stale = bool(list_status["list_month"]) and list_status["list_month"] != day[:7]
+
     return {
         "ready": True,
         "data_date": day,
+        "today": today,
+        "is_today": bool(export_date) and export_date == today,
         "month": day[:7],
-        "export_date": pms_ingest.meta(conn, "export_date"),
+        "export_date": export_date,
+        "source_kind": pms_ingest.meta(conn, "source_kind") or "",
         "source_file": pms_ingest.meta(conn, "source_file"),
         "pms_root": (config or {}).get("pms_root") or "",
         "loaded_at": pms_ingest.meta(conn, "loaded_at"),
@@ -439,6 +447,11 @@ def summary(conn, config=None):
             "diff": gap_diff(new_numer, new_denom, TARGET_NEW),
             "ci_low": new_lo,
             "ci_high": new_hi,
+            "list_month": list_status["list_month"],
+            "list_months": list_status["list_months"],
+            "list_count": list_status["count"],
+            "imported_at": list_status["imported_at"],
+            "stale": list_stale,
         },
         "bo": {
             "numer": bo_numer,

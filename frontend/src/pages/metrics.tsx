@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { num, pct } from "../lib/format";
-import { useApp } from "../lib/store";
+import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
 
 /* ------------------------------------------------------------------ 类型 */
@@ -82,6 +82,9 @@ interface Summary {
   data_date: string;
   month: string;
   export_date: string | null;
+  today?: string;
+  is_today?: boolean;
+  source_kind?: string;
   source_file: string | null;
   pms_root?: string;
   loaded_at: string | null;
@@ -98,7 +101,13 @@ interface Summary {
     mix_diff: number;
     target: number;
   };
-  newpart: Pack;
+  newpart: Pack & {
+    list_month?: string | null;
+    list_months?: string[];
+    list_count?: number;
+    imported_at?: string | null;
+    stale?: boolean;
+  };
   bo: Pack & { mature_until: string };
   daily: DailyRow[];
   owners: OwnerRow[];
@@ -149,13 +158,19 @@ function diffText(value: number | null | undefined) {
   return v === 0 ? "0" : v > 0 ? `差 ${num(v)}` : `多 ${num(-v)}`;
 }
 
-function rateCell(rate: number | null, denom: number, target?: number, title?: string) {
+function rateCell(
+  rate: number | null,
+  denom: number,
+  target?: number,
+  title?: string,
+  dim?: boolean
+) {
   if (!denom) return <td className="num muted">-</td>;
   if (rate === null) return <td className="num muted">-</td>;
-  const bad = target !== undefined && rate < target;
+  const bad = !dim && target !== undefined && rate < target;
   return (
     <td
-      className={"num" + (bad ? " danger-fill" : "")}
+      className={"num" + (dim ? " muted" : "") + (bad ? " danger-fill" : "")}
       title={bad && target !== undefined ? `低于目标 ${pct(target, 1)}` : title}
     >
       {pct(rate, 2)}
@@ -174,7 +189,12 @@ function sumRate(hqNumer: number, kcNumer: number, hqDenom: number, kcDenom: num
 
 export default function MetricsPage() {
   const toast = useApp((state) => state.toast);
+  const me = useApp((state) => state.me);
   const [scanning, setScanning] = useState(false);
+  const pmsRef = useRef<HTMLInputElement>(null);
+  const newpartRef = useRef<HTMLInputElement>(null);
+  const [uploadingPms, setUploadingPms] = useState(false);
+  const [importingNewpart, setImportingNewpart] = useState(false);
   // 支持 /metrics?miss=1 深链直接打开未拦截明细（也方便自动化截图核对）
   const [detail, setDetail] = useState<{ owner?: string; miss: boolean } | null>(() => {
     const search = new URLSearchParams(window.location.search);
@@ -194,6 +214,44 @@ export default function MetricsPage() {
   });
 
   const data = summary.data;
+
+  const uploadPms = async (file: File) => {
+    setUploadingPms(true);
+    try {
+      const result = await api<{ lines?: number; export_date?: string; message?: string }>(
+        "/api/metrics/pms/upload",
+        { method: "POST", rawBody: file }
+      );
+      toast(
+        `已上传并重算：${num(result.lines || 0)} 行（导出日 ${result.export_date || "-"}）`
+      );
+      await summary.refetch();
+    } catch (err) {
+      toast((err as Error).message || "上传失败", "err");
+    } finally {
+      setUploadingPms(false);
+      if (pmsRef.current) pmsRef.current.value = "";
+    }
+  };
+
+  const importNewpart = async (file: File) => {
+    setImportingNewpart(true);
+    try {
+      const result = await api<{ count?: number; list_month?: string }>(
+        "/api/metrics/newpart/import",
+        { method: "POST", rawBody: file }
+      );
+      toast(
+        `新品清单已更新：${num(result.count || 0)} 条（清单月份 ${result.list_month || "-"}）`
+      );
+      await summary.refetch();
+    } catch (err) {
+      toast((err as Error).message || "新品清单导入失败", "err");
+    } finally {
+      setImportingNewpart(false);
+      if (newpartRef.current) newpartRef.current.value = "";
+    }
+  };
 
   const rescan = async () => {
     setScanning(true);
@@ -238,6 +296,48 @@ export default function MetricsPage() {
       <button className="btn" onClick={() => setMapping(true)}>
         负责人映射
       </button>
+      {me && hasPerm(me, "action.metrics.newpart_import") && (
+        <>
+          <input
+            ref={newpartRef}
+            type="file"
+            accept=".xlsx,.xlsm,.csv"
+            style={{ display: "none" }}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void importNewpart(file);
+            }}
+          />
+          <button
+            className="btn"
+            onClick={() => newpartRef.current?.click()}
+            disabled={importingNewpart}
+          >
+            {importingNewpart ? "导入中…" : "导入新品清单"}
+          </button>
+        </>
+      )}
+      {me && hasPerm(me, "action.metrics.pms_upload") && (
+        <>
+          <input
+            ref={pmsRef}
+            type="file"
+            accept=".xlsx"
+            style={{ display: "none" }}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void uploadPms(file);
+            }}
+          />
+          <button
+            className="btn"
+            onClick={() => pmsRef.current?.click()}
+            disabled={uploadingPms}
+          >
+            {uploadingPms ? "上传中…" : "上传派单监控表"}
+          </button>
+        </>
+      )}
       <button className="btn" onClick={() => void rescan()} disabled={scanning}>
         {scanning ? "计算中…" : "重新计算"}
       </button>
@@ -273,9 +373,14 @@ export default function MetricsPage() {
     const m = /^(\d{4})-(\d{2})$/.exec(data.month || "");
     return m ? `${m[1]}年${Number(m[2])}月` : "yyyy年M月";
   })();
+  const todayDir = (() => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data.today || "");
+    return m ? `${Number(m[2])}月${Number(m[3])}日` : "M月D日";
+  })();
   const regularOk = (regular.mix_rate ?? 0) >= regular.target;
   const newOk = (newpart.rate ?? 0) >= newpart.target;
   const boOk = (bo.rate ?? 0) >= bo.target;
+  const newPartBad = Boolean(newpart.stale) || !newpart.list_count;
 
   const totals = data.daily.reduce(
     (acc, row) => {
@@ -333,16 +438,25 @@ export default function MetricsPage() {
         />
         <Kpi
           label="新品拦截率"
-          value={pct(newpart.rate, 2)}
+          value={
+            newPartBad ? (
+              <span className="muted">{pct(newpart.rate, 2)}</span>
+            ) : (
+              pct(newpart.rate, 2)
+            )
+          }
           sub={
             <>
               目标 {pct(newpart.target, 1)} · {diffText(newpart.diff)} 行　
               <span className="muted">
                 （{num(newpart.numer)} / {num(newpart.denom)}）
               </span>
+              　<span className="muted">
+                清单 {newpart.list_month || "-"}（{num(newpart.list_count || 0)} 种）
+              </span>
             </>
           }
-          warn={!newOk}
+          warn={!newPartBad && !newOk}
         />
         <Kpi
           label="BO 订单七天满足率"
@@ -369,13 +483,56 @@ export default function MetricsPage() {
         />
       </KpiBand>
 
+      {!data.is_today && (
+        <div className="banner warn">
+          <span>
+            今天（{data.today || "-"}）的派单监控表还没到，当前显示 {data.export_date || "-"} 的导出数据。
+          </span>
+          {me && hasPerm(me, "action.metrics.pms_upload") && (
+            <button
+              className="btn btn-sm"
+              onClick={() => pmsRef.current?.click()}
+              disabled={uploadingPms}
+            >
+              {uploadingPms ? "上传中…" : "上传今天的表"}
+            </button>
+          )}
+        </div>
+      )}
+
+      {newPartBad && (
+        <div className="banner warn">
+          <span>
+            {newpart.list_count
+              ? `新品清单停在 ${
+                  newpart.list_month || "-"
+                }，与数据月 ${data.month} 不一致，新品相关数据已置灰。`
+              : "还没有导入新品清单，新品相关数据已置灰。"}
+          </span>
+          {me && hasPerm(me, "action.metrics.newpart_import") && (
+            <button
+              className="btn btn-sm"
+              onClick={() => newpartRef.current?.click()}
+              disabled={importingNewpart}
+            >
+              {importingNewpart ? "导入中…" : "导入新品清单"}
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="muted" style={{ margin: "-4px 2px 12px", lineHeight: 1.75 }}>
-        半自动取数：在 PMS 里导出《派单监控表.xlsx》→ 放到{" "}
+        当天取数：把 PMS 导出的《派单监控表.xlsx》放进 Z 盘当天文件夹{" "}
         <code>
-          {data.pms_root || "配置里的 pms_root"}\{monthDir}\
+          {`${data.pms_root || "配置里的 pms_root"}\\${monthDir}\\${todayDir}\\`}
         </code>
-        （直接放月目录，或放 <code>11月NN日</code> 这样的日期子目录都行）→ 点右上「重新计算」入库。
+        ，或点右上「上传派单监控表」（只存服务器本机，不写 Z 盘）→ 点「重新计算」入库。
         当前数据源：<code>{data.source_file || "-"}</code>
+        {data.source_kind === "upload"
+          ? "（本机上传）"
+          : data.source_kind === "z"
+          ? "（Z 盘）"
+          : ""}
       </div>
 
       <Panel
@@ -413,14 +570,24 @@ export default function MetricsPage() {
                   ) : (
                     rateCell(row.f_hit / row.e_denom, row.e_denom, regular.target)
                   )}
-                  <td className="num">{num(row.new_denom)}</td>
-                  <td className="num">{num(row.new_hit)}</td>
+                  <td className={"num" + (newPartBad ? " muted" : "")}>
+                    {num(row.new_denom)}
+                  </td>
+                  <td className={"num" + (newPartBad ? " muted" : "")}>
+                    {num(row.new_hit)}
+                  </td>
                   {row.new_denom < 30 ? (
                     <td className="num muted" title="分母 < 30，不参与达标判定">
                       样本不足
                     </td>
                   ) : (
-                    rateCell(row.new_hit / row.new_denom, row.new_denom, newpart.target)
+                    rateCell(
+                      row.new_hit / row.new_denom,
+                      row.new_denom,
+                      newpart.target,
+                      undefined,
+                      newPartBad
+                    )
                   )}
                   <td className="num">{num(row.bo_denom)}</td>
                   <td className="num">{num(row.bo_hit)}</td>
@@ -498,9 +665,13 @@ export default function MetricsPage() {
                     <td className="num">{num(row.kc_numer)}</td>
                     {rateCell(row.kc_rate, row.kc_denom, regular.target)}
                     {rateCell(sum.rate, sum.denom, regular.target)}
-                    <td className="num">{num(row.new_denom)}</td>
-                    <td className="num">{num(row.new_numer)}</td>
-                    {rateCell(row.new_rate, row.new_denom, newpart.target)}
+                    <td className={"num" + (newPartBad ? " muted" : "")}>
+                      {num(row.new_denom)}
+                    </td>
+                    <td className={"num" + (newPartBad ? " muted" : "")}>
+                      {num(row.new_numer)}
+                    </td>
+                    {rateCell(row.new_rate, row.new_denom, newpart.target, undefined, newPartBad)}
                     {row.mature ? (
                       <>
                         <td className="num">{num(row.bo_denom)}</td>
@@ -532,9 +703,13 @@ export default function MetricsPage() {
                   totals.hq_denom + totals.kc_denom,
                   regular.target
                 )}
-                <td className="num">{num(totals.new_denom)}</td>
-                <td className="num">{num(totals.new_numer)}</td>
-                {rateCell(newpart.rate, newpart.denom, newpart.target)}
+                <td className={"num" + (newPartBad ? " muted" : "")}>
+                  {num(totals.new_denom)}
+                </td>
+                <td className={"num" + (newPartBad ? " muted" : "")}>
+                  {num(totals.new_numer)}
+                </td>
+                {rateCell(newpart.rate, newpart.denom, newpart.target, undefined, newPartBad)}
                 <td className="num">{num(totals.bo_denom)}</td>
                 <td className="num">{num(totals.bo_numer)}</td>
                 {rateCell(bo.rate, bo.denom, bo.target)}
@@ -640,6 +815,10 @@ export default function MetricsPage() {
             <li>
               <b>新品拦截率</b>：同样的分母口径但只取新品明细命中的件号，分子要求「本地配送中心满足 +
               数量一致 + 1 天内」，目标 {pct(newpart.target, 1)}。
+            </li>
+            <li>
+              <b>新品清单维护</b>：每期在新品明细里维护一次（右上「导入新品清单」，CSV/XLSX 均可，整表替换）。
+              清单月份与数据月不一致时，新品相关数值整体置灰并提示，避免旧清单被当成当月口径。
             </li>
             <li>
               <b>BO 订单七天满足率</b>：分母 = 跨日订单（销售时间 − 提交日期 &gt; 1 天）且满足方式不是中心库、

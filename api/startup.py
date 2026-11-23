@@ -453,6 +453,8 @@ def ensure_page_layouts_v12(conn):
 NEW_PERMISSION_GRANTS = (
     ("action.labor.remark", "action.labor.adjust"),
     ("action.parts.import", "action.scan"),
+    ("action.metrics.pms_upload", "action.scan"),
+    ("action.metrics.newpart_import", "action.scan"),
     # 指标监控页：已能看看板总台的人，一并看到指标监控
     ("page.metrics", "page.dashboard"),
 )
