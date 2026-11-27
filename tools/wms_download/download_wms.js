@@ -231,24 +231,59 @@ function resolveTasks(config, taskId) {
   return enabled;
 }
 
-function singleInstanceLock() {
-  const lock = path.join(ROOT, '.wms_download.lock');
-  if (fs.existsSync(lock)) {
-    const pid = Number(fs.readFileSync(lock, 'utf8').trim());
-    if (pid) {
-      try {
-        process.kill(pid, 0);
-        fail(`已有下载任务在运行（PID ${pid}）`, 2);
-      } catch (error) {
-        if (error.exitCode) throw error;
-        // 进程已退出，允许接管
-      }
-    }
+function lockPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
   }
-  fs.writeFileSync(lock, String(process.pid), 'utf8');
-  return () => {
-    try { fs.unlinkSync(lock); } catch (_) { /* ignore */ }
-  };
+}
+
+async function singleInstanceLock(waitMs = 5 * 60 * 1000) {
+  const lock = path.join(ROOT, '.wms_download.lock');
+  const deadline = Date.now() + Math.max(0, waitMs);
+  let announced = false;
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, 'wx');
+      try {
+        fs.writeSync(fd, String(process.pid));
+      } finally {
+        fs.closeSync(fd);
+      }
+      return () => {
+        try { fs.unlinkSync(lock); } catch (_) { /* ignore */ }
+      };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    let pid = 0;
+    try { pid = Number(fs.readFileSync(lock, 'utf8').trim()); } catch (_) { /* ignore */ }
+    if (!pid) {
+      // 可能是对方刚创建、还没写入 PID 的瞬间；超过 10 秒仍为空则视为残留锁。
+      let age = 0;
+      try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch (_) { /* ignore */ }
+      if (age > 10000) {
+        try { fs.unlinkSync(lock); } catch (_) { /* ignore */ }
+        continue;
+      }
+      if (Date.now() >= deadline) fail('下载锁内容异常，等待超时', 2);
+      await sleep(500);
+      continue;
+    }
+    if (!lockPidAlive(pid)) {
+      // 持有锁的进程已退出，接管这把锁。
+      try { fs.unlinkSync(lock); } catch (_) { /* ignore */ }
+      continue;
+    }
+    if (!announced) {
+      log(`已有下载任务在运行（PID ${pid}），等待其结束后继续（最多 ${Math.round(waitMs / 1000)} 秒）`);
+      announced = true;
+    }
+    if (Date.now() >= deadline) fail(`已有下载任务在运行（PID ${pid}），等待超时`, 2);
+    await sleep(3000);
+  }
 }
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
@@ -1107,7 +1142,7 @@ async function main() {
     return sync.synced || sync.skipped ? 0 : 1;
   }
   const tasks = resolveTasks(config, args.task);
-  const release = singleInstanceLock();
+  const release = await singleInstanceLock();
   let overall = 0;
   try {
     for (const task of tasks) {
