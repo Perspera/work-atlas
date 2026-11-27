@@ -5,10 +5,9 @@
   "dateFormat": "YYYY-MM-DD",
   "timezone": "Asia/Shanghai",
   "headless": true,
-  "chromePath": "C:\\Users\\Administrator\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
   "nodePath": "F:\\APP\\dev_env\\Node.js\\node.exe",
-  "puppeteerPath": "C:\\Users\\Administrator\\.dsh\\profiles\\desktop\\node_modules\\puppeteer-core",
-  "pythonPath": "C:\\Users\\Administrator\\.dsh\\dsh-runtimes\\dsh-primary-runtime\\dependencies\\python\\python.exe",
+  "puppeteerPath": "D:\\newapp\\projects\\work-atlas\\tools\\wms_download\\node_modules\\puppeteer-core",
+  "pythonPath": "F:\\APP\\dev_env\\Python\\python.exe",
   "logDir": "logs",
   "downloadDir": "downloads/tmp",
   "deliverDir": "Z:\\单据登记\\测试",
@@ -89,7 +88,7 @@
     {
       "id": "today",
       "name": "今日出库节点",
-      "enabled": false,
+      "enabled": true,
       "namePrefix": "",
       "page": {
         "menuItemText": "出库流程节点时间跟踪",
@@ -131,6 +130,8 @@
       "dateMode": "today",
       "fixedDate": "2026-11-14",
       "relativeDays": 0,
+      "rangeStartDays": -3,
+      "rangeEndDays": 1,
       "schedule": {
         "mode": "interval",
         "intervalMinutes": 10,
@@ -144,7 +145,7 @@
     {
       "id": "task-2",
       "name": "昨日出库节点",
-      "enabled": false,
+      "enabled": true,
       "namePrefix": "",
       "page": {
         "menuItemText": "出库流程节点时间跟踪",
@@ -186,6 +187,8 @@
       "dateMode": "yesterday",
       "fixedDate": "2026-11-14",
       "relativeDays": 0,
+      "rangeStartDays": -3,
+      "rangeEndDays": 1,
       "schedule": {
         "mode": "interval",
         "intervalMinutes": 10,
@@ -241,17 +244,21 @@
         "preSteps": []
       },
       "dateMode": "range",
-      "fixedDate": "",
+      "fixedDate": "2026-11-14",
       "relativeDays": 0,
+      "rangeStartDays": -3,
+      "rangeEndDays": 1,
       "schedule": {
         "mode": "interval",
         "intervalMinutes": 30,
         "startTime": "08:00",
         "endTime": "21:00",
-        "times": []
-      },
-      "rangeStartDays": -3,
-      "rangeEndDays": 1
+        "times": [
+          "08:30"
+        ]
+      }
     }
-  ]
+  ],
+  "rangeStartDays": -3,
+  "rangeEndDays": 1
 }
