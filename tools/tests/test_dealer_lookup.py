@@ -122,6 +122,39 @@ def main():
         handler.api_dealers_import(None, {})
         check("CSV 导入后查找表即时更新", {"E经销商", "E简称"} <= keys(conn), sorted(keys(conn)))
         check("CSV 导入返回成功", bool(handler.out) and handler.out.get("ok") is True, handler.out)
+
+        # 6) 修改已有映射：查找表换新值、旧简称消失
+        handler.body = {
+            "full_name": "D经销商", "short_name": "D新简称",
+            "region": "华北二区", "route": "线路D2",
+        }
+        handler.api_dealer_save(None, {})
+        check("修改已有映射后查找表更新", {"D经销商", "D新简称"} <= keys(conn)
+              and "D简称" not in keys(conn), sorted(keys(conn)))
+
+        # 7) 全部映射列表：搜索命中并返回更新后的值
+        handler.api_dealers(None, {"q": ["D新"], "page": ["1"], "size": ["50"]})
+        out = handler.out or {}
+        rows = out.get("rows") or []
+        check("全部映射搜索返回更新后的值",
+              bool(rows) and rows[0]["short_name"] == "D新简称" and rows[0]["route"] == "线路D2",
+              out)
+        check("全部映射分页字段", out.get("total") == 1 and out.get("page") == 1, out)
+
+        # 8) Excel 只带两列导入已有经销商：空区域/线路保持原值
+        ingest._import_dealer_rows(
+            conn,
+            [["全称", "简称"], ["E经销商", "E新简称"]],
+            0,
+            {"full_name": 0, "short_name": 1},
+        )
+        row = conn.execute(
+            "SELECT short_name, region, route FROM dealer_map WHERE full_name='E经销商'"
+        ).fetchone()
+        check("Excel 导入空列不清空区域/线路",
+              bool(row) and row["short_name"] == "E新简称"
+              and row["region"] == "西南" and row["route"] == "线路E",
+              dict(row) if row else None)
     finally:
         conn.close()
         data_mixin.HUB = original_hub

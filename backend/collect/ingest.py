@@ -945,26 +945,43 @@ def _save_file_row(conn, path, size, mtime, kind, rows, status, error, existing,
 
 # ---------------------------------------------------------------- 经销商映射
 def _import_dealer_rows(conn, rows, header_idx, mapping):
-    """把经销商映射行写入 dealer_map，返回占位列表（长度=条数）。"""
+    """把经销商映射行写入 dealer_map，返回占位列表（长度=条数）。
+
+    已存在的经销商只覆盖非空字段：空单元格保持原值（简称空时保留原简称，
+    区域/线路空时保留原值），与 CSV 导入路径及 README 的口径一致。
+    """
     now = db.now_str()
     count = 0
     for row in rows[header_idx + 1 :]:
         full = text(row_get(row, mapping, "full_name"))
         if not full:
             continue
-        conn.execute(
-            "INSERT INTO dealer_map(full_name, short_name, region, route, updated_at) "
-            "VALUES(?,?,?,?,?) ON CONFLICT(full_name) DO UPDATE SET "
-            "short_name=excluded.short_name, region=excluded.region, route=excluded.route, "
-            "updated_at=excluded.updated_at",
-            (
-                full,
-                text(row_get(row, mapping, "short_name")) or full,
-                text(row_get(row, mapping, "region")),
-                text(row_get(row, mapping, "route")),
-                now,
-            ),
-        )
+        short = text(row_get(row, mapping, "short_name"))
+        region = text(row_get(row, mapping, "region"))
+        route = text(row_get(row, mapping, "route"))
+        existing = conn.execute(
+            "SELECT short_name, region, route FROM dealer_map WHERE full_name=?", (full,)
+        ).fetchone()
+        if existing:
+            new_short = short or existing["short_name"] or full
+            new_region = region or existing["region"]
+            new_route = route or existing["route"]
+            if (new_short, new_region, new_route) != (
+                existing["short_name"],
+                existing["region"],
+                existing["route"],
+            ):
+                conn.execute(
+                    "UPDATE dealer_map SET short_name=?, region=?, route=?, updated_at=? "
+                    "WHERE full_name=?",
+                    (new_short, new_region, new_route, now, full),
+                )
+        else:
+            conn.execute(
+                "INSERT INTO dealer_map(full_name, short_name, region, route, updated_at) "
+                "VALUES(?,?,?,?,?)",
+                (full, short or full, region or None, route or None, now),
+            )
         count += 1
     db.refresh_dealer_lookup(conn)
     return [None] * count

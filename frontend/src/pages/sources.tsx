@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 
-import { api, download } from "../lib/api";
+import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
+import DealerMapPanel from "../features/dealer-map";
 import WmsPanel from "../features/wms-download";
 import SourceArchives from "../features/source-archives";
 import { ZoneNamesPanel } from "../features/zone-names";
@@ -100,7 +101,7 @@ export default function SourcesPage() {
   const [fileGroup, setFileGroup] = useState(false);
   const [zoneOpen, setZoneOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const [unmappedOpen, setUnmappedOpen] = useState(false);
+  const [dealerMapOpen, setDealerMapOpen] = useState(false);
   const [partsBusy, setPartsBusy] = useState(false);
   const canPartsImport = hasPerm(me, "action.parts.import");
 
@@ -121,24 +122,6 @@ export default function SourcesPage() {
     },
     onError: (err) => toast((err as Error).message, "err"),
   });
-
-  // 与旧版一致：xlsx 以原始文件体上传；CSV 读成文本上传，后端按文件头自动分流。
-  const importDealers = async (file: File) => {
-    try {
-      const isCsv = /\.csv$/i.test(file.name);
-      const result = await api<{ count?: number; created?: number; updated?: number; skipped?: number }>(
-        "/api/dealers/import",
-        { method: "POST", rawBody: isCsv ? await file.text() : file },
-      );
-      toast(
-        `导入完成：新增 ${result.created ?? result.count ?? 0} / 更新 ${result.updated ?? 0} / 跳过 ${result.skipped ?? 0}`,
-        "ok",
-      );
-      void refetch();
-    } catch (error) {
-      toast((error as Error).message, "err");
-    }
-  };
 
   const parts = useQuery({
     queryKey: ["parts"],
@@ -215,8 +198,8 @@ export default function SourcesPage() {
               </div>
             )}
             <div className="toolbar" style={{ marginTop: 12, gap: 8 }}>
-              <button className="btn btn-sm btn-ghost" onClick={() => setUnmappedOpen(true)}>
-                未映射经销商 <Badge kind={data.unmapped_count > 0 ? "warn" : "ok"}>{num(data.unmapped_count)}</Badge>
+              <button className="btn btn-sm btn-ghost" onClick={() => setDealerMapOpen(true)}>
+                经销商映射 <Badge kind={data.unmapped_count > 0 ? "warn" : "ok"}>{num(data.unmapped_count)}</Badge>
               </button>
               <button className="btn btn-sm btn-ghost" onClick={() => setArchiveOpen(true)}>
                 已归档日期 <Badge>{num(data.archived_dates.length)}</Badge>
@@ -457,60 +440,19 @@ export default function SourcesPage() {
             </Modal>
           )}
 
-          {unmappedOpen && (
+          {dealerMapOpen && (
             <Modal
-              title="未映射经销商"
+              title="经销商映射"
               wide
-              onClose={() => setUnmappedOpen(false)}
-              footer={<button className="btn" onClick={() => setUnmappedOpen(false)}>关闭</button>}
+              onClose={() => setDealerMapOpen(false)}
+              footer={<button className="btn" onClick={() => setDealerMapOpen(false)}>关闭</button>}
             >
-              <div className="toolbar" style={{ marginBottom: 10, gap: 8 }}>
-                <span className="small muted">共 {num(data.unmapped_count)} 个，建议补全映射后单量分类才完整</span>
-                {canExportDealers && (
-                  <>
-                    <button className="btn btn-sm" onClick={() => download("/api/export/unmapped-dealers")}>
-                      导出未映射 Excel
-                    </button>
-                    <label className="btn btn-sm" style={{ cursor: "pointer" }}>
-                      批量导入更新
-                      <input
-                        type="file"
-                        accept=".csv,.xlsx,.xls"
-                        style={{ display: "none" }}
-                        onChange={(event) => {
-                          const file = event.target.files?.[0];
-                          event.target.value = "";
-                          if (file) void importDealers(file);
-                        }}
-                      />
-                    </label>
-                  </>
-                )}
-              </div>
-              {data.unmapped.length ? (
-                <div className="table-wrap" style={{ maxHeight: "55vh" }}>
-                  <table className="tbl">
-                    <thead>
-                      <tr>
-                        <th>经销商全称</th>
-                        <th className="num">行数</th>
-                        <th className="num">金额(万)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.unmapped.slice(0, 100).map((item) => (
-                        <tr key={item.full_name}>
-                          <td>{item.full_name}</td>
-                          <td className="num">{item.lines}</td>
-                          <td className="num">{item.amount === null ? "-" : num(item.amount, 2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <Empty text="所有经销商都已映射" />
-              )}
+              <DealerMapPanel
+                unmapped={data.unmapped}
+                unmappedCount={data.unmapped_count}
+                canManage={canExportDealers}
+                onChanged={() => void refetch()}
+              />
             </Modal>
           )}
 
