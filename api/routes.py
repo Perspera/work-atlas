@@ -44,6 +44,7 @@ ROUTES = [
             ("GET", r"^/api/export/order-groups$", "api_export_order_groups"),
             ("GET", r"^/api/dealers$", "api_dealers"),
             ("PUT", r"^/api/dealers$", "api_dealer_save"),
+            ("PUT", r"^/api/dealers/routes$", "api_dealer_routes_replace"),
             ("POST", r"^/api/dealers/import$", "api_dealers_import"),
             ("GET", r"^/api/dealers/unmapped$", "api_dealers_unmapped"),
             ("GET", r"^/api/parts$", "api_parts"),

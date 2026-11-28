@@ -4,7 +4,8 @@
 覆盖点：
 - 老库里的 dealer_lookup 视图在 ensure_views 时迁移为带主键的表；
 - 全称优先、简称兜底、简称重名按全称字典序取一条；
-- 三个写入入口（单个保存 / CSV 批量导入 / Excel 导入助手）都会即时刷新查找表。
+- 三个写入入口（单个保存 / CSV 批量导入 / Excel 导入助手）都会即时刷新查找表；
+- 线路整体替换按原线路精确匹配，只动 route 字段并刷新查找表。
 
 用法：
     python tools/tests/test_dealer_lookup.py
@@ -155,6 +156,33 @@ def main():
               bool(row) and row["short_name"] == "E新简称"
               and row["region"] == "西南" and row["route"] == "线路E",
               dict(row) if row else None)
+
+        # 9) 线路整体替换：只动 route，按原线路精确匹配
+        handler.body = {"from": "线路D2", "to": "线路D3"}
+        handler.api_dealer_routes_replace(None, {})
+        out = handler.out or {}
+        row = conn.execute(
+            "SELECT short_name, region, route FROM dealer_map WHERE full_name='D经销商'"
+        ).fetchone()
+        check("线路整体替换生效",
+              out.get("updated") == 1 and bool(row) and row["route"] == "线路D3"
+              and row["short_name"] == "D新简称" and row["region"] == "华北二区",
+              (out, dict(row) if row else None))
+        lookup = conn.execute("SELECT route FROM dealer_lookup WHERE key='D经销商'").fetchone()
+        check("线路替换后查找表更新", bool(lookup) and lookup["route"] == "线路D3",
+              dict(lookup) if lookup else None)
+        other = conn.execute("SELECT route FROM dealer_map WHERE full_name='E经销商'").fetchone()
+        check("线路替换不影响其它线路", bool(other) and other["route"] == "线路E",
+              dict(other) if other else None)
+        handler.body = {"from": "线路D2", "to": "线路D9"}
+        handler.api_dealer_routes_replace(None, {})
+        check("原线路已不存在时 updated=0", (handler.out or {}).get("updated") == 0, handler.out)
+        handler.body = {"from": "", "to": "线路X"}
+        try:
+            handler.api_dealer_routes_replace(None, {})
+            check("原线路为空时报错", False)
+        except Exception as exc:  # noqa: BLE001
+            check("原线路为空时报错", "原线路" in str(exc), str(exc))
     finally:
         conn.close()
         data_mixin.HUB = original_hub

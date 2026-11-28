@@ -71,6 +71,9 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
   });
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [routeFrom, setRouteFrom] = useState("");
+  const [routeTo, setRouteTo] = useState("");
+  const [replacing, setReplacing] = useState(false);
 
   const all = useQuery({
     queryKey: ["dealers", applied, page],
@@ -141,6 +144,34 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
       toast((error as Error).message, "err");
     } finally {
       setCreating(false);
+    }
+  };
+
+  const replaceRoute = async () => {
+    const from = routeFrom.trim();
+    const to = routeTo.trim();
+    if (!from || !to || from === to || replacing) return;
+    if (!window.confirm(`确定把所有线路为「${from}」的经销商改成「${to}」吗？`)) return;
+    setReplacing(true);
+    try {
+      const result = await api<{ updated: number }>("/api/dealers/routes", {
+        method: "PUT",
+        body: { from, to },
+      });
+      if (result.updated) {
+        toast(`已把 ${result.updated} 家经销商的线路改成「${to}」`, "ok");
+        setRouteFrom("");
+        setRouteTo("");
+        setDrafts({});
+        onChanged();
+        void all.refetch();
+      } else {
+        toast(`没有线路为「${from}」的经销商`, "err");
+      }
+    } catch (error) {
+      toast((error as Error).message, "err");
+    } finally {
+      setReplacing(false);
     }
   };
 
@@ -335,6 +366,37 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
             onClick={() => void createRow()}
           >
             {creating ? "添加中…" : "添加"}
+          </button>
+        </div>
+
+        <div className="toolbar" style={{ gap: 8 }}>
+          <span className="small muted">批量改线路：</span>
+          <input
+            className="input"
+            style={{ height: 30, width: 170 }}
+            placeholder="原线路，如 广州-外库线"
+            value={routeFrom}
+            onChange={(event) => setRouteFrom(event.target.value)}
+          />
+          <span className="small muted">→</span>
+          <input
+            className="input"
+            style={{ height: 30, width: 170 }}
+            placeholder="新线路，如 广州-拼车线"
+            value={routeTo}
+            onChange={(event) => setRouteTo(event.target.value)}
+          />
+          <button
+            className="btn btn-sm"
+            disabled={
+              !routeFrom.trim() ||
+              !routeTo.trim() ||
+              routeFrom.trim() === routeTo.trim() ||
+              replacing
+            }
+            onClick={() => void replaceRoute()}
+          >
+            {replacing ? "替换中…" : "全部替换"}
           </button>
         </div>
 

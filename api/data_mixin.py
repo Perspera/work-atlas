@@ -483,6 +483,33 @@ class DataMixin:
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
 
+    def api_dealer_routes_replace(self, _match, _query):
+        """把某个线路整体替换成新线路（按 route 精确匹配，只动 route 字段）。"""
+        self.require("action.dealers.manage")
+        body = self.read_json()
+        old = (body.get("from") or "").strip()
+        new = (body.get("to") or "").strip()
+        if not old:
+            raise ApiError(400, "缺少要替换的原线路")
+        if not new:
+            raise ApiError(400, "缺少替换后的新线路")
+        if old == new:
+            raise ApiError(400, "原线路与新线路相同")
+        cur = self.conn.execute(
+            "UPDATE dealer_map SET route=?, updated_at=? WHERE route=?",
+            (new, db.now_str(), old),
+        )
+        updated = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        db.audit(
+            self.conn, self.user, self.client_ip(), "dealer.route.replace", "",
+            json.dumps({"from": old, "to": new, "updated": updated}, ensure_ascii=False),
+        )
+        if updated:
+            db.refresh_dealer_lookup(self.conn)
+            db.bump_version(self.conn)
+            HUB.broadcast(db.get_version(self.conn))
+        self.json_out({"ok": True, "from": old, "to": new, "updated": updated})
+
     def api_dealers_import(self, _match, _query):
         self.require("action.dealers.manage")
         raw = self.read_body()
