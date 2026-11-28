@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 
 BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, BASE)
@@ -68,26 +68,34 @@ def main():
     picked = pms_ingest.discover_source(config, today="2026-11-20")
     check("月目录平铺文件按 mtime 取当天", picked and picked["path"] == flat and picked["export_date"] == "2026-11-20", str(picked))
 
-    # ---- 本机上传落盘 ----
+    # ---- 本机上传落盘（用真实今天，避免测试随日期过期） ----
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as zf:
         zf.writestr("xl/workbook.xml", "<workbook/>")
     raw = buffer.getvalue()
     check("xlsx 魔数通过", raw[:4] == b"PK\x03\x04")
-    target = pms_ingest.save_upload(config, raw, day="2026-11-22")
-    check("上传落盘到 upload 根当天目录",
-          target == os.path.join(uroot, "2026年", "11月", "11月22日", pms_ingest.TARGET_FILE), target)
+    today = date.today()
+    day = today.isoformat()
+    target = pms_ingest.save_upload(config, raw, day=day)
+    expected_target = os.path.join(
+        uroot,
+        "%04d年" % today.year,
+        "%d月" % today.month,
+        "%d月%d日" % (today.month, today.day),
+        pms_ingest.TARGET_FILE,
+    )
+    check("上传落盘到 upload 根当天目录", target == expected_target, target)
     check("上传后文件内容完整", open(target, "rb").read() == raw)
     try:
-        pms_ingest.save_upload(config, b"not-a-zip", day="2026-11-22")
+        pms_ingest.save_upload(config, b"not-a-zip", day=day)
         check("非 xlsx 被拒绝", False)
     except ValueError as exc:
         check("非 xlsx 被拒绝", "xlsx" in str(exc), str(exc))
 
-    old_dir = os.path.join(uroot, "2026年", "1月", "1月1日")
+    old_dir = os.path.join(uroot, "2020年", "1月", "1月1日")
     touch(os.path.join(old_dir, pms_ingest.TARGET_FILE))
     removed = pms_ingest.prune_uploads(config, keep_days=1)
-    check("超过保留期的上传被清理", removed == 1 and not os.path.isdir(old_dir), str(removed))
+    check("超过保留期的上传被清理", removed >= 1 and not os.path.isdir(old_dir), str(removed))
     check("当天的上传不被清理", os.path.isfile(target))
 
     # ---- 月份归一化 ----
