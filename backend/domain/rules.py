@@ -70,6 +70,10 @@ BASE_DAY = BASE_LINES.replace(
     "WHERE s.order_date = ?",
 )
 
+# 「系统订单」口径不统计的单据类型：缓发出库单是暂缓发货的意向单，
+# 属于后续作业，不计入当日订单量/金额、待组波与登记覆盖率。
+EXCLUDED_DOC_TYPES = ("缓发出库单",)
+
 DIM_EXPR = {
     "route": "route",
     "zone": "zone",
@@ -217,11 +221,20 @@ def lines_sql(conn, biz_date, user_id=None, filters=None, include_excluded=False
 
 
 def day_lines_sql(conn, biz_date, user_id=None, filters=None, include_excluded=True):
-    """当日全量口径（不按波次登记过滤，按订单日期），用于"今日订单量/漏登记"。"""
+    """当日全量口径（不按波次登记过滤，按订单日期），用于"今日订单量/漏登记"。
+
+    缓发出库单不计入系统订单：它只是暂缓发货，不应算进当天的订单量/金额和待组波。
+    """
     params = [biz_date, biz_date, biz_date]
     conds = ["f.order_date = ?"]
     params.append(biz_date)
     conds.extend(_scope_conds(conn, user_id, filters, params, include_excluded))
+    if EXCLUDED_DOC_TYPES:
+        conds.append(
+            "COALESCE(f.doc_type, '') NOT IN (%s)"
+            % ", ".join("?" * len(EXCLUDED_DOC_TYPES))
+        )
+        params.extend(EXCLUDED_DOC_TYPES)
     sql = "SELECT f.* FROM (%s) f WHERE " % BASE_DAY + " AND ".join(conds)
     return sql, params
 

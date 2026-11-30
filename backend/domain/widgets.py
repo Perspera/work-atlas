@@ -347,7 +347,7 @@ DATASET_UI = {
         "filters": [],
     },
     "coverage": {
-        "group": "订单与波次", "desc": "今日订单量、已登记/待组波的行数与金额，以及登记覆盖率",
+        "group": "订单与波次", "desc": "今日订单量、已登记/待组波的行数与金额，以及登记覆盖率（系统订单不含缓发出库单）",
         "supports": ["kpi", "bar", "line", "pie", "table"],
         "default_dimension": "route", "default_metrics": ["coverage_rate"],
         "filters": ["route", "zone", "region", "doc_type"],
@@ -432,11 +432,11 @@ DATASET_UI = {
 
 # 模板库：每个模板都是完整、可用的 spec，供“添加组件”直接使用。
 PRESETS = [
-    {"key": "kpi-orders-lines", "group": "今日总览", "title": "今日订单量（行）", "desc": "订单日期=业务日的全部行数",
+    {"key": "kpi-orders-lines", "group": "今日总览", "title": "今日订单量（行）", "desc": "订单日期=业务日的全部行数（不含缓发出库单）",
      "type": "kpi", "spec": {"dataset": "coverage", "metrics": ["rows"]}, "w": 2, "h": 3},
-    {"key": "kpi-orders-amount", "group": "今日总览", "title": "今日订单金额", "desc": "订单日期=业务日的全部金额（万元）",
+    {"key": "kpi-orders-amount", "group": "今日总览", "title": "今日订单金额", "desc": "订单日期=业务日的全部金额（万元，不含缓发出库单）",
      "type": "kpi", "spec": {"dataset": "coverage", "metrics": ["amount"]}, "w": 2, "h": 3},
-    {"key": "kpi-coverage-rate", "group": "今日总览", "title": "登记覆盖率", "desc": "今日订单中已登记波次的比例",
+    {"key": "kpi-coverage-rate", "group": "今日总览", "title": "登记覆盖率", "desc": "今日订单中已登记波次的比例（不含缓发出库单）",
      "type": "kpi", "spec": {"dataset": "coverage", "metrics": ["coverage_rate"]}, "w": 2, "h": 3},
     {"key": "kpi-picked-rate", "group": "作业进度", "title": "拣货完成率", "desc": "已拣行数 ÷ 已登记行数",
      "type": "kpi", "spec": {"dataset": "orders", "metrics": ["picked_rate"]}, "w": 2, "h": 3},
