@@ -397,7 +397,7 @@ function LinesTab({
   onOverride: (line: any) => void;
 }) {
   const [q, setQ] = useState("");
-  const [only, setOnly] = useState(false);
+  const [only, setOnly] = useState(true);
   const [page, setPage] = useState(1);
   const lines = useQuery({
     queryKey: ["plan", "lines", run.id, q, only, page],
