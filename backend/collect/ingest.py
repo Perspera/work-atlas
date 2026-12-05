@@ -1141,7 +1141,12 @@ def iter_part_master(path):
 
 
 def import_part_master(conn, path, progress=None):
-    """导入备件主数据（upsert by sku）。progress(dict) 用于前端轮询进度。"""
+    """导入备件主数据（upsert by sku）。progress(dict) 用于前端轮询进度。
+
+    两处防「database is locked」：
+    - 与后台扫描串行化（共用 _SCAN_LOCK），避免同进程两个长写入互抢写锁；
+    - 每 2000 行一个显式事务，撞上锁由 db.retry_locked 退避重试。
+    """
     now = db.now_str()
     imported = 0
     skipped = 0
@@ -1150,26 +1155,37 @@ def import_part_master(conn, path, progress=None):
     def flush():
         if not buffer:
             return
-        conn.executemany(PART_UPSERT, buffer)
-        conn.commit()
+        batch = list(buffer)
+
+        def _write():
+            with db.transaction(conn):
+                conn.executemany(PART_UPSERT, batch)
+
+        db.retry_locked(_write, label="备件导入")
         buffer.clear()
 
-    for item in iter_part_master(path):
-        price = item.get("price")
-        if price is None or price < 0:
-            skipped += 1
-            continue
-        buffer.append((item["sku"], item.get("part_name"), float(price), now))
-        imported += 1
-        if len(buffer) >= 2000:
-            flush()
-            if progress:
-                progress({"imported": imported, "skipped": skipped})
-    flush()
-    if progress:
-        progress({"imported": imported, "skipped": skipped})
-    total = conn.execute("SELECT COUNT(*) AS n FROM part_master").fetchone()["n"]
-    return {"imported": imported, "skipped": skipped, "total_skus": int(total or 0)}
+    acquired = _SCAN_LOCK.acquire(timeout=300)
+    if not acquired:
+        raise db.DatabaseBusy("备件导入等待后台扫描结束超过 300 秒，请稍后重试")
+    try:
+        for item in iter_part_master(path):
+            price = item.get("price")
+            if price is None or price < 0:
+                skipped += 1
+                continue
+            buffer.append((item["sku"], item.get("part_name"), float(price), now))
+            imported += 1
+            if len(buffer) >= 2000:
+                flush()
+                if progress:
+                    progress({"imported": imported, "skipped": skipped})
+        flush()
+        if progress:
+            progress({"imported": imported, "skipped": skipped})
+        total = conn.execute("SELECT COUNT(*) AS n FROM part_master").fetchone()["n"]
+        return {"imported": imported, "skipped": skipped, "total_skus": int(total or 0)}
+    finally:
+        _SCAN_LOCK.release()
 
 
 # ---------------------------------------------------------------- CLI

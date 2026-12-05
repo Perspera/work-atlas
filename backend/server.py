@@ -658,6 +658,13 @@ def main(argv):
 
     db.init_db()
     conn = db.connect()
+    # 把日志注入 backend（backend 不反向依赖 api 层），并收敛异常膨胀的 WAL：
+    # 线上曾出现 974MB 的 dashboard.db-wal，拖慢写入并加剧内存压力。
+    db.set_log_hook(log_line)
+    try:
+        db.ensure_wal_bounded(conn)
+    except Exception:  # noqa: BLE001
+        log_line("WAL 截断检查失败\n%s" % traceback.format_exc())
     flag_default_passwords(conn)
     ensure_default_dashboards(conn)
     ensure_page_dashboards(conn)

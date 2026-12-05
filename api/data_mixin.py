@@ -15,7 +15,7 @@ import tempfile
 import threading
 import urllib.parse
 
-from api.runtime import CONFIG, HUB, ApiError
+from api.runtime import CONFIG, HUB, ApiError, log_line
 
 #: 订单组手工覆盖字段的合法范围（防止误输入把台账/看板做成天文数字）
 MAX_OVERRIDE_LINES = 1000000
@@ -45,7 +45,8 @@ def _part_import_worker(path, source, user_id, username, ip, remove_after=False)
     """后台导入备件主数据：独立连接，结束后 bump 版本 + 广播。"""
     conn = None
     try:
-        conn = db.connect()
+        # 长任务：单独放宽等待写锁时间；撞锁时 import_part_master 内部还会退避重试。
+        conn = db.connect(timeout=60)
         result = ingest.import_part_master(conn, path, progress=_part_import_progress)
         db.bump_version(conn)
         db.audit(
@@ -53,6 +54,8 @@ def _part_import_worker(path, source, user_id, username, ip, remove_after=False)
             "导入 %d 行 / 跳过 %d / 库内 %d 个 SKU"
             % (result["imported"], result["skipped"], result["total_skus"]),
         )
+        # 28 万行写入会产生大量 WAL，导入结束顺手合并一次，避免 -wal 只增不减。
+        db.wal_checkpoint(conn, "PASSIVE")
         HUB.broadcast(db.get_version(conn))
         PART_IMPORT_STATE.update({
             "state": "done",
@@ -62,9 +65,13 @@ def _part_import_worker(path, source, user_id, username, ip, remove_after=False)
             "finished_at": db.now_str(),
         })
     except Exception as exc:  # noqa: BLE001
+        error = str(exc)
+        if isinstance(exc, db.DatabaseBusy):
+            error = "数据库正忙（其他任务正在写入），自动重试后仍未成功，请稍后重试"
+        log_line("备件主数据导入失败：%s" % exc)
         PART_IMPORT_STATE.update({
             "state": "error",
-            "error": str(exc),
+            "error": error,
             "finished_at": db.now_str(),
         })
     finally:
@@ -729,24 +736,32 @@ class DataMixin:
             path = tmp.name
             remove_after = True
             source = (self.headers.get("X-Filename") or "上传文件").strip()[:120]
-        PART_IMPORT_STATE.update({
-            "state": "running",
-            "imported": 0,
-            "skipped": 0,
-            "error": None,
-            "source": source,
-            "started_at": db.now_str(),
-            "finished_at": None,
-            "user_id": self.user["id"],
-        })
-        worker = threading.Thread(
-            target=_part_import_worker,
-            args=(path, source, self.user["id"], self.user["username"], self.client_ip()),
-            kwargs={"remove_after": remove_after},
-            daemon=True,
-            name="part-import",
-        )
         with PART_IMPORT_LOCK:
+            if PART_IMPORT_STATE["state"] == "running":
+                # 判重与置位原子化：两个请求同时到达时只会启动一个 worker。
+                if remove_after:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                raise ApiError(409, "备件主数据正在导入，请稍候")
+            PART_IMPORT_STATE.update({
+                "state": "running",
+                "imported": 0,
+                "skipped": 0,
+                "error": None,
+                "source": source,
+                "started_at": db.now_str(),
+                "finished_at": None,
+                "user_id": self.user["id"],
+            })
+            worker = threading.Thread(
+                target=_part_import_worker,
+                args=(path, source, self.user["id"], self.user["username"], self.client_ip()),
+                kwargs={"remove_after": remove_after},
+                daemon=True,
+                name="part-import",
+            )
             worker.start()
         self.json_out({"ok": True, "started": True, "source": source, "status": dict(PART_IMPORT_STATE)})
 

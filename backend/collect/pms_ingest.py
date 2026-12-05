@@ -16,14 +16,17 @@
 
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 
 from backend import paths  # noqa: F401  (保持与其它 collect 模块一致的导入面)
+from backend.core import db
 
 #: 只用标准库解析：部署环境的 .venv 里只有 openpyxl，没有 lxml。
 M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -569,20 +572,32 @@ LINE_COLUMNS = [
 ]
 
 
-def load_file(conn, path, export_date, chunk=2000):
-    """整表替换：先清空 pms_line，再灌入本次导出（库内 = 最近一次导出状态）。"""
-    ensure_schema(conn)
-    insert = "INSERT OR REPLACE INTO pms_line (%s) VALUES (%s)" % (
-        ",".join(LINE_COLUMNS),
-        ",".join("?" * len(LINE_COLUMNS)),
-    )
-    buf = []
+def _stage_rows(path, export_date, stage_path):
+    """事务外解析整份导出到 JSONL 暂存，返回行数。
+
+    解析一份 60MB 的 PMS 导出要几十秒（还要应对 inlineStr、重复列名），
+    绝不能放在写事务里——旧实现正是因此在解析期间一直持有写锁。
+    """
     total = 0
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        conn.execute("DELETE FROM pms_line")
+    with open(stage_path, "w", encoding="utf-8", newline="\n") as fh:
         for row in parse_file(path, export_date):
-            buf.append([row[c] for c in LINE_COLUMNS])
+            fh.write(json.dumps([row[c] for c in LINE_COLUMNS], ensure_ascii=False))
+            fh.write("\n")
+            total += 1
+    return total
+
+
+def _replace_from_stage(conn, stage_path, source_path, export_date, insert, chunk=2000):
+    """调用方已开着事务：清空 pms_line → 分块灌入暂存行 → 写 pms_meta。"""
+    total = 0
+    buf = []
+    with open(stage_path, "r", encoding="utf-8") as fh:
+        conn.execute("DELETE FROM pms_line")
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            buf.append(json.loads(line))
             if len(buf) >= chunk:
                 conn.executemany(insert, buf)
                 total += len(buf)
@@ -590,15 +605,11 @@ def load_file(conn, path, export_date, chunk=2000):
         if buf:
             conn.executemany(insert, buf)
             total += len(buf)
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     conn.execute(
         "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('export_date', ?)", (export_date,)
     )
     conn.execute(
-        "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('source_file', ?)", (path,)
+        "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('source_file', ?)", (source_path,)
     )
     conn.execute(
         "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('line_count', ?)", (str(total),)
@@ -607,6 +618,36 @@ def load_file(conn, path, export_date, chunk=2000):
         "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('loaded_at', ?)",
         (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),),
     )
+    return total
+
+
+def load_file(conn, path, export_date, chunk=2000):
+    """整表替换：先清空 pms_line，再灌入本次导出（库内 = 最近一次导出状态）。
+
+    写锁窗口只有真正的替换阶段（秒级）：解析先落到 DATA_DIR 下的临时 JSONL，
+    再用单个事务 + 锁重试完成替换；解析/删除暂存文件都在事务外。
+    """
+    ensure_schema(conn)
+    insert = "INSERT OR REPLACE INTO pms_line (%s) VALUES (%s)" % (
+        ",".join(LINE_COLUMNS),
+        ",".join("?" * len(LINE_COLUMNS)),
+    )
+    os.makedirs(db.DATA_DIR, exist_ok=True)
+    fd, stage_path = tempfile.mkstemp(prefix="pms_stage_", suffix=".jsonl", dir=db.DATA_DIR)
+    os.close(fd)
+    try:
+        total = _stage_rows(path, export_date, stage_path)
+
+        def _apply():
+            with db.transaction(conn):
+                return _replace_from_stage(conn, stage_path, path, export_date, insert, chunk)
+
+        db.retry_locked(_apply, label="PMS 入库")
+    finally:
+        try:
+            os.remove(stage_path)
+        except OSError:
+            pass
     return total
 
 

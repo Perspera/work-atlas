@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import sys
 import threading
+import time
 from datetime import datetime
 
 from backend import paths
@@ -593,16 +594,126 @@ def today_str():
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def connect():
-    """返回当前线程的连接（自动创建并建表）。"""
+#: WAL 上限：超过后 checkpoint 会把日志截断到这个大小，避免 WAL 只增不减
+#: （线上曾出现 974MB 的 -wal，拖慢写入并加剧内存压力）。
+WAL_SIZE_LIMIT = 64 * 1024 * 1024
+#: 写锁重试的默认截止时间（秒）：后台长任务撞上扫描/备份时宁可等待也不失败。
+LOCK_DEADLINE_SEC = 600.0
+#: 启动时 WAL 超过这个大小就做一次 TRUNCATE checkpoint。
+WAL_TRUNCATE_THRESHOLD = 256 * 1024 * 1024
+
+_log_hook = None
+
+
+def set_log_hook(fn):
+    """注册日志函数（api 层启动时注入 runtime.log_line，backend 不反向依赖 api）。"""
+    global _log_hook
+    _log_hook = fn
+
+
+def _log(message):
+    hook = _log_hook
+    if hook is None:
+        return
+    try:
+        hook(message)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+class DatabaseBusy(RuntimeError):
+    """等待写锁超时：调用方应转成用户能看懂的提示，而不是裸 SQLite 文案。"""
+
+    def __init__(self, message, waited=0.0):
+        super().__init__(message)
+        self.waited = waited
+
+
+def _is_locked(exc):
+    text = str(exc).lower()
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in text or "busy" in text)
+
+
+def retry_locked(fn, deadline=LOCK_DEADLINE_SEC, label="写库"):
+    """执行 fn()；遇到 SQLITE_BUSY / database is locked 时退避重试到 deadline。
+
+    auto-commit 连接上的单条写入本来就会等 busy_timeout，但长事务/SQLite 判定
+    锁冲突时可能直接抛错。这里显式重试，保证后台导入这类幂等写入最终成功。
+    """
+    started = time.time()
+    delay = 0.2
+    attempts = 0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            if not _is_locked(exc):
+                raise
+            attempts += 1
+            waited = time.time() - started
+            if waited >= deadline:
+                raise DatabaseBusy(
+                    "数据库正忙：%s 等待写锁超过 %.0f 秒（%s）" % (label, waited, exc),
+                    waited=waited,
+                )
+            if attempts == 1:
+                _log("%s：数据库被占用，开始自动重试（%s）" % (label, exc))
+            elif attempts % 20 == 0:
+                _log("%s：仍在等待写锁（已 %.0f 秒）" % (label, waited))
+            time.sleep(min(delay, max(0.0, deadline - waited)))
+            delay = min(delay * 1.5, 1.0)
+
+
+def wal_path():
+    return DB_PATH + "-wal"
+
+
+def _wal_bytes():
+    try:
+        return os.path.getsize(wal_path())
+    except OSError:
+        return 0
+
+
+def wal_checkpoint(conn, mode="PASSIVE"):
+    """尽力把 WAL 合并回主库并（TRUNCATE 时）截断文件；失败不影响主流程。"""
+    try:
+        row = conn.execute("PRAGMA wal_checkpoint(%s)" % mode).fetchone()
+        result = {"mode": mode, "result": list(row) if row is not None else None}
+        size = _wal_bytes()
+        if size > WAL_SIZE_LIMIT:
+            _log("WAL 仍偏大：%.0f MB（mode=%s）" % (size / 1048576.0, mode))
+        return result
+    except Exception as exc:  # noqa: BLE001
+        _log("WAL checkpoint 失败（%s）：%s" % (mode, exc))
+        return {"mode": mode, "error": str(exc)}
+
+
+def ensure_wal_bounded(conn):
+    """启动时 WAL 异常膨胀就做一次 TRUNCATE checkpoint（正常情况直接跳过）。"""
+    size = _wal_bytes()
+    if size <= WAL_TRUNCATE_THRESHOLD:
+        return {"wal_bytes": size, "skipped": True}
+    _log("启动检查：WAL 已达 %.0f MB，执行 wal_checkpoint(TRUNCATE)" % (size / 1048576.0))
+    wal_checkpoint(conn, "TRUNCATE")
+    return {"wal_bytes": _wal_bytes(), "skipped": False}
+
+
+def connect(timeout=20):
+    """返回当前线程的连接（自动创建并建表）；timeout 是写锁等待秒数。"""
     conn = getattr(_local, "conn", None)
     if conn is None:
         os.makedirs(DATA_DIR, exist_ok=True)
-        conn = sqlite3.connect(DB_PATH, timeout=20, isolation_level=None)
+        conn = sqlite3.connect(DB_PATH, timeout=timeout, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=20000")
+        conn.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))
+        try:
+            # 立即截断到上限，避免 WAL 无限增长（旧库重启时立即生效）。
+            conn.execute("PRAGMA journal_size_limit=%d" % WAL_SIZE_LIMIT)
+        except sqlite3.Error:
+            pass
         # 临时表/排序溢写强制走内存，不依赖 OS 临时目录（%TEMP%）。
         # SQLite 默认 temp_store=0（文件临时表）：GROUP BY / ORDER BY 大结果集时排序器
         # 会溢写到 %TEMP% 下的临时文件；部署机上 %TEMP% 不可用（受限服务账户、沙箱等）时
