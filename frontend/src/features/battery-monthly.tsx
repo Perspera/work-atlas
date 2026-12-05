@@ -16,11 +16,23 @@ interface MonthlyItem {
   avg: number;
 }
 
+interface ForecastCandidate {
+  key: string;
+  label: string;
+  mae: number | null;
+  samples: number;
+}
+
 interface ForecastData {
   months: string[];
   values: number[];
   method: string;
+  method_key: string;
+  fallback: boolean;
   points: number;
+  backtest: (number | null)[];
+  accuracy: { mae: number | null; samples: number };
+  candidates: ForecastCandidate[];
 }
 
 interface SeriesData {
@@ -88,11 +100,6 @@ function StatBlock({ label, value }: { label: string; value: string }) {
   );
 }
 
-function forecastValueText(value: number | undefined): string {
-  if (value === undefined || value === null) return "—";
-  return Number.isInteger(value) ? String(value) : value.toFixed(1);
-}
-
 function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
   const series = useQuery({
     queryKey: ["battery", "series", code],
@@ -101,21 +108,31 @@ function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
   const data = series.data;
   const forecast = data?.forecast;
   const hasForecast = Boolean(forecast && forecast.months.length > 0);
+  const futureCount = hasForecast ? forecast!.months.length : 0;
   const categories = data ? [...data.months, ...(hasForecast ? forecast!.months : [])] : [];
+  const historyCount = data ? data.months.length : 0;
   const actualValues = data
-    ? [...data.values, ...(hasForecast ? forecast!.months.map(() => null) : [])]
+    ? [...data.values, ...Array.from({ length: futureCount }, () => null)]
     : [];
-  const forecastValues = data
-    ? [...data.months.map(() => null), ...(hasForecast ? forecast!.values : [])]
+  const backtestValues = hasForecast
+    ? [...forecast!.backtest, ...Array.from({ length: futureCount }, () => null)]
+    : [];
+  const futureValues = hasForecast
+    ? [...Array.from({ length: historyCount }, () => null), ...forecast!.values]
     : [];
   const lines = data
     ? [
         { name: "销量", values: actualValues as (number | null)[], color: "#1d5fbf" },
         ...(hasForecast
-          ? [{ name: "预测", values: forecastValues as (number | null)[], color: "#b45309", dashed: true }]
+          ? [
+              // 同一条「预测」线：已过月份实线（回测值），未来月份虚线
+              { name: "预测", values: backtestValues as (number | null)[], color: "#b45309" },
+              { name: "预测", values: futureValues as (number | null)[], color: "#b45309", dashed: true },
+            ]
           : []),
       ]
     : [];
+  const maeText = forecast && forecast.accuracy.mae !== null ? String(forecast.accuracy.mae) : "—";
   return (
     <Modal xl wide title={`${code} · 近一年销量`} onClose={onClose}>
       {series.isLoading && <Loading />}
@@ -134,11 +151,21 @@ function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
           </div>
           <LineChart categories={categories} series={lines} height={420} showValues fontSize={11} />
           <div className="muted small" style={{ marginTop: 8 }}>
-            {hasForecast
-              ? `预测（${forecast!.method}）：${forecast!.months
-                  .map((month, index) => `${month} ≈ ${forecastValueText(forecast!.values[index])}`)
-                  .join("、")} · 仅供参考`
-              : "近 12 个月样本不足，暂不预测"}
+            {hasForecast && forecast ? (
+              <>
+                预测方法：{forecast.method}
+                {forecast.accuracy.samples > 0
+                  ? `（回测 MAE ${maeText}，${forecast.accuracy.samples} 个月${forecast.fallback ? "，样本不足已回退" : ""}）`
+                  : "（样本不足，已回退）"}
+                {" · "}
+                {forecast.months
+                  .map((month, index) => `${month} ≈ ${num(forecast.values[index])}`)
+                  .join("、")}
+                {" · 仅供参考"}
+              </>
+            ) : (
+              "近 12 个月样本不足，暂不预测"
+            )}
           </div>
         </>
       )}

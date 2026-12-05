@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """动力电池登记：候选订单组 + 备件编码确认状态。"""
 import os
+import math
 import re
 from datetime import date, datetime, timedelta
 
@@ -511,7 +512,15 @@ def _month_coverage(month, today=None):
 SERIES_MONTHS = 12
 FORECAST_STEPS = 3
 FORECAST_MIN_MONTHS = 3
-FORECAST_METHOD = "近 12 个月加权线性趋势"
+FORECAST_MIN_SAMPLES = 4
+FORECAST_METHODS = (
+    ("weighted_linear", "加权线性趋势"),
+    ("linear", "线性趋势"),
+    ("ma3", "近 3 月均值"),
+    ("seasonal", "同比（去年同月）"),
+    ("last", "上一月延续"),
+)
+FORECAST_LABELS = dict(FORECAST_METHODS)
 
 
 def _shift_month(month, delta):
@@ -538,50 +547,137 @@ def _series_window(today=None):
     return [_shift_month(end, -offset) for offset in range(SERIES_MONTHS - 1, -1, -1)]
 
 
-def forecast_sales(months, counts, today=None):
-    """按完整月的加权线性趋势外推未来 3 个月，负值截 0。
+def _round_int(value):
+    """四舍五入成非负整数（预测值只显示整数）。"""
+    if value is None:
+        return None
+    return max(0, int(math.floor(float(value) + 0.5)))
 
-    months 是折线图窗口（旧→新）；只取严格早于当前月的完整月做样本，
-    权重从旧到新 1..n；完整月不足 3 个或销量全 0 时不出预测。
+
+def _round1(value):
+    return None if value is None else round(float(value), 1)
+
+
+def _dense_history(history, current):
+    """把稀疏的 (月份, 数量) 补成首个有数据月到当前月的连续序列。"""
+    rows = sorted((str(month), float(qty or 0))
+                  for month, qty in (history or []) if month)
+    if not rows:
+        return []
+    lookup = dict(rows)
+    return [(month, lookup.get(month, 0.0)) for month in _month_range(rows[0][0], current)]
+
+
+def _predict_method(key, dense, target):
+    """用 target 之前的完整月预测 target 月；样本不足或不可用返回 None。"""
+    available = [(month, qty) for month, qty in dense if month < target]
+    if not available:
+        return None
+    if key in ("weighted_linear", "linear"):
+        if len(available) < FORECAST_MIN_MONTHS:
+            return None
+        xs = [_month_index(month) for month, _ in available]
+        if any(x is None for x in xs):
+            return None
+        ys = [qty for _, qty in available]
+        weights = [(index + 1) if key == "weighted_linear" else 1
+                   for index in range(len(available))]
+        total = float(sum(weights))
+        mean_x = sum(w * x for w, x in zip(weights, xs)) / total
+        mean_y = sum(w * y for w, y in zip(weights, ys)) / total
+        variance = sum(w * (x - mean_x) ** 2 for w, x in zip(weights, xs))
+        covariance = sum(w * (x - mean_x) * (y - mean_y)
+                         for w, x, y in zip(weights, xs, ys))
+        slope = (covariance / variance) if variance else 0.0
+        target_x = _month_index(target)
+        if target_x is None:
+            return None
+        return mean_y - slope * mean_x + slope * target_x
+    if key == "ma3":
+        if len(available) < 3:
+            return None
+        return sum(qty for _, qty in available[-3:]) / 3.0
+    if key == "seasonal":
+        wanted = _shift_month(target, -12)
+        for month, qty in available:
+            if month == wanted:
+                return qty
+        return None
+    if key == "last":
+        return available[-1][1]
+    return None
+
+
+def forecast_sales(history, today=None):
+    """按近一年 walk-forward 回测自动选方法的未来 3 个月预测（整数）。
+
+    history 是该编码全部月份的 (YYYY-MM, 数量)，稀疏也可以；
+    回测只在窗口内非当前月上算 MAE，样本不足 4 个月时回退加权线性趋势。
     """
     today = today or date.today()
     current = "%04d-%02d" % (today.year, today.month)
-    window = list(months or [])
-    empty = {"months": [], "values": [], "method": "", "points": 0}
-    if not window:
+    empty = {
+        "months": [], "values": [], "method": "", "method_key": "",
+        "fallback": False, "points": 0, "backtest": [],
+        "accuracy": {"mae": None, "samples": 0}, "candidates": [],
+    }
+    dense = _dense_history(history, current)
+    if not dense:
         return empty
-    index = {month: pos for pos, month in enumerate(window)}
-    base_index = _month_index(window[0])
-    xs, ys = [], []
-    for month in window:
-        if month >= current:
+    actual = dict(dense)
+    window = _series_window(today)
+    stats = {}
+    for key, _label in FORECAST_METHODS:
+        predictions, errors = {}, []
+        for month in window:
+            if month >= current:
+                continue
+            value = _predict_method(key, dense, month)
+            if value is None:
+                continue
+            predictions[month] = value
+            errors.append(abs(value - actual.get(month, 0.0)))
+        mae = (sum(errors) / len(errors)) if errors else None
+        stats[key] = (len(errors), mae, predictions)
+    chosen, fallback = None, False
+    for key, _label in FORECAST_METHODS:
+        samples, mae, _predictions = stats[key]
+        if samples < FORECAST_MIN_SAMPLES:
             continue
-        xs.append(float(index[month]))
-        ys.append(float((counts or {}).get(month) or 0))
-    points = len(xs)
-    if points < FORECAST_MIN_MONTHS or not any(ys) or base_index is None:
-        return {"months": [], "values": [], "method": "", "points": points}
-    weights = [float(i + 1) for i in range(points)]
-    total_weight = sum(weights)
-    mean_x = sum(w * x for w, x in zip(weights, xs)) / total_weight
-    mean_y = sum(w * y for w, y in zip(weights, ys)) / total_weight
-    variance = sum(w * (x - mean_x) ** 2 for w, x in zip(weights, xs))
-    covariance = sum(w * (x - mean_x) * (y - mean_y)
-                     for w, x, y in zip(weights, xs, ys))
-    slope = (covariance / variance) if variance else 0.0
-    intercept = mean_y - slope * mean_x
-    forecast_months, forecast_values = [], []
-    for step in range(1, FORECAST_STEPS + 1):
-        month = _shift_month(current, step)
-        month_index = _month_index(month)
-        position = (month_index - base_index) if month_index is not None else len(window) - 1 + step
-        forecast_months.append(month)
-        forecast_values.append(round(max(0.0, intercept + slope * position), 1))
+        if chosen is None or mae < stats[chosen][1]:
+            chosen = key
+    if chosen is None:
+        chosen, fallback = "weighted_linear", True
+    future_months = [_shift_month(current, step) for step in range(1, FORECAST_STEPS + 1)]
+    raw = [_predict_method(chosen, dense, month) for month in future_months]
+    if any(value is None for value in raw):
+        chosen, fallback = "weighted_linear", True
+        raw = [_predict_method(chosen, dense, month) for month in future_months]
+    samples, mae, predictions = stats[chosen]
+    if any(value is None for value in raw):
+        candidates = [{"key": key, "label": label, "mae": _round1(stats[key][1]),
+                       "samples": stats[key][0]} for key, label in FORECAST_METHODS]
+        return {**empty, "fallback": True, "method_key": chosen, "points": samples,
+                "accuracy": {"mae": _round1(mae), "samples": samples},
+                "candidates": candidates}
+    backtest = []
+    for month in window:
+        if month >= current or month not in predictions:
+            backtest.append(None)
+        else:
+            backtest.append(_round_int(predictions[month]))
+    candidates = [{"key": key, "label": label, "mae": _round1(stats[key][1]),
+                   "samples": stats[key][0]} for key, label in FORECAST_METHODS]
     return {
-        "months": forecast_months,
-        "values": forecast_values,
-        "method": FORECAST_METHOD,
-        "points": points,
+        "months": future_months,
+        "values": [_round_int(value) for value in raw],
+        "method": FORECAST_LABELS[chosen],
+        "method_key": chosen,
+        "fallback": fallback,
+        "points": samples,
+        "backtest": backtest,
+        "accuracy": {"mae": _round1(mae), "samples": samples},
+        "candidates": candidates,
     }
 
 
@@ -714,17 +810,18 @@ def monthly_series(conn, part_code, today=None):
         "avg_months": [],
         "peak_month": "",
         "peak_qty": 0.0,
-        "forecast": {"months": [], "values": [], "method": "", "points": 0},
+        "forecast": {"months": [], "values": [], "method": "", "method_key": "",
+                     "fallback": False, "points": 0, "backtest": [],
+                     "accuracy": {"mae": None, "samples": 0}, "candidates": []},
     }
     if not code:
         return base
     bf = _battery_filter(_has_parts(conn))
     sql = MONTHLY_SQL.format(bf=bf, where_sql=" WHERE a.part_code = ?")
     counts, name = {}, ""
-    window = set(months)
     for row in conn.execute(sql, [code]):
         month = row["month"] or ""
-        if not month or month not in window:
+        if not month:
             continue
         counts[month] = counts.get(month, 0.0) + float(row["qty"] or 0)
         if row["part_name"] and not name:
@@ -746,7 +843,7 @@ def monthly_series(conn, part_code, today=None):
         "avg_months": stats["months_used"],
         "peak_month": peak_month,
         "peak_qty": peak_qty,
-        "forecast": forecast_sales(months, dict(zip(months, values)), today),
+        "forecast": forecast_sales(sorted(counts.items()), today),
     }
 
 

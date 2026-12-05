@@ -152,8 +152,14 @@ export function LineChart({
   if (!categories.length) return <div className="empty">暂无数据</div>;
   const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
   const colors = palette?.length ? palette : PALETTE;
+  // 同一名称拆成多段（如实线的历史预测 + 虚线的未来预测）时，图例只保留一项
+  const names = series.map((item) => item.name);
+  const uniqueNames = Array.from(new Set(names));
   const lineOption = {
     ...option,
+    ...(uniqueNames.length < names.length
+      ? { legend: { ...option.legend, data: uniqueNames } }
+      : {}),
     series: series.map((item, index) => {
       const ink = item.color || colors[index % colors.length];
       return {
@@ -171,7 +177,7 @@ export function LineChart({
         },
         areaStyle: item.dashed ? undefined : { opacity: 0.08, color: ink },
         label: {
-          show: Boolean(showValues),
+          show: Boolean(showValues) && item.labels !== false,
           position: "top",
           color: labelColor || "#5b6472",
           fontSize,

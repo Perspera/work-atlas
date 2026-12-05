@@ -46,6 +46,8 @@ export interface Series {
   values: (number | null)[];
   color?: string;
   dashed?: boolean;
+  /** false 时不显示数值标签（默认显示）。 */
+  labels?: boolean;
 }
 
 /* ---------------- 大屏播放配置（backend/domain/screen_config.py） ---------------- */

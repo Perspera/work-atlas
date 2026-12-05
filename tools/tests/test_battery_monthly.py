@@ -117,13 +117,12 @@ def main():
               (series["peak_month"], series["peak_qty"]) == ("2026-11", 5), str(series))
 
         forecast = series["forecast"]
-        check("预测：未来 3 个完整月", forecast["months"] == ["2027-01", "2027-02", "2027-03"],
-              str(forecast))
-        check("预测：3 个值且非负递增", len(forecast["values"]) == 3
-              and all(value >= 0 for value in forecast["values"])
-              and forecast["values"][2] >= forecast["values"][0], str(forecast))
-        check("预测：方法与样本数", forecast["method"] == battery.FORECAST_METHOD
-              and forecast["points"] == 11, str(forecast))
+        check("预测：预测值为非负整数且样本不足时标记回退",
+              len(forecast["values"]) == 3
+              and all(isinstance(value, int) and value >= 0 for value in forecast["values"])
+              and forecast["fallback"] is True, str(forecast))
+        check("预测：回测线与窗口等长（12 个月）",
+              len(forecast["backtest"]) == 12, str(forecast["backtest"]))
 
         series_e2 = battery.monthly_series(conn, "E2", today=date(2026, 12, 5))
         check("折线：E2 窗口内 10 月=1、合计 1",
@@ -135,14 +134,34 @@ def main():
               and empty_series["total"] == 0 and empty_series["avg"] == 0
               and empty_series["forecast"]["months"] == [], str(empty_series))
 
-        # 预测纯函数：完美线性 10,20,…,110 → 未来三个月精确 130/140/150
+        # 预测：完美线性 10,20,…,120（到当月）→ 未来 130/140/150，回测 MAE = 0
         linear_today = date(2027, 1, 15)
-        linear_months = battery._series_window(linear_today)
-        linear_counts = {month: float((index + 1) * 10)
-                         for index, month in enumerate(linear_months[:-1])}
-        linear = battery.forecast_sales(linear_months, linear_counts, today=linear_today)
-        check("预测线性外推 130/140/150", linear["values"] == [130.0, 140.0, 150.0],
-              str(linear))
+        linear_window = battery._series_window(linear_today)
+        linear_history = [(month, float((index + 1) * 10))
+                          for index, month in enumerate(linear_window)]
+        linear = battery.forecast_sales(linear_history, today=linear_today)
+        check("线性预测 130/140/150", linear["values"] == [130, 140, 150], str(linear["values"]))
+        check("线性回测 MAE=0 选中线性类方法",
+              linear["method_key"] in ("weighted_linear", "linear")
+              and linear["accuracy"]["mae"] == 0, str(linear))
+
+        # 预测：两年同月同值 → 同比法 MAE=0，未来取上一年同月
+        seasonal_history = []
+        for year in (2025, 2026):
+            for index in range(12):
+                seasonal_history.append(("%04d-%02d" % (year, index + 1), float((index + 1) * 10)))
+        seasonal = battery.forecast_sales(seasonal_history, today=date(2026, 12, 5))
+        check("同比法 MAE=0 被选中", seasonal["method_key"] == "seasonal"
+              and seasonal["accuracy"]["mae"] == 0, str(seasonal))
+        check("同比法未来三个月 = 上一年同月",
+              seasonal["values"] == [10, 20, 30], str(seasonal["values"]))
+
+        thin = battery.forecast_sales([("2026-11", 5.0)], today=date(2026, 12, 5))
+        check("单月数据：不出预测且标记回退", thin["months"] == [] and thin["fallback"] is True, str(thin))
+
+        check("预测值四舍五入成非负整数",
+              battery._round_int(4.5) == 5 and battery._round_int(5.49) == 5
+              and battery._round_int(-1) == 0, "")
 
         header, export_rows = battery.export_monthly(conn)
         check("导出表头含月均（加权）", "月均（加权）" in header and header[-1] == "合计", str(header))
