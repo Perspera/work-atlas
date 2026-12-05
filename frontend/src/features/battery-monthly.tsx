@@ -5,13 +5,27 @@ import { api, download } from "../lib/api";
 import { num } from "../lib/format";
 import { useMeta } from "../lib/hooks";
 import { useApp } from "../lib/store";
-import { Empty, Loading, Seg } from "../components/ui";
+import { Empty, Loading, Modal, Seg } from "../components/ui";
+import { LineChart } from "../components/charts";
 
 interface MonthlyItem {
   part_code: string;
   part_name: string;
   counts: Record<string, number>;
   total: number;
+  avg: number;
+}
+
+interface SeriesData {
+  part_code: string;
+  part_name: string;
+  months: string[];
+  values: number[];
+  total: number;
+  avg: number;
+  avg_months: string[];
+  peak_month: string;
+  peak_qty: number;
 }
 
 interface MonthlyData {
@@ -19,6 +33,8 @@ interface MonthlyData {
   rows: MonthlyItem[];
   month_totals: Record<string, number>;
   grand_total: number;
+  avg_total: number;
+  avg_months: string[];
   history: {
     rows: number;
     codes: number;
@@ -55,6 +71,46 @@ function CountCell({ value }: { value: number | undefined }) {
   return <td className="num">{num(value)}</td>;
 }
 
+function StatBlock({ label, value }: { label: string; value: string }) {
+  return (
+    <div style={{ border: "1px solid var(--rule)", borderRadius: 8, padding: "8px 12px" }}>
+      <div className="muted small">{label}</div>
+      <div style={{ fontSize: 20, fontWeight: 600, marginTop: 2 }}>{value}</div>
+    </div>
+  );
+}
+
+function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
+  const series = useQuery({
+    queryKey: ["battery", "series", code],
+    queryFn: () => api<SeriesData>("/api/battery/monthly/series", { query: { code } }),
+  });
+  const data = series.data;
+  return (
+    <Modal wide title={`${code} · 历史销量`} onClose={onClose}>
+      {series.isLoading && <Loading />}
+      {series.error && <Empty text={(series.error as Error).message} />}
+      {data && data.months.length === 0 && <Empty text="该编码暂无销售记录" />}
+      {data && data.months.length > 0 && (
+        <>
+          <div className="muted small" style={{ marginBottom: 10 }}>
+            {data.part_name || "—"} · {data.months[0]} ~ {data.months[data.months.length - 1]}
+            {data.avg_months.length ? ` · 近 ${data.avg_months.length} 个月加权月均` : ""}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 12,
+            marginBottom: 14 }}>
+            <StatBlock label="合计" value={num(data.total)} />
+            <StatBlock label="月均（加权）" value={num(data.avg, 1)} />
+            <StatBlock label="峰值" value={data.peak_month ? `${data.peak_month} · ${num(data.peak_qty)}` : "—"} />
+          </div>
+          <LineChart categories={data.months} series={[{ name: "销量", values: data.values }]}
+            height={320} showValues={data.months.length <= 18} />
+        </>
+      )}
+    </Modal>
+  );
+}
+
 export default function BatteryMonthlyPanel({
   canManage,
   refreshToken = 0,
@@ -71,6 +127,7 @@ export default function BatteryMonthlyPanel({
   const [keyword, setKeyword] = useState("");
   const [applied, setApplied] = useState("");
   const [importing, setImporting] = useState(false);
+  const [seriesCode, setSeriesCode] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const defaults = useMemo(() => lastMonths(today, 12), [today]);
@@ -168,7 +225,7 @@ export default function BatteryMonthlyPanel({
       {data.error && <Empty text={(data.error as Error).message} />}
       {data.data && (
         <div className="table-wrap monthly-wrap">
-          <table className="tbl" style={{ minWidth: Math.max(720, 360 + months.length * 86) }}>
+          <table className="tbl" style={{ minWidth: Math.max(820, 460 + months.length * 86) }}>
             <thead>
               <tr>
                 <th className="sticky-col">编码</th>
@@ -176,24 +233,29 @@ export default function BatteryMonthlyPanel({
                 {months.map((month) => (
                   <th key={month} className="num nowrap">{month}</th>
                 ))}
+                <th className="num nowrap" title="近 6 个月加权，当月按天折算">月均（加权）</th>
                 <th className="num">合计</th>
               </tr>
             </thead>
             <tbody>
               {data.data.rows.length === 0 && (
                 <tr>
-                  <td colSpan={3 + months.length} className="empty-cell">
+                  <td colSpan={4 + months.length} className="empty-cell">
                     <Empty text="所选范围内没有动力电池销售数据" />
                   </td>
                 </tr>
               )}
               {data.data.rows.map((item) => (
                 <tr key={item.part_code}>
-                  <td className="sticky-col mono">{item.part_code}</td>
+                  <td className="sticky-col">
+                    <button type="button" className="cell-link mono" title="查看历史销量折线图"
+                      onClick={() => setSeriesCode(item.part_code)}>{item.part_code}</button>
+                  </td>
                   <td className="sticky-col sticky-col-2">{item.part_name || "-"}</td>
                   {months.map((month) => (
                     <CountCell key={month} value={item.counts[month]} />
                   ))}
+                  <td className="num">{num(item.avg, 1)}</td>
                   <td className="num"><b>{num(item.total)}</b></td>
                 </tr>
               ))}
@@ -208,6 +270,7 @@ export default function BatteryMonthlyPanel({
                       <b>{num(data.data?.month_totals[month] || 0)}</b>
                     </td>
                   ))}
+                  <td className="num"><b>{num(data.data.avg_total, 1)}</b></td>
                   <td className="num"><b>{num(data.data.grand_total)}</b></td>
                 </tr>
               </tfoot>
@@ -215,6 +278,7 @@ export default function BatteryMonthlyPanel({
           </table>
         </div>
       )}
+      {seriesCode && <SeriesModal code={seriesCode} onClose={() => setSeriesCode("")} />}
     </div>
   );
 }

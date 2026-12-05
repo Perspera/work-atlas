@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+from datetime import date
 
 BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, BASE)
@@ -90,17 +91,50 @@ def main():
         check("月份小计正确",
               data["month_totals"] == {"2024-06": 5, "2026-10": 5, "2026-11": 5}, str(data["month_totals"]))
 
+        # 加权月均：近 6 个月、权重 1..k、当月按覆盖天数折算
+        month_end = date(2026, 11, 30)
+        avg_data = battery.monthly_table(conn, today=month_end)
+        avg_rows = {item["part_code"]: item for item in avg_data["rows"]}
+        check("加权月均 E1 = 3.83", round(avg_rows["E1"]["avg"], 2) == 3.83, str(avg_rows["E1"]["avg"]))
+        check("加权月均 E2 = 1.17", round(avg_rows["E2"]["avg"], 2) == 1.17, str(avg_rows["E2"]["avg"]))
+        check("加权月均合计 = 5.0", round(avg_data["avg_total"], 2) == 5.0, str(avg_data["avg_total"]))
+        check("参与加权月份 = 全部 3 个月", avg_data["avg_months"] == data["months"], str(avg_data["avg_months"]))
+
+        partial = battery.monthly_table(conn, "2026-11", "2026-11", today=date(2026, 11, 15))
+        partial_rows = {item["part_code"]: item for item in partial["rows"]}
+        check("当月按 15/30 天折算后 E1 月均 = 10.0",
+              round(partial_rows["E1"]["avg"], 2) == 10.0, str(partial_rows["E1"]["avg"]))
+        check("当月窗口内无数据的编码不出现在结果里", "E2" not in partial_rows, str(sorted(partial_rows)))
+
+        series = battery.monthly_series(conn, "E1", today=month_end)
+        check("单编码折线：月份与数值", series["months"] == ["2026-10", "2026-11"]
+              and series["values"] == [4, 5], str(series))
+        check("单编码折线：合计 9 / 月均 4.67",
+              series["total"] == 9 and round(series["avg"], 2) == 4.67, str(series))
+        check("单编码折线：峰值 2026-11 / 5",
+              (series["peak_month"], series["peak_qty"]) == ("2026-11", 5), str(series))
+
+        series_e2 = battery.monthly_series(conn, "E2")
+        check("单编码折线：零填充 29 个月", len(series_e2["months"]) == 29, len(series_e2["months"]))
+        check("单编码折线：E2 合计 6", series_e2["total"] == 6, str(series_e2["total"]))
+
+        empty_series = battery.monthly_series(conn, "NOPE")
+        check("未知编码返回空折线", empty_series["months"] == [] and empty_series["total"] == 0
+              and empty_series["avg"] == 0, str(empty_series))
+
+        header, export_rows = battery.export_monthly(conn)
+        check("导出表头含月均（加权）", "月均（加权）" in header and header[-1] == "合计", str(header))
+        check("导出表头列数 = 2 + 月份 + 2", len(header) == 2 + len(data["months"]) + 2, str(header))
+        check("导出末行为合计且含月均", export_rows and export_rows[-1][0] == "合计"
+              and export_rows[-1][-1] == 15 and export_rows[-1][-2] == 5.0,
+              str(export_rows[-1] if export_rows else None))
+
         filled = battery.monthly_table(conn, "2026-01", "2026-12")
         check("指定范围零填充 12 个月", len(filled["months"]) == 12, len(filled["months"]))
         check("范围外月份不出现", "2024-06" not in filled["months"], str(filled["months"]))
         only = battery.monthly_table(conn, q="E2")
         check("关键字过滤编码", [item["part_code"] for item in only["rows"]] == ["E2"],
               str([item["part_code"] for item in only["rows"]]))
-
-        header, export_rows = battery.export_monthly(conn)
-        check("导出表头列数 = 2 + 月份 + 合计", len(header) == 2 + len(data["months"]) + 1, str(header))
-        check("导出末行为合计", export_rows and export_rows[-1][0] == "合计" and export_rows[-1][-1] == 15,
-              str(export_rows[-1] if export_rows else None))
 
         print("")
         if FAILS:

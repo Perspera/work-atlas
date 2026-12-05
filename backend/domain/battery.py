@@ -493,6 +493,40 @@ def _month_range(start, end):
     return months
 
 
+def _month_coverage(month, today=None):
+    """月份覆盖率：当前月按已过去天数折算，其余整月记 1。"""
+    today = today or date.today()
+    try:
+        first = date(int(month[:4]), int(month[5:7]), 1)
+    except (TypeError, ValueError):
+        return 1.0
+    if (first.year, first.month) == (today.year, today.month):
+        last_day = date(today.year + (1 if today.month == 12 else 0),
+                        1 if today.month == 12 else today.month + 1, 1)
+        days = (last_day - first).days
+        return (today.day / float(days)) if days else 1.0
+    return 1.0
+
+
+def weighted_monthly_average(months, counts, today=None):
+    """近 6 个月加权月均：当月按覆盖天数折算成整月等效，权重从旧到新 1..k。"""
+    tail = list(months)[-6:]
+    if not tail:
+        return {"avg": 0.0, "months_used": [], "weight_total": 0}
+    numer = 0.0
+    for index, month in enumerate(tail):
+        coverage = _month_coverage(month, today)
+        if coverage <= 0:
+            continue
+        numer += (index + 1) * (float(counts.get(month) or 0) / coverage)
+    weight_total = sum(range(1, len(tail) + 1))
+    return {
+        "avg": round(numer / weight_total, 4) if weight_total else 0.0,
+        "months_used": tail,
+        "weight_total": weight_total,
+    }
+
+
 MONTHLY_SQL = """
 WITH live AS (
   SELECT s.part_code AS part_code, substr(s.order_date, 1, 7) AS month,
@@ -529,7 +563,7 @@ ORDER BY a.part_code, a.month
 """
 
 
-def monthly_table(conn, month_from="", month_to="", q=""):
+def monthly_table(conn, month_from="", month_to="", q="", today=None):
     """编码×月份销售数量透视表：实时 ship_lines 优先，历史表同「单号+编码」不重复计。"""
     bf = _battery_filter(_has_parts(conn))
     where, params = [], []
@@ -570,31 +604,76 @@ def monthly_table(conn, month_from="", month_to="", q=""):
             "part_name": name,
             "counts": counts_row,
             "total": round(sum(counts_row.values()), 4),
+            "avg": weighted_monthly_average(months, counts_row, today)["avg"],
         })
     items.sort(key=lambda item: (-item["total"], item["part_code"]))
     month_totals = {month: round(sum(item["counts"].get(month, 0.0) for item in items), 4)
                     for month in months}
+    avg_stats = weighted_monthly_average(months, month_totals, today)
     return {
         "months": months,
         "rows": items,
         "month_totals": month_totals,
         "grand_total": round(sum(month_totals.values()), 4),
+        "avg_total": avg_stats["avg"],
+        "avg_months": avg_stats["months_used"],
         "history": history_status(conn),
         "live": _live_battery_status(conn),
     }
 
 
+def monthly_series(conn, part_code, today=None):
+    """单个编码的全历史月销量（首月→末月零填充）与近 6 个月加权月均。"""
+    code = str(part_code or "").strip()
+    base = {"part_code": code, "part_name": "", "months": [], "values": [],
+            "total": 0.0, "avg": 0.0, "avg_months": [], "peak_month": "", "peak_qty": 0.0}
+    if not code:
+        return base
+    bf = _battery_filter(_has_parts(conn))
+    sql = MONTHLY_SQL.format(bf=bf, where_sql=" WHERE a.part_code = ?")
+    counts, name = {}, ""
+    for row in conn.execute(sql, [code]):
+        month = row["month"] or ""
+        if not month:
+            continue
+        counts[month] = counts.get(month, 0.0) + float(row["qty"] or 0)
+        if row["part_name"] and not name:
+            name = row["part_name"]
+    months = _month_range(min(counts), max(counts)) if counts else []
+    values = [round(counts.get(month, 0.0), 4) for month in months]
+    total = round(sum(values), 4)
+    stats = weighted_monthly_average(months, dict(zip(months, values)), today) if months else \
+        {"avg": 0.0, "months_used": []}
+    peak_month, peak_qty = "", 0.0
+    if values and max(values) > 0:
+        peak_index = values.index(max(values))
+        peak_month, peak_qty = months[peak_index], values[peak_index]
+    return {
+        "part_code": code,
+        "part_name": name,
+        "months": months,
+        "values": values,
+        "total": total,
+        "avg": stats["avg"],
+        "avg_months": stats["months_used"],
+        "peak_month": peak_month,
+        "peak_qty": peak_qty,
+    }
+
+
 def export_monthly(conn, month_from="", month_to="", q=""):
     data = monthly_table(conn, month_from, month_to, q)
-    header = ["编码", "名称"] + data["months"] + ["合计"]
+    header = ["编码", "名称"] + data["months"] + ["月均（加权）", "合计"]
     rows = []
     for item in data["rows"]:
         row = [item["part_code"], item["part_name"]]
         row.extend(item["counts"].get(month, 0) for month in data["months"])
+        row.append(item["avg"])
         row.append(item["total"])
         rows.append(row)
     total_row = ["合计", ""]
     total_row.extend(data["month_totals"].get(month, 0) for month in data["months"])
+    total_row.append(data["avg_total"])
     total_row.append(data["grand_total"])
     rows.append(total_row)
     return header, rows

@@ -226,6 +226,11 @@ table.tbl th.sticky-col, table.tbl td.sticky-col {
 table.tbl th.sticky-col { z-index: 4; }
 table.tbl th.sticky-col-2, table.tbl td.sticky-col-2 { left: 150px; }
 table.tbl tfoot td.sticky-col { background: #fafbfc; }
+/* 编码列可点击：打开历史销量折线图 */
+table.tbl button.cell-link {
+  background: none; border: 0; padding: 0; font: inherit; color: #1d5fbf; cursor: pointer; text-align: left;
+}
+table.tbl button.cell-link:hover { text-decoration: underline; }
 
 /* ---------------- 徽标 / 状态 ---------------- */
 .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 12px; line-height: 1.6; background: var(--rule); color: var(--muted); white-space: nowrap; }

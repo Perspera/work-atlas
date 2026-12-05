@@ -26,6 +26,7 @@ ROUTES = [
             ("DELETE", r"^/api/order-groups/([^/]+)$", "api_order_group_reset"),
             ("GET", r"^/api/battery/rows$", "api_battery_rows"),
             ("GET", r"^/api/battery/monthly$", "api_battery_monthly"),
+            ("GET", r"^/api/battery/monthly/series$", "api_battery_monthly_series"),
             ("GET", r"^/api/battery/history$", "api_battery_history"),
             ("POST", r"^/api/battery/history/import$", "api_battery_history_import"),
             ("GET", r"^/api/export/battery-monthly$", "api_export_battery_monthly"),

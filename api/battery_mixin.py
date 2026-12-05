@@ -87,6 +87,13 @@ class BatteryMixin:
             q=(query.get("q") or [""])[0].strip(),
         ))
 
+    def api_battery_monthly_series(self, _match, query):
+        self.require("page.battery")
+        code = (query.get("code") or [""])[0].strip()
+        if not code:
+            raise ApiError(400, "缺少编码")
+        self.json_out(battery.monthly_series(self.conn, code))
+
     def api_battery_history(self, _match, _query):
         self.require("page.battery")
         self.json_out({"ok": True, **battery.history_status(self.conn)})
