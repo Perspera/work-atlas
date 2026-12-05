@@ -883,3 +883,11 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 .tbl.freeze-2 thead th:nth-child(2) { z-index: 4; background: #fafbfc; }
 .tbl.freeze-2 tbody tr:hover td:nth-child(1),
 .tbl.freeze-2 tbody tr:hover td:nth-child(2) { background: #f7f9fb; }
+
+/* 分仓调拨计划 */
+.form-row { display: flex; align-items: center; gap: 10px; margin: 8px 0; }
+.form-row label { width: 190px; flex: none; color: var(--muted); font-size: 13px; }
+.form-row input { flex: 1; max-width: 440px; }
+.progress { height: 8px; background: var(--rule); border-radius: 999px; overflow: hidden; }
+.progress > span { display: block; height: 100%; background: var(--primary); transition: width .25s ease; }
+.tbl tr.sel td { background: #f0f7ff; }

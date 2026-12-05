@@ -1,0 +1,79 @@
+# -*- coding: utf-8 -*-
+"""计划建议的导出（XLSX/CSV）。"""
+from backend.exporting import csv_bytes, xlsx_bytes
+from backend.planning import engine
+
+HEADERS = [
+    "零件编码", "零件名称", "销量1", "销量2", "销量3", "销量4", "销量5", "销量6",
+    "订单池需求", "华南月均", "替代前月均", "近7月采购次数", "全国采购次数", "全国需求数量",
+    "华北", "华东", "华南", "生态总仓", "电商总仓", "生态空港",
+    "在途", "总部BO", "经销商BO", "库存月数", "标准库存", "华南库存(1)",
+    "建议调拨", "最终调拨", "最小包装", "箱数", "体积", "总体积",
+    "不做调拨", "替代前编码", "替代前库存+在途", "替代前采购次数",
+    "批售价", "计划差额", "月均销量", "金额(万元)",
+]
+
+FIELDS = [
+    "part_code", "part_name", "m1", "m2", "m3", "m4", "m5", "m6",
+    "i_order", "j_avg", "k_sub", "l_count", "m_nat_count", "n_nat_qty",
+    "o_hb", "p_hd", "q_hn", "r_ec", "s_ec_shop", "t_air",
+    "u_intransit", "v_bo", "w_dealer", "x_months", "y_std", "z_std",
+    "aa_suggest", "ab_final", "ac_pack", "ad_cartons", "ae_volume", "af_volume_total",
+    "ag_no_transfer", "ah_prev", "ai_prev_stock", "aj_prev_count",
+    "ak_price", "al_gap", "am_avg", "an_amount",
+]
+
+
+def _run_and_lines(conn, run_id, only_suggest=False):
+    run = conn.execute("SELECT * FROM plan_run WHERE id=?", (run_id,)).fetchone()
+    if not run:
+        raise ValueError("计划不存在")
+    run = dict(run)
+    clause = "WHERE run_id=?" + (" AND aa_suggest>0" if only_suggest else "")
+    lines = [dict(row) for row in conn.execute(
+        "SELECT * FROM plan_line " + clause + " ORDER BY aa_suggest DESC, id", (run_id,)
+    )]
+    return run, lines
+
+
+def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
+    run, lines = _run_and_lines(conn, run_id, only_suggest)
+    months = engine.months_before(run["period"], engine.MONTHS)
+    header = list(HEADERS)
+    for index, month in enumerate(months):
+        header[2 + index] = "%s 销量" % month
+    preamble = [
+        ["计划期", run["period"]],
+        ["仓库", run["warehouse"]],
+        ["状态", run["status"]],
+        ["公式版本", run.get("formula_version") or ""],
+        ["生成时间", run.get("finished_at") or ""],
+        ["口径说明", "销量/频次来自出库订单池明细：本仓筛一级仓库=华南分仓；单据类型仅紧急/绿通/油品/普通；"
+                     "状态剔除取消；业务类型仅备件/附件；月份按订单创建时间；销量取数量，不扣退货。"],
+    ]
+    rows = []
+    for line in lines:
+        rows.append([line.get(field) for field in FIELDS])
+    filename = "分仓调拨计划_%s_%s%s" % (
+        run["warehouse"], run["period"], "_建议明细" if only_suggest else ""
+    )
+    if fmt == "csv":
+        content = csv_bytes([header] + rows)
+        return content, "text/csv; charset=utf-8", filename + ".csv"
+    content = xlsx_bytes("调拨建议", rows, header=header, preamble=preamble)
+    return content, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename + ".xlsx"
+
+
+def no_transfer_export(conn):
+    rows = []
+    for row in conn.execute(
+        "SELECT part_code, part_name, sources, '' AS reason FROM plan_no_transfer ORDER BY part_code"
+    ):
+        rows.append([row["part_code"], row["part_name"], row["sources"], "自动", row["reason"]])
+    for row in conn.execute(
+        "SELECT part_code, part_name, 'manual' AS sources, reason FROM plan_no_transfer_manual "
+        "WHERE active=1 ORDER BY part_code"
+    ):
+        rows.append([row["part_code"], row["part_name"], row["sources"], "手工", row["reason"]])
+    header = ["零件编码", "零件名称", "来源", "类型", "原因"]
+    return xlsx_bytes("不做调拨清单", rows, header=header), "不做调拨清单.xlsx"

@@ -98,6 +98,11 @@ if ! /usr/bin/python3.11 -c "import openpyxl" >/dev/null 2>&1; then
     /usr/bin/python3.11 -m pip install --quiet -r "$REL/requirements.txt" 2>/dev/null \
         || /usr/bin/python3.11 -m pip install --quiet openpyxl
 fi
+# 防止以后 requirements 新增依赖但 openpyxl 已存在时被上面的判断漏装。
+# 已满足时 pip 很快；失败只告警，不阻断本次发布（可回滚）。
+/usr/bin/python3.11 -m pip install --quiet --disable-pip-version-check \
+    -r "$REL/requirements.txt" 2>/dev/null \
+    || echo "  WARN: requirements 依赖校验失败，请手动检查 $REL/requirements.txt"
 
 ln -sfn "$APP/shared/data" "$REL/data"
 

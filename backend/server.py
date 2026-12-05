@@ -43,6 +43,7 @@ from api.export_mixin import ExportMixin
 from api.archive_mixin import ArchiveMixin
 from api.wms_mixin import WmsMixin
 from api.metrics_mixin import MetricsMixin
+from api.plan_mixin import PlanMixin
 from api.boards_init import (
     ensure_default_dashboards,
     ensure_page_dashboards,
@@ -97,7 +98,7 @@ from api.startup import (
 
 
 # ---------------------------------------------------------------- Handler
-class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, MetricsMixin, BaseHTTPRequestHandler):
+class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, MetricsMixin, PlanMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "OpsDashboard/1.0"
     conn = None
@@ -709,6 +710,14 @@ def main(argv):
         outbound_archive.backfill_history(conn)
     except Exception:  # noqa: BLE001
         log_line("出库归档迁移失败\n%s" % traceback.format_exc())
+    try:
+        from backend.planning import jobs as plan_jobs
+        from backend.planning import schema as plan_schema
+
+        plan_schema.ensure_schema(conn)
+        plan_jobs.recover(conn)
+    except Exception:  # noqa: BLE001
+        log_line("分仓调拨计划模块初始化失败\n%s" % traceback.format_exc())
     db.set_meta(conn, "last_boot_at", db.now_str())
 
     thread = threading.Thread(target=scanner_loop, name="scanner", daemon=True)

@@ -22,6 +22,7 @@ import MetricsPage from "./pages/metrics";
 import OrdersPage from "./pages/orders";
 import OutboundPage from "./pages/outbound";
 import OverviewPage from "./pages/overview";
+import PlanPage from "./pages/plan";
 import ScreenPage from "./pages/screen";
 import SourcesPage from "./pages/sources";
 import VolumePage from "./pages/volume";
@@ -47,6 +48,8 @@ function pageElement(page: PageDef) {
       return <DashboardPage />;
     case "metrics":
       return <MetricsPage />;
+    case "plan":
+      return <PlanPage />;
     case "sources":
       return <SourcesPage />;
     case "outbound":

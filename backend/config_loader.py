@@ -25,6 +25,17 @@ DEFAULTS = {
     "site_title": "单量与作业进度看板",
     # 导出 XLSX 的行数上限；超过则回退 CSV（0 表示不设上限，始终 XLSX）
     "export_xlsx_max_rows": 50000,
+    # 分仓调拨计划
+    "plan_enabled": True,
+    "plan_root": r"Z:\阿维塔\阿维塔计划\计划草稿",
+    "plan_history_root": r"Z:\阿维塔\阿维塔计划\历史订单池明细",
+    "plan_upload_dir": "",
+    "plan_max_upload_mb": 64,
+    "plan_keep_days": 90,
+    "plan_keep_runs": 24,
+    "plan_auto_scan": False,
+    "plan_default_warehouse": "华南分仓",
+    "plan_freq_mode": "每周三、周六",
 }
 
 

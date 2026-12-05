@@ -49,7 +49,7 @@ def _permission_catalog():
     check("只读预设不含已下线页面", "page.progress" not in viewer and "page.trend" not in viewer)
     check("只读预设不含出库归档", "page.outbound" not in viewer)
     check("页面权限数与导航一致",
-          len([code for code in perms.PERM_CODES if code.startswith("page.")]) == 13,
+          len([code for code in perms.PERM_CODES if code.startswith("page.")]) == 15,
           [code for code in perms.PERM_CODES if code.startswith("page.")])
 
 

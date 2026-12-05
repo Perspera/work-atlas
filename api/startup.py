@@ -457,6 +457,15 @@ NEW_PERMISSION_GRANTS = (
     ("action.metrics.newpart_import", "action.scan"),
     # 指标监控页：已能看看板总台的人，一并看到指标监控
     ("page.metrics", "page.dashboard"),
+    # 分仓调拨计划：沿用指标监控/扫描/导出的既有授权
+    ("page.plan", "page.metrics"),
+    ("action.plan.upload", "action.scan"),
+    ("action.plan.run", "action.scan"),
+    ("action.plan.override", "action.scan"),
+    ("action.plan.review", "action.scan"),
+    ("action.plan.publish", "action.dashboard.publish"),
+    ("action.plan.params", "action.scan"),
+    ("action.plan.no_transfer", "action.scan"),
 )
 
 
