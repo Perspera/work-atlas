@@ -52,6 +52,7 @@ export default function PlanPage() {
   const toast = useApp((s) => s.toast);
   const me = useApp((s) => s.me);
   const [selected, setSelected] = useState<number | null>(null);
+  const [view, setView] = useState<"runs" | "sources">("runs");
   const meta = useQuery({
     queryKey: ["plan", "meta"],
     queryFn: () => api<any>("/api/plan/meta"),
@@ -65,6 +66,10 @@ export default function PlanPage() {
 
   useEffect(() => {
     if (selected === null && runs.data?.rows?.length) setSelected(runs.data.rows[0].id);
+  }, [runs.data, selected]);
+
+  useEffect(() => {
+    if (selected === null && runs.data && !runs.data.rows?.length) setView("sources");
   }, [runs.data, selected]);
 
   const run = useQuery({
@@ -82,11 +87,28 @@ export default function PlanPage() {
         title="分仓调拨计划"
         sub="按库存、在途、订单池与历史销量生成建议调拨量；审核后可调整并发布。"
       >
+        <Seg
+          items={[
+            { key: "runs", label: "计划批次" },
+            { key: "sources", label: "数据源导入" },
+          ]}
+          value={view}
+          onChange={setView}
+        />
         <button className="btn" onClick={() => void qc.invalidateQueries({ queryKey: ["plan"] })}>
           刷新
         </button>
       </PageHead>
 
+      {view === "sources" ? (
+        <Panel
+          title="数据源导入"
+          sub="先上传 ASN、库存、订单池、供应信息、价格表；主数据/替换件可选。每次计算使用各类型最新文件。"
+        >
+          <SourcesTab meta={meta.data} />
+        </Panel>
+      ) : (
+        <>
       {meta.data && (
         <KpiBand cols={4}>
           <Kpi label="计划期" value={run.data?.period || "—"} sub={run.data?.warehouse || "华南分仓"} />
@@ -114,7 +136,10 @@ export default function PlanPage() {
             rows={runs.data?.rows || []}
             selected={selected}
             onSelect={setSelected}
-            onCreate={() => void qc.invalidateQueries({ queryKey: ["plan"] })}
+            onCreate={() => {
+              setView("runs");
+              void qc.invalidateQueries({ queryKey: ["plan"] });
+            }}
           />
         </Panel>
 
@@ -135,6 +160,8 @@ export default function PlanPage() {
           {selected && run.isError && <Empty text={`计划加载失败：${errText(run.error)}`} />}
         </div>
       </div>
+        </>
+      )}
     </>
   );
 }
