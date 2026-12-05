@@ -516,6 +516,7 @@ powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1 -Keep 3  # 改保留�
 6. 30 次健康检查（`/api/health`），失败自动回滚到上一版本
 
 - **发布不覆盖数据**：`releases/` 只放代码，各版本里的 `data` 都指向 `shared/data`
+- **nginx 上传体积**：线上经 nginx 反代，`/etc/nginx/conf.d/work-atlas.conf` 的 `client_max_body_size` 必须 ≥ 128m——备件主数据 xlsx 约 58MB（WMS 报表只有 ~1MB）。仓库模板 `deploy/nginx-work-atlas.conf` 已同步；改完执行 `nginx -t && systemctl reload nginx`。被拦时 nginx access log 记 `413`，应用日志完全没有记录。
 - 回滚：`ssh root@8.163.57.96 'ln -sfn /opt/work-atlas/releases/<上一版本> /opt/work-atlas/current && systemctl restart work-atlas'`
 - `deploy/deploy.ps1` 必须保持 UTF-8 with BOM；`run_wms_download.bat` 必须保持 CRLF
 
@@ -747,6 +748,20 @@ python -c "import db,auth; c=db.init_db(); auth.set_password(c,1,'新密码Abc12
 
 **扫描告警「读取失败 No module named 'openpyxl'」**
 启动服务的 Python 没装 xlsx 解析库。双击「启动看板.bat」启动会自动选带依赖的解释器；如果是手动启动的，给那个解释器装依赖：`"<该解释器路径>" -m pip install -r requirements.txt`，然后重启服务、等下一轮扫描（默认 60 秒）会自动重试失败文件。服务启动时控制台和 `data/server.log` 也会提示缺依赖。
+
+**上传文件报 413 / 点「上传」没反应**
+症状：页面提示「导入失败：请求失败（413）」或「上传文件太大…」，但服务端 `data/server.log` 没有任何记录。
+原因：请求在 nginx 层被 `client_max_body_size`（旧模板 32m）拦下，根本没到应用。备件主数据 xlsx 约 58MB，WMS 报表只有 ~1MB，所以只有备件主数据会撞到。
+处理：
+```bash
+grep 'parts/import' /var/log/nginx/access.log | tail    # 看到 413 即确认
+sed -i 's/client_max_body_size 32m;/client_max_body_size 128m;/' /etc/nginx/conf.d/work-atlas.conf
+nginx -t && systemctl reload nginx
+```
+仓库模板 `deploy/nginx-work-atlas.conf` 已是 128m，重建服务器按模板安装即可。确认已放行（应返回 401 = 请求到了应用，而不是 413）：
+```bash
+head -c 60000000 /dev/zero > /tmp/p && curl -s -o /dev/null -w '%{http_code}\n' -X POST --data-binary @/tmp/p http://127.0.0.1:18081/api/parts/import; rm -f /tmp/p
+```
 
 **备件主数据导入报「database is locked」**
 旧版在 PMS 派单监控表整表替换时于写事务内解析整份 xlsx，写锁被占几十秒，备件导入每 2000 行提交一次就会撞锁。现在：PMS 解析移到事务外（写锁只覆盖秒级的替换阶段），备件导入每批写入遇锁自动退避重试（最长约 10 分钟），失败时提示「数据库正忙…请稍后重试」。若仍失败，看 `data/server.log` 里的「备件主数据导入失败」，并确认没有多个服务进程同时使用同一个 `data/dashboard.db`。另：`data/dashboard.db-wal` 异常膨胀（超过 256MB）时服务启动会自动截断，平时也会截到 64MB 上限，无需手工处理。

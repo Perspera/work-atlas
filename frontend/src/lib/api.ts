@@ -57,10 +57,13 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   const data: unknown = type.includes("json") ? await res.json() : await res.text();
 
   if (!res.ok) {
-    const message =
+    let message =
       data && typeof data === "object" && "error" in data
         ? String((data as { error: unknown }).error)
         : `请求失败（${res.status}）`;
+    if (res.status === 413) {
+      message = "上传文件太大，被服务器拦截（413）；请让管理员调大 nginx 的 client_max_body_size";
+    }
     if (res.status === 401 || res.status === 428) {
       window.dispatchEvent(new CustomEvent(AUTH_EVENT));
     }
