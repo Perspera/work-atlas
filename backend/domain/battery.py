@@ -618,13 +618,15 @@ def forecast_sales(history, today=None):
     current = "%04d-%02d" % (today.year, today.month)
     empty = {
         "months": [], "values": [], "method": "", "method_key": "",
-        "fallback": False, "points": 0, "backtest": [],
+        "fallback": False, "points": 0, "backtest": [], "current": None,
         "accuracy": {"mae": None, "samples": 0}, "candidates": [],
     }
     dense = _dense_history(history, current)
     if not dense:
         return empty
     actual = dict(dense)
+    # 当月数据不完整（只到数据日），预测与回测都只用当月之前的完整月份
+    complete = [(month, value) for month, value in dense if month < current]
     window = _series_window(today)
     stats = {}
     for key, _label in FORECAST_METHODS:
@@ -632,7 +634,7 @@ def forecast_sales(history, today=None):
         for month in window:
             if month >= current:
                 continue
-            value = _predict_method(key, dense, month)
+            value = _predict_method(key, complete, month)
             if value is None:
                 continue
             predictions[month] = value
@@ -649,17 +651,24 @@ def forecast_sales(history, today=None):
     if chosen is None:
         chosen, fallback = "weighted_linear", True
     future_months = [_shift_month(current, step) for step in range(1, FORECAST_STEPS + 1)]
-    raw = [_predict_method(chosen, dense, month) for month in future_months]
+    raw = [_predict_method(chosen, complete, month) for month in future_months]
+    used = chosen
     if any(value is None for value in raw):
-        chosen, fallback = "weighted_linear", True
-        raw = [_predict_method(chosen, dense, month) for month in future_months]
-    samples, mae, predictions = stats[chosen]
+        fallback = True
+        for candidate in ("weighted_linear", "linear", "ma3", "last"):
+            values = [_predict_method(candidate, complete, month) for month in future_months]
+            if all(value is not None for value in values):
+                used, raw = candidate, values
+                break
+    samples, mae, predictions = stats[used]
     if any(value is None for value in raw):
         candidates = [{"key": key, "label": label, "mae": _round1(stats[key][1]),
                        "samples": stats[key][0]} for key, label in FORECAST_METHODS]
-        return {**empty, "fallback": True, "method_key": chosen, "points": samples,
+        return {**empty, "current": None, "fallback": True, "method_key": used,
+                "points": samples,
                 "accuracy": {"mae": _round1(mae), "samples": samples},
                 "candidates": candidates}
+    current_value = _predict_method(used, complete, current)
     backtest = []
     for month in window:
         if month >= current or month not in predictions:
@@ -671,11 +680,13 @@ def forecast_sales(history, today=None):
     return {
         "months": future_months,
         "values": [_round_int(value) for value in raw],
-        "method": FORECAST_LABELS[chosen],
-        "method_key": chosen,
+        "method": FORECAST_LABELS[used],
+        "method_key": used,
         "fallback": fallback,
         "points": samples,
         "backtest": backtest,
+        "current": ({"month": current, "value": _round_int(current_value)}
+                    if current_value is not None else None),
         "accuracy": {"mae": _round1(mae), "samples": samples},
         "candidates": candidates,
     }
@@ -811,7 +822,7 @@ def monthly_series(conn, part_code, today=None):
         "peak_month": "",
         "peak_qty": 0.0,
         "forecast": {"months": [], "values": [], "method": "", "method_key": "",
-                     "fallback": False, "points": 0, "backtest": [],
+                     "fallback": False, "points": 0, "backtest": [], "current": None,
                      "accuracy": {"mae": None, "samples": 0}, "candidates": []},
     }
     if not code:

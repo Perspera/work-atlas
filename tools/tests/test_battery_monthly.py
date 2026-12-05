@@ -123,6 +123,8 @@ def main():
               and forecast["fallback"] is True, str(forecast))
         check("预测：回测线与窗口等长（12 个月）",
               len(forecast["backtest"]) == 12, str(forecast["backtest"]))
+        check("预测：E1 当月也补一个整数点", forecast["current"]["month"] == "2026-12"
+              and isinstance(forecast["current"]["value"], int), str(forecast["current"]))
 
         series_e2 = battery.monthly_series(conn, "E2", today=date(2026, 12, 5))
         check("折线：E2 窗口内 10 月=1、合计 1",
@@ -144,6 +146,8 @@ def main():
         check("线性回测 MAE=0 选中线性类方法",
               linear["method_key"] in ("weighted_linear", "linear")
               and linear["accuracy"]["mae"] == 0, str(linear))
+        check("当月也有一个整数预测点", linear["current"] == {"month": "2027-01", "value": 120},
+              str(linear["current"]))
 
         # 预测：两年同月同值 → 同比法 MAE=0，未来取上一年同月
         seasonal_history = []
@@ -155,9 +159,13 @@ def main():
               and seasonal["accuracy"]["mae"] == 0, str(seasonal))
         check("同比法未来三个月 = 上一年同月",
               seasonal["values"] == [10, 20, 30], str(seasonal["values"]))
+        check("同比法当月预测 = 上一年当月",
+              seasonal["current"] == {"month": "2026-12", "value": 120}, str(seasonal["current"]))
 
         thin = battery.forecast_sales([("2026-11", 5.0)], today=date(2026, 12, 5))
-        check("单月数据：不出预测且标记回退", thin["months"] == [] and thin["fallback"] is True, str(thin))
+        check("单月数据：回退上一月延续并标记回退",
+              thin["values"] == [5, 5, 5] and thin["method_key"] == "last"
+              and thin["fallback"] is True, str(thin))
 
         check("预测值四舍五入成非负整数",
               battery._round_int(4.5) == 5 and battery._round_int(5.49) == 5

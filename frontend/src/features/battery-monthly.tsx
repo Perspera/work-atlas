@@ -31,6 +31,7 @@ interface ForecastData {
   fallback: boolean;
   points: number;
   backtest: (number | null)[];
+  current: { month: string; value: number } | null;
   accuracy: { mae: number | null; samples: number };
   candidates: ForecastCandidate[];
 }
@@ -117,8 +118,14 @@ function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
   const backtestValues = hasForecast
     ? [...forecast!.backtest, ...Array.from({ length: futureCount }, () => null)]
     : [];
+  const currentPoint = hasForecast && forecast?.current ? forecast.current : null;
   const futureValues = hasForecast
-    ? [...Array.from({ length: historyCount }, () => null), ...forecast!.values]
+    ? categories.map((_, index) => {
+        if (index >= historyCount) return forecast!.values[index - historyCount];
+        // 当月没有完整数据，补一个当月预测点，让虚线从当月开始
+        if (index === historyCount - 1 && currentPoint) return currentPoint.value;
+        return null;
+      })
     : [];
   const lines = data
     ? [
@@ -158,6 +165,7 @@ function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
                   ? `（回测 MAE ${maeText}，${forecast.accuracy.samples} 个月${forecast.fallback ? "，样本不足已回退" : ""}）`
                   : "（样本不足，已回退）"}
                 {" · "}
+                {currentPoint ? `当月（${currentPoint.month}）≈ ${num(currentPoint.value)} · ` : ""}
                 {forecast.months
                   .map((month, index) => `${month} ≈ ${num(forecast.values[index])}`)
                   .join("、")}
