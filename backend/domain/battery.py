@@ -508,6 +508,83 @@ def _month_coverage(month, today=None):
     return 1.0
 
 
+SERIES_MONTHS = 12
+FORECAST_STEPS = 3
+FORECAST_MIN_MONTHS = 3
+FORECAST_METHOD = "近 12 个月加权线性趋势"
+
+
+def _shift_month(month, delta):
+    """YYYY-MM 加减月份，非法输入返回空串。"""
+    try:
+        year, mon = int(month[:4]), int(month[5:7])
+    except (TypeError, ValueError):
+        return ""
+    total = year * 12 + (mon - 1) + int(delta)
+    return "%04d-%02d" % (total // 12, total % 12 + 1)
+
+
+def _month_index(month):
+    try:
+        return int(month[:4]) * 12 + int(month[5:7]) - 1
+    except (TypeError, ValueError):
+        return None
+
+
+def _series_window(today=None):
+    """截至 today 所在月的 12 个月（旧→新），作为折线图窗口。"""
+    today = today or date.today()
+    end = "%04d-%02d" % (today.year, today.month)
+    return [_shift_month(end, -offset) for offset in range(SERIES_MONTHS - 1, -1, -1)]
+
+
+def forecast_sales(months, counts, today=None):
+    """按完整月的加权线性趋势外推未来 3 个月，负值截 0。
+
+    months 是折线图窗口（旧→新）；只取严格早于当前月的完整月做样本，
+    权重从旧到新 1..n；完整月不足 3 个或销量全 0 时不出预测。
+    """
+    today = today or date.today()
+    current = "%04d-%02d" % (today.year, today.month)
+    window = list(months or [])
+    empty = {"months": [], "values": [], "method": "", "points": 0}
+    if not window:
+        return empty
+    index = {month: pos for pos, month in enumerate(window)}
+    base_index = _month_index(window[0])
+    xs, ys = [], []
+    for month in window:
+        if month >= current:
+            continue
+        xs.append(float(index[month]))
+        ys.append(float((counts or {}).get(month) or 0))
+    points = len(xs)
+    if points < FORECAST_MIN_MONTHS or not any(ys) or base_index is None:
+        return {"months": [], "values": [], "method": "", "points": points}
+    weights = [float(i + 1) for i in range(points)]
+    total_weight = sum(weights)
+    mean_x = sum(w * x for w, x in zip(weights, xs)) / total_weight
+    mean_y = sum(w * y for w, y in zip(weights, ys)) / total_weight
+    variance = sum(w * (x - mean_x) ** 2 for w, x in zip(weights, xs))
+    covariance = sum(w * (x - mean_x) * (y - mean_y)
+                     for w, x, y in zip(weights, xs, ys))
+    slope = (covariance / variance) if variance else 0.0
+    intercept = mean_y - slope * mean_x
+    forecast_months, forecast_values = [], []
+    for step in range(1, FORECAST_STEPS + 1):
+        month = _shift_month(current, step)
+        month_index = _month_index(month)
+        position = (month_index - base_index) if month_index is not None else len(window) - 1 + step
+        forecast_months.append(month)
+        forecast_values.append(round(max(0.0, intercept + slope * position), 1))
+    return {
+        "months": forecast_months,
+        "values": forecast_values,
+        "method": FORECAST_METHOD,
+        "points": points,
+    }
+
+
 def weighted_monthly_average(months, counts, today=None):
     """近 6 个月加权月均：当月按覆盖天数折算成整月等效，权重从旧到新 1..k。"""
     tail = list(months)[-6:]
@@ -623,27 +700,38 @@ def monthly_table(conn, month_from="", month_to="", q="", today=None):
 
 
 def monthly_series(conn, part_code, today=None):
-    """单个编码的全历史月销量（首月→末月零填充）与近 6 个月加权月均。"""
+    """单个编码近 12 个月月销量、加权月均与未来 3 个月预测。"""
     code = str(part_code or "").strip()
-    base = {"part_code": code, "part_name": "", "months": [], "values": [],
-            "total": 0.0, "avg": 0.0, "avg_months": [], "peak_month": "", "peak_qty": 0.0}
+    today = today or date.today()
+    months = _series_window(today)
+    base = {
+        "part_code": code,
+        "part_name": "",
+        "months": months,
+        "values": [0.0 for _ in months],
+        "total": 0.0,
+        "avg": 0.0,
+        "avg_months": [],
+        "peak_month": "",
+        "peak_qty": 0.0,
+        "forecast": {"months": [], "values": [], "method": "", "points": 0},
+    }
     if not code:
         return base
     bf = _battery_filter(_has_parts(conn))
     sql = MONTHLY_SQL.format(bf=bf, where_sql=" WHERE a.part_code = ?")
     counts, name = {}, ""
+    window = set(months)
     for row in conn.execute(sql, [code]):
         month = row["month"] or ""
-        if not month:
+        if not month or month not in window:
             continue
         counts[month] = counts.get(month, 0.0) + float(row["qty"] or 0)
         if row["part_name"] and not name:
             name = row["part_name"]
-    months = _month_range(min(counts), max(counts)) if counts else []
     values = [round(counts.get(month, 0.0), 4) for month in months]
     total = round(sum(values), 4)
-    stats = weighted_monthly_average(months, dict(zip(months, values)), today) if months else \
-        {"avg": 0.0, "months_used": []}
+    stats = weighted_monthly_average(months, dict(zip(months, values)), today)
     peak_month, peak_qty = "", 0.0
     if values and max(values) > 0:
         peak_index = values.index(max(values))
@@ -658,6 +746,7 @@ def monthly_series(conn, part_code, today=None):
         "avg_months": stats["months_used"],
         "peak_month": peak_month,
         "peak_qty": peak_qty,
+        "forecast": forecast_sales(months, dict(zip(months, values)), today),
     }
 
 

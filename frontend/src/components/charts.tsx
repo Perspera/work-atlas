@@ -151,34 +151,52 @@ export function LineChart({
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
   const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
+  const colors = palette?.length ? palette : PALETTE;
   const lineOption = {
     ...option,
-    series: series.map((item, index) => ({
-      name: item.name,
-      type: "line",
-      data: item.values,
-      smooth: true,
-      symbolSize: 6,
-      areaStyle: { opacity: 0.08 },
-      label: {
-        show: Boolean(showValues),
-        position: "top",
-        color: labelColor || "#5b6472",
-        fontSize,
-      },
-      // 同一时刻多条线的数值按大小排序上下错开：值越高越靠上，相邻至少 22px
-      labelLayout: (params: { dataIndex: number }) => {
-        const at = params.dataIndex;
-        const mine = Number(item.values[at] ?? 0);
-        let rank = 0;
-        series.forEach((other, otherIndex) => {
-          if (otherIndex === index) return;
-          const value = Number(other.values[at] ?? 0);
-          if (value > mine || (value === mine && otherIndex < index)) rank += 1;
-        });
-        return { dy: (rank - (series.length - 1) / 2) * 22 };
-      },
-    })),
+    series: series.map((item, index) => {
+      const ink = item.color || colors[index % colors.length];
+      return {
+        name: item.name,
+        type: "line",
+        data: item.values,
+        smooth: true,
+        symbol: item.dashed ? "emptyCircle" : "circle",
+        symbolSize: 6,
+        itemStyle: { color: ink },
+        lineStyle: {
+          color: ink,
+          width: item.dashed ? 2 : 2.5,
+          type: item.dashed ? "dashed" : "solid",
+        },
+        areaStyle: item.dashed ? undefined : { opacity: 0.08, color: ink },
+        label: {
+          show: Boolean(showValues),
+          position: "top",
+          color: labelColor || "#5b6472",
+          fontSize,
+          // 0 与缺月不标数值，避免 12 个「0」把线压住
+          formatter: (params: { value?: number | string | null }) => {
+            if (params.value === null || params.value === undefined) return "";
+            const value = Number(params.value);
+            if (!value) return "";
+            return Number.isInteger(value) ? String(value) : value.toFixed(1);
+          },
+        },
+        // 同一时刻多条线的数值按大小排序上下错开：值越高越靠上，相邻至少 22px
+        labelLayout: (params: { dataIndex: number }) => {
+          const at = params.dataIndex;
+          const mine = Number(item.values[at] ?? 0);
+          let rank = 0;
+          series.forEach((other, otherIndex) => {
+            if (otherIndex === index) return;
+            const value = Number(other.values[at] ?? 0);
+            if (value > mine || (value === mine && otherIndex < index)) rank += 1;
+          });
+          return { dy: (rank - (series.length - 1) / 2) * 22 };
+        },
+      };
+    }),
   };
   return <ReactEChartsCore echarts={echarts} notMerge style={{ height }} option={lineOption} />;
 }

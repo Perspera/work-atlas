@@ -106,21 +106,43 @@ def main():
               round(partial_rows["E1"]["avg"], 2) == 10.0, str(partial_rows["E1"]["avg"]))
         check("当月窗口内无数据的编码不出现在结果里", "E2" not in partial_rows, str(sorted(partial_rows)))
 
-        series = battery.monthly_series(conn, "E1", today=month_end)
-        check("单编码折线：月份与数值", series["months"] == ["2026-10", "2026-11"]
-              and series["values"] == [4, 5], str(series))
-        check("单编码折线：合计 9 / 月均 4.67",
-              series["total"] == 9 and round(series["avg"], 2) == 4.67, str(series))
-        check("单编码折线：峰值 2026-11 / 5",
+        series = battery.monthly_series(conn, "E1", today=date(2026, 12, 5))
+        check("折线：近 12 个月窗口", len(series["months"]) == 12
+              and series["months"][0] == "2026-01" and series["months"][-1] == "2026-12",
+              str(series["months"]))
+        check("折线：窗口内数值", series["values"][9] == 4 and series["values"][10] == 5
+              and series["total"] == 9, str(series["values"]))
+        check("折线：加权月均 1.95", round(series["avg"], 2) == 1.95, str(series["avg"]))
+        check("折线：峰值 2026-11 / 5",
               (series["peak_month"], series["peak_qty"]) == ("2026-11", 5), str(series))
 
-        series_e2 = battery.monthly_series(conn, "E2")
-        check("单编码折线：零填充 29 个月", len(series_e2["months"]) == 29, len(series_e2["months"]))
-        check("单编码折线：E2 合计 6", series_e2["total"] == 6, str(series_e2["total"]))
+        forecast = series["forecast"]
+        check("预测：未来 3 个完整月", forecast["months"] == ["2027-01", "2027-02", "2027-03"],
+              str(forecast))
+        check("预测：3 个值且非负递增", len(forecast["values"]) == 3
+              and all(value >= 0 for value in forecast["values"])
+              and forecast["values"][2] >= forecast["values"][0], str(forecast))
+        check("预测：方法与样本数", forecast["method"] == battery.FORECAST_METHOD
+              and forecast["points"] == 11, str(forecast))
 
-        empty_series = battery.monthly_series(conn, "NOPE")
-        check("未知编码返回空折线", empty_series["months"] == [] and empty_series["total"] == 0
-              and empty_series["avg"] == 0, str(empty_series))
+        series_e2 = battery.monthly_series(conn, "E2", today=date(2026, 12, 5))
+        check("折线：E2 窗口内 10 月=1、合计 1",
+              len(series_e2["months"]) == 12 and series_e2["values"][9] == 1
+              and series_e2["total"] == 1, str(series_e2))
+
+        empty_series = battery.monthly_series(conn, "NOPE", today=date(2026, 12, 5))
+        check("未知编码：12 个 0 且无预测", len(empty_series["months"]) == 12
+              and empty_series["total"] == 0 and empty_series["avg"] == 0
+              and empty_series["forecast"]["months"] == [], str(empty_series))
+
+        # 预测纯函数：完美线性 10,20,…,110 → 未来三个月精确 130/140/150
+        linear_today = date(2027, 1, 15)
+        linear_months = battery._series_window(linear_today)
+        linear_counts = {month: float((index + 1) * 10)
+                         for index, month in enumerate(linear_months[:-1])}
+        linear = battery.forecast_sales(linear_months, linear_counts, today=linear_today)
+        check("预测线性外推 130/140/150", linear["values"] == [130.0, 140.0, 150.0],
+              str(linear))
 
         header, export_rows = battery.export_monthly(conn)
         check("导出表头含月均（加权）", "月均（加权）" in header and header[-1] == "合计", str(header))

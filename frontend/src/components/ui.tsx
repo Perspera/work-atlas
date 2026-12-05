@@ -132,17 +132,19 @@ export function Modal({
   onClose,
   footer,
   wide,
+  xl,
   children,
 }: {
   title: string;
   onClose: () => void;
   footer?: ReactNode;
   wide?: boolean;
+  xl?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className="modal-mask" onClick={onClose}>
-      <div className={`modal${wide ? " wide" : ""}`} onClick={(event) => event.stopPropagation()}>
+      <div className={`modal${wide ? " wide" : ""}${xl ? " xl" : ""}`} onClick={(event) => event.stopPropagation()}>
         <div className="modal-head">
           <div className="modal-title">{title}</div>
           <button className="modal-close" onClick={onClose} aria-label="关闭">

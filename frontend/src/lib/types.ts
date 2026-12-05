@@ -42,7 +42,10 @@ export interface Meta {
 
 export interface Series {
   name: string;
-  values: number[];
+  /** 缺月用 null 占位（预测线前半段不画点）。 */
+  values: (number | null)[];
+  color?: string;
+  dashed?: boolean;
 }
 
 /* ---------------- 大屏播放配置（backend/domain/screen_config.py） ---------------- */

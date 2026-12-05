@@ -16,6 +16,13 @@ interface MonthlyItem {
   avg: number;
 }
 
+interface ForecastData {
+  months: string[];
+  values: number[];
+  method: string;
+  points: number;
+}
+
 interface SeriesData {
   part_code: string;
   part_name: string;
@@ -26,6 +33,7 @@ interface SeriesData {
   avg_months: string[];
   peak_month: string;
   peak_qty: number;
+  forecast: ForecastData;
 }
 
 interface MonthlyData {
@@ -80,18 +88,39 @@ function StatBlock({ label, value }: { label: string; value: string }) {
   );
 }
 
+function forecastValueText(value: number | undefined): string {
+  if (value === undefined || value === null) return "—";
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
 function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
   const series = useQuery({
     queryKey: ["battery", "series", code],
     queryFn: () => api<SeriesData>("/api/battery/monthly/series", { query: { code } }),
   });
   const data = series.data;
+  const forecast = data?.forecast;
+  const hasForecast = Boolean(forecast && forecast.months.length > 0);
+  const categories = data ? [...data.months, ...(hasForecast ? forecast!.months : [])] : [];
+  const actualValues = data
+    ? [...data.values, ...(hasForecast ? forecast!.months.map(() => null) : [])]
+    : [];
+  const forecastValues = data
+    ? [...data.months.map(() => null), ...(hasForecast ? forecast!.values : [])]
+    : [];
+  const lines = data
+    ? [
+        { name: "销量", values: actualValues as (number | null)[], color: "#1d5fbf" },
+        ...(hasForecast
+          ? [{ name: "预测", values: forecastValues as (number | null)[], color: "#b45309", dashed: true }]
+          : []),
+      ]
+    : [];
   return (
-    <Modal wide title={`${code} · 历史销量`} onClose={onClose}>
+    <Modal xl wide title={`${code} · 近一年销量`} onClose={onClose}>
       {series.isLoading && <Loading />}
       {series.error && <Empty text={(series.error as Error).message} />}
-      {data && data.months.length === 0 && <Empty text="该编码暂无销售记录" />}
-      {data && data.months.length > 0 && (
+      {data && (
         <>
           <div className="muted small" style={{ marginBottom: 10 }}>
             {data.part_name || "—"} · {data.months[0]} ~ {data.months[data.months.length - 1]}
@@ -103,8 +132,14 @@ function SeriesModal({ code, onClose }: { code: string; onClose: () => void }) {
             <StatBlock label="月均（加权）" value={num(data.avg, 1)} />
             <StatBlock label="峰值" value={data.peak_month ? `${data.peak_month} · ${num(data.peak_qty)}` : "—"} />
           </div>
-          <LineChart categories={data.months} series={[{ name: "销量", values: data.values }]}
-            height={320} showValues={data.months.length <= 18} />
+          <LineChart categories={categories} series={lines} height={420} showValues fontSize={11} />
+          <div className="muted small" style={{ marginTop: 8 }}>
+            {hasForecast
+              ? `预测（${forecast!.method}）：${forecast!.months
+                  .map((month, index) => `${month} ≈ ${forecastValueText(forecast!.values[index])}`)
+                  .join("、")} · 仅供参考`
+              : "近 12 个月样本不足，暂不预测"}
+          </div>
         </>
       )}
     </Modal>
