@@ -17,6 +17,14 @@ PERIOD_RE = re.compile(r"^20\d{2}-(0[1-9]|1[0-2])$")
 PARAM_KEYS = set(PARAM_DEFAULTS)
 
 
+def _uid(user):
+    return user["id"] if user else None
+
+
+def _uname(user):
+    return (user["username"] if user else "") or ""
+
+
 def get_run(conn, run_id):
     row = conn.execute("SELECT * FROM plan_run WHERE id=?", (run_id,)).fetchone()
     if not row:
@@ -89,7 +97,7 @@ def create_run(conn, period, warehouse, user, note="", source_mode="new"):
             "INSERT INTO plan_run(period, warehouse, status, formula_version, source_mode, note, "
             "created_by, created_by_name, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
             (period, warehouse, "draft", "v1.0", source_mode, note or "",
-             user.get("id"), user.get("username") or "", stamp),
+             _uid(user), _uname(user), stamp),
         )
         run_id = cur.lastrowid
         for kind in sources.REQUIRED_KINDS + sources.OPTIONAL_KINDS:
@@ -168,13 +176,13 @@ def set_line_override(conn, line_id, qty, reason, user, ip=""):
             "UPDATE plan_line SET ab_final=?, ad_cartons=?, af_volume_total=?, an_amount=?, "
             "override_qty=?, override_reason=?, override_by=?, override_by_name=?, "
             "override_at=?, updated_at=? WHERE id=?",
-            (qty, ad, af, an, qty, reason, user.get("id"), user.get("username") or "", stamp, stamp, line_id),
+            (qty, ad, af, an, qty, reason, _uid(user), _uname(user), stamp, stamp, line_id),
         )
         conn.execute(
             "INSERT INTO plan_override(run_id, line_id, part_code, old_qty, new_qty, reason, "
             "user_id, username, ip, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (run["id"], line_id, line["part_code"], line["ab_final"], qty, reason,
-             user.get("id"), user.get("username") or "", ip, stamp),
+             _uid(user), _uname(user), ip, stamp),
         )
     db.audit(conn, user, ip, "plan.line.override", line["part_code"], "%.3f->%.3f %s" % (line["ab_final"], qty, reason))
     return dict(conn.execute("SELECT * FROM plan_line WHERE id=?", (line_id,)).fetchone())
@@ -206,13 +214,13 @@ def bulk_override(conn, run_id, items, reason, user, ip=""):
                 "UPDATE plan_line SET ab_final=?, ad_cartons=?, af_volume_total=?, an_amount=?, "
                 "override_qty=?, override_reason=?, override_by=?, override_by_name=?, "
                 "override_at=?, updated_at=? WHERE id=?",
-                (qty, ad, af, an, qty, reason, user.get("id"), user.get("username") or "", stamp, stamp, line_id),
+                (qty, ad, af, an, qty, reason, _uid(user), _uname(user), stamp, stamp, line_id),
             )
             conn.execute(
                 "INSERT INTO plan_override(run_id, line_id, part_code, old_qty, new_qty, reason, "
                 "user_id, username, ip, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (run_id, line_id, line["part_code"], line["ab_final"], qty, reason,
-                 user.get("id"), user.get("username") or "", ip, stamp),
+                 _uid(user), _uname(user), ip, stamp),
             )
             changed += 1
     db.audit(conn, user, ip, "plan.line.bulk_override", str(run_id), "%d 条" % changed)
@@ -241,7 +249,7 @@ def approve(conn, run_id, user, ip=""):
         conn.execute(
             "UPDATE plan_run SET status='approved', reviewed_at=?, reviewed_by=?, "
             "reviewed_by_name=? WHERE id=?",
-            (stamp, user.get("id"), user.get("username") or "", run_id),
+            (stamp, _uid(user), _uname(user), run_id),
         )
     db.audit(conn, user, ip, "plan.run.approve", str(run_id), "")
     return get_run(conn, run_id)
@@ -257,7 +265,7 @@ def reject(conn, run_id, user, note="", ip=""):
         conn.execute(
             "UPDATE plan_run SET status='ready', reviewed_at=?, reviewed_by=?, "
             "reviewed_by_name=?, note=? WHERE id=?",
-            (stamp, user.get("id"), user.get("username") or "",
+            (stamp, _uid(user), _uname(user),
              ("驳回：%s" % note) if note else (run.get("note") or ""), run_id),
         )
     db.audit(conn, user, ip, "plan.run.reject", str(run_id), note)
@@ -273,7 +281,7 @@ def publish(conn, run_id, user, ip=""):
         conn.execute(
             "UPDATE plan_run SET status='published', published_at=?, published_by=?, "
             "published_by_name=? WHERE id=?",
-            (stamp, user.get("id"), user.get("username") or "", run_id),
+            (stamp, _uid(user), _uname(user), run_id),
         )
     db.audit(conn, user, ip, "plan.run.publish", str(run_id), "")
     return get_run(conn, run_id)
@@ -329,7 +337,7 @@ def save_params(conn, payload, user, ip=""):
                 "INSERT INTO plan_param(key, value, updated_at, updated_by) VALUES(?,?,?,?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, "
                 "updated_by=excluded.updated_by",
-                (key, value, stamp, user.get("username") or ""),
+                (key, value, stamp, _uname(user)),
             )
     db.audit(conn, user, ip, "plan.params.save", "", json.dumps(clean, ensure_ascii=False))
     return params(conn)
@@ -373,8 +381,8 @@ def no_transfer_add(conn, code, name, reason, user, ip=""):
             "created_by, created_by_name, created_at, updated_at) VALUES(?,?,?,1,?,?,?,?) "
             "ON CONFLICT(part_code) DO UPDATE SET part_name=excluded.part_name, reason=excluded.reason, "
             "active=1, updated_at=excluded.updated_at",
-            (code, str(name or "").strip(), str(reason or "").strip(), user.get("id"),
-             user.get("username") or "", stamp, stamp),
+            (code, str(name or "").strip(), str(reason or "").strip(), _uid(user),
+             _uname(user), stamp, stamp),
         )
     db.audit(conn, user, ip, "plan.no_transfer.add", code, str(reason or ""))
     return {"part_code": code}

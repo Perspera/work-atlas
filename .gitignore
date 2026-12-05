@@ -18,6 +18,10 @@ data/source_archive/
 # 指标监控页直传的派单监控表（只存服务器本机，不回写 Z 盘）
 data/pms_upload/
 
+# 分仓调拨计划上传的源文件/历史订单池（运行时数据，不入库）
+data/plan_upload/
+data/plan_history/
+
 # ===== WMS 自动下载工具运行时产物 =====
 tools/wms_download/profile/
 tools/wms_download/downloads/

@@ -20,13 +20,18 @@ def active_run():
     return None
 
 
-def start(run_id, config):
-    """把 run 置 computing 并起线程；返回 run_id。"""
+def start(run_id, config, conn=None):
+    """把 run 置 computing 并起线程；返回 run_id。
+
+    HTTP 层传入请求连接，避免 db.connect() 复用并关闭线程本地连接。
+    """
+    own_conn = conn is None
     with _LOCK:
         running = active_run()
         if running:
             raise ValueError("已有计划正在计算（#%s），请等它结束" % running)
-        conn = db.connect(timeout=30)
+        if conn is None:
+            conn = db.connect(timeout=30)
         try:
             run = repo.get_run(conn, run_id)
             if not run:
@@ -47,7 +52,8 @@ def start(run_id, config):
             )
             conn.commit()
         finally:
-            conn.close()
+            if own_conn:
+                conn.close()
         thread = threading.Thread(target=_worker, args=(run_id, dict(config or {})), daemon=True)
         _ACTIVE["run_id"] = run_id
         _ACTIVE["thread"] = thread

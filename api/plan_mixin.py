@@ -78,7 +78,7 @@ class PlanMixin:
                 "INSERT INTO plan_source(kind, name, path, sha256, size, rows, status, "
                 "uploaded_at, uploaded_by) VALUES(?,?,?,?,?,?,'ok',?,?)",
                 (kind, name, saved["path"], saved["sha256"], saved["size"], info["rows"],
-                 stamp, self.user.get("username") or ""),
+                 stamp, self.user["username"] or ""),
             )
             source_id = cur.lastrowid
         refresh = {}
@@ -172,7 +172,7 @@ class PlanMixin:
         self.require("action.plan.run")
         run_id = _int(match.group(1))
         try:
-            jobs.start(run_id, CONFIG)
+            jobs.start(run_id, CONFIG, conn=self.conn)
         except ValueError as exc:
             raise ApiError(409, str(exc))
         run = repo.get_run(self.conn, run_id)
