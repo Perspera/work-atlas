@@ -6,6 +6,7 @@ import { num, pct } from "../lib/format";
 import { useBizDate, useMeta } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
+import BatteryMonthlyPanel from "../features/battery-monthly";
 
 interface BatteryRow {
   order_date: string;
@@ -90,7 +91,8 @@ export default function BatteryPage() {
   const toast = useApp((state) => state.toast);
   const canManage = hasPerm(me, "action.battery.manage");
 
-  const [mode, setMode] = useState<"live" | "archive">("live");
+  const [mode, setMode] = useState<"live" | "archive" | "monthly">("live");
+  const [monthlyRefresh, setMonthlyRefresh] = useState(0);
   const [filters, setFilters] = useState({
     from: prevDay(date),
     to: date,
@@ -143,7 +145,7 @@ export default function BatteryPage() {
           page_size: 50,
         },
       }),
-    enabled: Boolean(date),
+    enabled: Boolean(date) && mode !== "monthly",
   });
 
   const todayRows = useQuery({
@@ -156,6 +158,10 @@ export default function BatteryPage() {
   });
 
   const refresh = () => {
+    if (mode === "monthly") {
+      setMonthlyRefresh((value) => value + 1);
+      return;
+    }
     void main.refetch();
     void todayRows.refetch();
   };
@@ -246,7 +252,7 @@ export default function BatteryPage() {
         title="动力电池登记"
         sub="按订单组号自动列出动力电池候选，人工确认登记；数量/金额只取该组该备件编码的动力电池行"
       >
-        {canManage && (
+        {canManage && mode !== "monthly" && (
           <label className="btn" style={{ cursor: "pointer" }}>
             上传动力电池备件表
             <input ref={partsInput} type="file" accept=".xlsx,.xlsm,.csv" style={{ display: "none" }}
@@ -261,27 +267,32 @@ export default function BatteryPage() {
           items={[
             { key: "live", label: "实时登记" },
             { key: "archive", label: "存档快照" },
+            { key: "monthly", label: "月度统计" },
           ]}
           value={mode}
           onChange={(item) => { setMode(item); setSelected([]); setFilters((prev) => ({ ...prev, page: 1 })); }}
         />
-        {canManage && <button className="btn" onClick={archive}>存档今日</button>}
+        {canManage && mode !== "monthly" && <button className="btn" onClick={archive}>存档今日</button>}
         <button className="btn" onClick={refresh}>刷新</button>
-        <button className="btn" onClick={() => download(
-          mode === "archive" ? "/api/export/battery-archive" : "/api/export/battery",
-          {
-            ...(mode === "archive"
-              ? { from: filters.from, to: filters.to }
-              : {
-                  order_from: filters.from,
-                  order_to: filters.to,
-                  reg_from: filters.regFrom,
-                  reg_to: filters.regTo,
-                }),
-            q: filters.q, status: filters.status,
-          },
-        )}>导出 Excel</button>
+        {mode !== "monthly" && (
+          <button className="btn" onClick={() => download(
+            mode === "archive" ? "/api/export/battery-archive" : "/api/export/battery",
+            {
+              ...(mode === "archive"
+                ? { from: filters.from, to: filters.to }
+                : {
+                    order_from: filters.from,
+                    order_to: filters.to,
+                    reg_from: filters.regFrom,
+                    reg_to: filters.regTo,
+                  }),
+              q: filters.q, status: filters.status,
+            },
+          )}>导出 Excel</button>
+        )}
       </PageHead>
+
+      {mode === "monthly" && <BatteryMonthlyPanel canManage={canManage} refreshToken={monthlyRefresh} />}
 
       {main.data && (
         <KpiBand cols={4}>
@@ -316,6 +327,7 @@ export default function BatteryPage() {
         </KpiBand>
       )}
 
+      {mode !== "monthly" && (
       <div className="panel" style={{ marginBottom: 14 }}>
         <div className="panel-head">
           <div className="panel-title">筛选</div>
@@ -393,6 +405,7 @@ export default function BatteryPage() {
           </div>
         </div>
       </div>
+      )}
 
       {mode === "live" && (
         <Panel
@@ -457,6 +470,7 @@ export default function BatteryPage() {
         </Panel>
       )}
 
+      {mode !== "monthly" && (
       <Panel title="动力电池订单组" flush>
         {main.isLoading && <Loading />}
         {main.error && <Empty text={(main.error as Error).message} />}
@@ -567,6 +581,7 @@ export default function BatteryPage() {
           </>
         )}
       </Panel>
+      )}
 
       {addressRow && dealerForm && (
         <Modal

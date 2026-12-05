@@ -218,6 +218,14 @@ table.tbl td.empty-cell .empty { padding: 0; }
 /* 超长文本列（地址等）：单行省略，悬停看全文，避免把整行撑高 */
 table.tbl td.ell { max-width: 240px; }
 table.tbl td.ell > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 动力电池月度透视表：前两列冻结，月份列横向滚动 */
+.table-wrap.monthly-wrap { max-height: 640px; }
+table.tbl th.sticky-col, table.tbl td.sticky-col {
+  position: sticky; left: 0; z-index: 3; background: var(--panel, #fff);
+}
+table.tbl th.sticky-col { z-index: 4; }
+table.tbl th.sticky-col-2, table.tbl td.sticky-col-2 { left: 150px; }
+table.tbl tfoot td.sticky-col { background: #fafbfc; }
 
 /* ---------------- 徽标 / 状态 ---------------- */
 .badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 12px; line-height: 1.6; background: var(--rule); color: var(--muted); white-space: nowrap; }

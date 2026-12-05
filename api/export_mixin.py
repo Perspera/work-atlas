@@ -93,6 +93,20 @@ class ExportMixin:
         )
         self._table_export("动力电池登记", "动力电池登记", header, rows)
 
+    def api_export_battery_monthly(self, _match, query):
+        self.require("action.export")
+        month_from = (query.get("from") or [""])[0].strip()
+        month_to = (query.get("to") or [""])[0].strip()
+        header, rows = battery.export_monthly(
+            self.conn,
+            month_from=month_from,
+            month_to=month_to,
+            q=(query.get("q") or [""])[0].strip(),
+        )
+        scope = "%s ~ %s" % (month_from or "最早", month_to or "最新")
+        self._table_export("动力电池月度统计", "动力电池月度统计", header, rows,
+                           preamble=[["统计范围", scope]])
+
     def api_export_battery_archive(self, _match, query):
         self.require("action.export")
         header, rows = battery_archive.export_table(

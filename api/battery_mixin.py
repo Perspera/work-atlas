@@ -78,6 +78,44 @@ class BatteryMixin:
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True, "count": count})
 
+    def api_battery_monthly(self, _match, query):
+        self.require("page.battery")
+        self.json_out(battery.monthly_table(
+            self.conn,
+            month_from=(query.get("from") or [""])[0].strip(),
+            month_to=(query.get("to") or [""])[0].strip(),
+            q=(query.get("q") or [""])[0].strip(),
+        ))
+
+    def api_battery_history(self, _match, _query):
+        self.require("page.battery")
+        self.json_out({"ok": True, **battery.history_status(self.conn)})
+
+    def api_battery_history_import(self, _match, _query):
+        self.require("action.battery.manage")
+        raw = self.read_body(limit=32 * 1024 * 1024)
+        if not raw:
+            raise ApiError(400, "没有内容")
+        suffix = ".xlsx" if raw[:4] == b"PK\x03\x04" else ".csv"
+        tmp = tempfile.NamedTemporaryFile(prefix="battery_history_", suffix=suffix, delete=False)
+        try:
+            tmp.write(raw)
+            tmp.close()
+            result = battery.import_history(self.conn, tmp.name, source_name="页面导入")
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(400, "历史登记表导入失败：%s" % exc)
+        finally:
+            try:
+                os.remove(tmp.name)
+            except OSError:
+                pass
+        db.audit(self.conn, self.user, self.client_ip(), "battery.history.import", "",
+                 json.dumps(result, ensure_ascii=False))
+        HUB.broadcast(db.get_version(self.conn))
+        self.json_out({"ok": True, **result})
+
     def api_battery_parts(self, _match, _query):
         self.require("page.battery")
         self.json_out(battery.parts_status(self.conn))

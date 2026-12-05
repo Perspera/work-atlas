@@ -2,6 +2,7 @@
 """动力电池登记：候选订单组 + 备件编码确认状态。"""
 import os
 import re
+from datetime import date, datetime, timedelta
 
 from backend import exporting
 from backend.core import db
@@ -303,6 +304,300 @@ def import_parts(conn, path):
     if inserted:
         db.bump_version(conn)
     return inserted
+
+
+HISTORY_HEADERS = {
+    "order_no": ["单号", "订单组号", "订单号"],
+    "part_code": ["配件偏码", "配件编码", "备件编码", "备件代码", "配件代码"],
+    "reg_date": ["登记日期", "日期"],
+    "year_label": ["年份"],
+    "dealer_full": ["经销商", "经销商全称"],
+    "part_name": ["配件名称", "备件名称"],
+    "lines": ["行数", "数量"],
+    "amount": ["金额"],
+    "zone": ["库区", "库位"],
+    "doc_type": ["单据类型"],
+    "freight_free": ["是否免运费", "免运费"],
+    "region": ["区域"],
+    "carrier": ["承运商", "承运单位"],
+    "dest_city": ["送达城市", "城市"],
+    "address": ["地址", "收货地址"],
+}
+
+HISTORY_UPSERT = (
+    "INSERT INTO battery_sales_history(order_no, part_code, reg_date, year_label, dealer_full, part_name, "
+    "lines, amount, zone, doc_type, freight_free, region, carrier, dest_city, address, source_file, imported_at) "
+    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(order_no, part_code) DO UPDATE SET "
+    "reg_date=excluded.reg_date, year_label=excluded.year_label, dealer_full=excluded.dealer_full, "
+    "part_name=excluded.part_name, lines=excluded.lines, amount=excluded.amount, zone=excluded.zone, "
+    "doc_type=excluded.doc_type, freight_free=excluded.freight_free, region=excluded.region, "
+    "carrier=excluded.carrier, dest_city=excluded.dest_city, address=excluded.address, "
+    "source_file=excluded.source_file, imported_at=excluded.imported_at"
+)
+
+
+def _text(value):
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        text = str(int(value))
+    else:
+        text = str(value)
+    return text.strip()
+
+
+def _num(value, default=0.0):
+    text = _text(value).replace(",", "")
+    if not text:
+        return float(default)
+    try:
+        return float(text)
+    except ValueError:
+        return float(default)
+
+
+def _year_start(year_label):
+    match = re.search(r"(\d{4})", _text(year_label))
+    if match:
+        try:
+            return date(int(match.group(1)), 1, 1).isoformat()
+        except ValueError:
+            return ""
+    return ""
+
+
+def _norm_reg_date(value, year_label=""):
+    """登记日期归一为 YYYY-MM-DD：datetime/date、Excel 序列号、2024/6/18、2024年6月18日。"""
+    if value is None or value == "":
+        return _year_start(year_label)
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    text = _text(value)
+    if not text:
+        return _year_start(year_label)
+    if re.fullmatch(r"\d{5}(\.0+)?", text):  # Excel 日期序列号（约 1954–2173 年）
+        try:
+            return (date(1899, 12, 30) + timedelta(days=int(float(text)))).isoformat()
+        except (ValueError, OverflowError):
+            pass
+    match = re.match(r"^(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})", text)
+    if match:
+        try:
+            return date(int(match.group(1)), int(match.group(2)), int(match.group(3))).isoformat()
+        except ValueError:
+            pass
+    match = re.match(r"^(\d{4})[-/.](\d{1,2})$", text)
+    if match:
+        try:
+            return date(int(match.group(1)), int(match.group(2)), 1).isoformat()
+        except ValueError:
+            pass
+    return _year_start(year_label)
+
+
+def import_history(conn, path, source_name=""):
+    """导入历史动力电池登记表（xlsx/xlsm/csv），按「单号+编码」upsert。"""
+    sheets = ingest.read_any(path)
+    now = db.now_str()
+    existing = {(row["order_no"], row["part_code"])
+                for row in conn.execute("SELECT order_no, part_code FROM battery_sales_history")}
+    inserted = updated = skipped = 0
+    months = set()
+    matched = False
+    for _sheet, rows_data in sheets:
+        if not rows_data:
+            continue
+        hdr, mapping, _hits = ingest.find_header(rows_data, HISTORY_HEADERS)
+        if hdr is None or "order_no" not in mapping or "part_code" not in mapping:
+            continue
+        matched = True
+
+        def cell(row, key):
+            idx = mapping.get(key)
+            if idx is None or idx >= len(row):
+                return ""
+            return row[idx]
+
+        for row in rows_data[hdr + 1:]:
+            order_no = _text(cell(row, "order_no"))
+            part_code = _text(cell(row, "part_code"))
+            if not order_no or not part_code:
+                skipped += 1
+                continue
+            reg_date = _norm_reg_date(cell(row, "reg_date"), cell(row, "year_label"))
+            conn.execute(HISTORY_UPSERT, (
+                order_no, part_code, reg_date or None, _text(cell(row, "year_label")),
+                _text(cell(row, "dealer_full")), _text(cell(row, "part_name")),
+                int(round(_num(cell(row, "lines"), 0))), _num(cell(row, "amount"), 0),
+                _text(cell(row, "zone")), _text(cell(row, "doc_type")),
+                _text(cell(row, "freight_free")), _text(cell(row, "region")),
+                _text(cell(row, "carrier")), _text(cell(row, "dest_city")),
+                _text(cell(row, "address")), str(source_name or ""), now,
+            ))
+            if (order_no, part_code) in existing:
+                updated += 1
+            else:
+                inserted += 1
+                existing.add((order_no, part_code))
+            if reg_date:
+                months.add(reg_date[:7])
+    if not matched:
+        raise ValueError("没有找到表头：需要包含「单号」和「配件偏码/配件编码」等列")
+    if inserted or updated:
+        db.bump_version(conn)
+    return {
+        "total": inserted + updated,
+        "inserted": inserted,
+        "updated": updated,
+        "skipped": skipped,
+        "min_month": min(months) if months else "",
+        "max_month": max(months) if months else "",
+    }
+
+
+def history_status(conn):
+    row = conn.execute(
+        "SELECT COUNT(*) AS rows, COUNT(DISTINCT part_code) AS codes, "
+        "MIN(substr(reg_date, 1, 7)) AS min_month, MAX(substr(reg_date, 1, 7)) AS max_month, "
+        "MAX(imported_at) AS imported_at FROM battery_sales_history"
+    ).fetchone()
+    return dict(row)
+
+
+def _live_battery_status(conn):
+    bf = _battery_filter(_has_parts(conn))
+    row = conn.execute(
+        "SELECT COUNT(*) AS rows, COUNT(DISTINCT s.part_code) AS codes, "
+        "MIN(substr(s.order_date, 1, 7)) AS min_month, MAX(substr(s.order_date, 1, 7)) AS max_month "
+        "FROM ship_lines s WHERE s.order_date <> '' AND s.part_code <> '' AND " + bf
+    ).fetchone()
+    return dict(row)
+
+
+def _month_range(start, end):
+    """YYYY-MM 闭区间展开；参数不合法返回 []。"""
+    try:
+        cur = date(int(start[:4]), int(start[5:7]), 1)
+        last = date(int(end[:4]), int(end[5:7]), 1)
+    except (TypeError, ValueError):
+        return []
+    months = []
+    while cur <= last:
+        months.append(cur.strftime("%Y-%m"))
+        if cur.month == 12:
+            cur = date(cur.year + 1, 1, 1)
+        else:
+            cur = date(cur.year, cur.month + 1, 1)
+    return months
+
+
+MONTHLY_SQL = """
+WITH live AS (
+  SELECT s.part_code AS part_code, substr(s.order_date, 1, 7) AS month,
+         SUM(COALESCE(s.qty, 0)) AS qty, MAX(s.part_name) AS part_name
+  FROM ship_lines s
+  WHERE s.order_date <> '' AND s.part_code <> '' AND {bf}
+  GROUP BY s.part_code, month
+),
+hist AS (
+  SELECT h.part_code AS part_code, substr(h.reg_date, 1, 7) AS month,
+         SUM(COALESCE(h.lines, 0)) AS qty, MAX(h.part_name) AS part_name
+  FROM battery_sales_history h
+  WHERE h.reg_date IS NOT NULL AND h.reg_date <> '' AND h.part_code <> ''
+    AND NOT EXISTS (
+      SELECT 1 FROM ship_lines s
+      WHERE s.group_no = h.order_no AND s.part_code = h.part_code
+        AND s.order_date <> '' AND {bf}
+    )
+  GROUP BY h.part_code, month
+),
+agg AS (
+  SELECT part_code, month, SUM(qty) AS qty, MAX(part_name) AS part_name
+  FROM (SELECT part_code, month, qty, part_name FROM live
+        UNION ALL
+        SELECT part_code, month, qty, part_name FROM hist) u
+  GROUP BY part_code, month
+)
+SELECT a.part_code AS part_code, a.month AS month, a.qty AS qty,
+       COALESCE(bp.part_name, a.part_name, '') AS part_name
+FROM agg a
+LEFT JOIN battery_parts bp ON bp.part_code = a.part_code
+{where_sql}
+ORDER BY a.part_code, a.month
+"""
+
+
+def monthly_table(conn, month_from="", month_to="", q=""):
+    """编码×月份销售数量透视表：实时 ship_lines 优先，历史表同「单号+编码」不重复计。"""
+    bf = _battery_filter(_has_parts(conn))
+    where, params = [], []
+    if month_from:
+        where.append("a.month >= ?")
+        params.append(month_from)
+    if month_to:
+        where.append("a.month <= ?")
+        params.append(month_to)
+    where_sql = (" WHERE " + " AND ".join(where)) if where else ""
+    sql = MONTHLY_SQL.format(bf=bf, where_sql=where_sql)
+    counts, names = {}, {}
+    for row in conn.execute(sql, params):
+        code = row["part_code"]
+        month = row["month"] or ""
+        if not month:
+            continue
+        counts.setdefault(code, {})
+        counts[code][month] = counts[code].get(month, 0.0) + float(row["qty"] or 0)
+        if row["part_name"] and not names.get(code):
+            names[code] = row["part_name"]
+    months = sorted({m for per in counts.values() for m in per})
+    if month_from and month_to:
+        filled = _month_range(month_from, month_to)
+        if filled:
+            months = filled
+    part_names = {r["part_code"]: r["part_name"]
+                  for r in conn.execute("SELECT part_code, part_name FROM battery_parts")}
+    needle = str(q or "").strip().lower()
+    items = []
+    for code, per in counts.items():
+        name = part_names.get(code) or names.get(code) or ""
+        if needle and needle not in code.lower() and needle not in name.lower():
+            continue
+        counts_row = {month: round(per.get(month, 0.0), 4) for month in months}
+        items.append({
+            "part_code": code,
+            "part_name": name,
+            "counts": counts_row,
+            "total": round(sum(counts_row.values()), 4),
+        })
+    items.sort(key=lambda item: (-item["total"], item["part_code"]))
+    month_totals = {month: round(sum(item["counts"].get(month, 0.0) for item in items), 4)
+                    for month in months}
+    return {
+        "months": months,
+        "rows": items,
+        "month_totals": month_totals,
+        "grand_total": round(sum(month_totals.values()), 4),
+        "history": history_status(conn),
+        "live": _live_battery_status(conn),
+    }
+
+
+def export_monthly(conn, month_from="", month_to="", q=""):
+    data = monthly_table(conn, month_from, month_to, q)
+    header = ["编码", "名称"] + data["months"] + ["合计"]
+    rows = []
+    for item in data["rows"]:
+        row = [item["part_code"], item["part_name"]]
+        row.extend(item["counts"].get(month, 0) for month in data["months"])
+        row.append(item["total"])
+        rows.append(row)
+    total_row = ["合计", ""]
+    total_row.extend(data["month_totals"].get(month, 0) for month in data["months"])
+    total_row.append(data["grand_total"])
+    rows.append(total_row)
+    return header, rows
 
 
 BATTERY_EXPORT_HEADERS = [

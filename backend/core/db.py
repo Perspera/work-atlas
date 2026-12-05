@@ -187,6 +187,28 @@ CREATE TABLE IF NOT EXISTS battery_dealer_map (
   address TEXT,
   updated_at TEXT
 );
+-- 动力电池历史登记表（月度统计用；与实时 ship_lines 按「单号+编码」去重，实时优先）
+CREATE TABLE IF NOT EXISTS battery_sales_history (
+  order_no TEXT NOT NULL,
+  part_code TEXT NOT NULL,
+  reg_date TEXT,
+  year_label TEXT,
+  dealer_full TEXT,
+  part_name TEXT,
+  lines INTEGER DEFAULT 0,
+  amount REAL DEFAULT 0,
+  zone TEXT,
+  doc_type TEXT,
+  freight_free TEXT,
+  region TEXT,
+  carrier TEXT,
+  dest_city TEXT,
+  address TEXT,
+  source_file TEXT,
+  imported_at TEXT,
+  PRIMARY KEY(order_no, part_code)
+);
+CREATE INDEX IF NOT EXISTS ix_battery_history_month ON battery_sales_history(reg_date);
 CREATE INDEX IF NOT EXISTS ix_battery_conf_date ON battery_confirmations(order_date);
 
 -- 动力电池每日存档
