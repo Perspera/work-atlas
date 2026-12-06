@@ -298,16 +298,19 @@ def _norm_ppf(p):
         (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
 
 
-def safety(series, forecast_qty, service_level=0.95, lead_time_days=7, review_period_days=3,
-           sigma_lt=0.0):
+def safety(series, forecast_qty, service_level=0.95, lead_time_days=30, review_period_days=7,
+           sigma_lt=0.0, min_safety_days=7):
     values = [float(x) for x in series]
     sigma_month = _std(values)
     daily = max(0.0, float(forecast_qty)) / 30.0
     sigma_daily = sigma_month / math.sqrt(30.0) if sigma_month else 0.0
-    lead = max(0.0, float(lead_time_days) + float(review_period_days)) / 30.0
+    lead_days = max(0.0, float(lead_time_days) + float(review_period_days))
     z = _norm_ppf(max(0.5, min(0.999, float(service_level))))
-    ss = z * math.sqrt(lead * sigma_daily ** 2 + daily ** 2 * float(sigma_lt) ** 2)
-    target = daily * (float(lead_time_days) + float(review_period_days)) + ss
+    # 统一用“天”做方差：lead_days * sigma_daily²，不能再把 lead 换成月。
+    ss = z * math.sqrt(lead_days * sigma_daily ** 2 + daily ** 2 * float(sigma_lt) ** 2)
+    floor = daily * max(0.0, float(min_safety_days))
+    ss = max(ss, floor)
+    target = daily * lead_days + ss
     return {"z": z, "ss": max(0.0, ss), "target": max(0.0, target),
             "sigma_month": sigma_month, "daily": daily}
 
@@ -359,11 +362,12 @@ def generate(conn, period, warehouse, progress=None, source="stat"):
         min_history = 6
     try:
         service_level = float(params.get("service_level") or 0.95)
-        lead_time = float(params.get("lead_time_days") or 7)
-        review = float(params.get("review_period_days") or 3)
+        lead_time = float(params.get("lead_time_days") or 30)
+        review = float(params.get("review_period_days") or 7)
+        min_safety = float(params.get("min_safety_days") or 7)
         winsor = float(params.get("outlier_winsor_pct") or 0.99)
     except (TypeError, ValueError):
-        service_level, lead_time, review, winsor = 0.95, 7, 3, 0.99
+        service_level, lead_time, review, min_safety, winsor = 0.95, 30, 7, 7, 0.99
     preferred = (params.get("forecast_method") or "auto").strip()
     grid, series_map = series_for(conn, warehouse, period)
     if not series_map:
@@ -375,12 +379,17 @@ def generate(conn, period, warehouse, progress=None, source="stat"):
     }
     for row in conn.execute("SELECT part_code, part_name FROM plan_line WHERE part_name<>''"):
         names.setdefault(row["part_code"], row["part_name"])
+    leads = {
+        row["part_code"]: float(row["lead_time_days"] or lead_time)
+        for row in conn.execute("SELECT part_code, lead_time_days FROM plan_part")
+    }
     rows = []
     backtests = []
     for index, (code, raw) in enumerate(series_map.items()):
         values = winsorize(raw, winsor)
         result = choose(values, min_history=min_history, preferred=preferred)
-        safe = safety(values, result["qty"], service_level, lead_time, review)
+        safe = safety(values, result["qty"], service_level, leads.get(code, lead_time), review,
+                      min_safety_days=min_safety)
         rows.append((warehouse, period, code, names.get(code, ""), result["qty"],
                      safe["ss"], safe["target"], result["method"],
                      result["wape"], result["demand_class"], source, None, stamp))

@@ -271,6 +271,7 @@ def parse_supply(path):
         c_status = optional(hm, "状态")
         c_branch = optional(hm, "是否分仓备货")
         c_sub = optional(hm, "分库备货")
+        c_lead = optional(hm, "到货周期 L/T（月）", "到货周期L/T（月）", "到货周期")
         result = {}
         rows = 0
         for row in _rows(ws):
@@ -283,6 +284,7 @@ def parse_supply(path):
                 "statuses": set(),
                 "branch_flags": set(),
                 "sub_flags": set(),
+                "lead_months": None,
             })
             name = text(_cell(row, c_name)) if c_name is not None else ""
             if name and not item["part_name"]:
@@ -293,6 +295,14 @@ def parse_supply(path):
                 item["branch_flags"].add(text(_cell(row, c_branch)))
             if c_sub is not None:
                 item["sub_flags"].add(text(_cell(row, c_sub)))
+            if c_lead is not None:
+                raw_lead = text(_cell(row, c_lead))
+                try:
+                    lead = float(raw_lead)
+                except (TypeError, ValueError):
+                    lead = None
+                if lead is not None and item["lead_months"] is None:
+                    item["lead_months"] = lead
         return result, rows
     finally:
         wb.close()

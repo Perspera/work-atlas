@@ -200,6 +200,20 @@ def refresh_no_transfer(conn, supply_path, price_path):
             "INSERT INTO plan_no_transfer(part_code, part_name, sources, updated_at) VALUES(?,?,?,?)",
             [(code, item["part_name"], item["sources"], stamp) for code, item in derived.items()],
         )
+        # 供应信息的 L/T（月）落到零件级提前期，默认 30 天；0/空按 30 天兜底。
+        lead_rows = []
+        for code, item in supply.items():
+            lead = item.get("lead_months")
+            days = float(lead) * 30.0 if lead and float(lead) > 0 else 30.0
+            lead_rows.append((code, item.get("part_name") or "", days, stamp))
+        conn.executemany(
+            "INSERT INTO plan_part(part_code, part_name, lead_time_days, updated_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(part_code) DO UPDATE SET "
+            "lead_time_days=excluded.lead_time_days, "
+            "part_name=CASE WHEN excluded.part_name<>'' THEN excluded.part_name ELSE plan_part.part_name END, "
+            "updated_at=excluded.updated_at",
+            lead_rows,
+        )
     return {
         "supply_rows": supply_rows,
         "price_rows": len(price),

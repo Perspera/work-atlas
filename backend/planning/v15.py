@@ -140,8 +140,12 @@ def compute_run(conn, run, config, progress=None):
 
         f = fmap.get(code) or {}
         fqty = _float(f.get("qty"))
-        safe = forecast.safety(monthly, fqty, service_level, lead_time, review)
-        target = safe["target"]
+        target = _float(f.get("target_stock"))
+        ss = _float(f.get("safety_stock"))
+        if target <= 0:
+            safe = forecast.safety(monthly, fqty, service_level, lead_time, review)
+            target = safe["target"]
+            ss = safe["ss"]
         sub = cache["sub_by_new"].get(code) or {}
         prev = sub.get("old_code") or ""
         k_sub = _float(sub.get("monthly_avg"))
@@ -182,7 +186,7 @@ def compute_run(conn, run, config, progress=None):
             nat_count, nat_qty, 0.0, 0.0, q, r, s, t,
             u, 0.0, 0.0, (q + u) / max(j + k_sub, monthly[-1]) if max(j + k_sub, monthly[-1]) > 0 else 0.0,
             target, 0.0, aa, ab, pack, ad, ae, af, ag, prev, ai, aj, price, al, am, an,
-            j6, current_est, fqty, safe["ss"], target,
+            j6, current_est, fqty, ss, target,
             f.get("method") or "", f.get("wape"), f.get("demand_class") or "",
             0.0, "", gap,
         ))
@@ -196,11 +200,24 @@ def compute_run(conn, run, config, progress=None):
                 chunk,
             )
     _write_quality(conn, run_id, quality)
+    stats = conn.execute(
+        "SELECT COUNT(*) AS lines, "
+        "SUM(CASE WHEN ab_final>0 THEN 1 ELSE 0 END) AS suggest_parts, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN ab_final ELSE 0 END),0) AS suggest_qty, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN an_amount ELSE 0 END),0) AS amount_wan, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN af_volume_total ELSE 0 END),0) AS suggest_volume "
+        "FROM plan_line WHERE run_id=?",
+        (run_id,),
+    ).fetchone()
     summary = {
         "plan_version": "v1.5",
         "warehouse": warehouse,
         "period": period,
-        "lines": len(lines),
+        "lines": stats["lines"] or 0,
+        "suggest_parts": stats["suggest_parts"] or 0,
+        "suggest_qty": stats["suggest_qty"] or 0,
+        "amount_wan": round(stats["amount_wan"] or 0, 2),
+        "suggest_volume": round(stats["suggest_volume"] or 0, 2),
         "forecast_parts": len(fmap),
         "forecast_method": _param(params, "forecast_method", "auto"),
         "service_level": service_level,

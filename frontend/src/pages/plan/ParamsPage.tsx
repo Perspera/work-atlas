@@ -29,8 +29,9 @@ const FIELDS: {
   { key: "current_weight", label: "当月权重", hint: "0～0.5，默认 0.2；只对 blend_current 生效。", type: "number", step: "0.05" },
   { key: "current_cap_ratio", label: "当月折算封顶", hint: "当月折算不超过最近完整月的倍数，默认 1.5。", type: "number", step: "0.1" },
   { key: "service_level", label: "目标服务水平", hint: "V1.5 安全库存使用；0.5～0.99，默认 0.95。", type: "number", step: "0.01" },
-  { key: "lead_time_days", label: "补货提前期（天）", hint: "V1.5 安全库存使用，默认 7 天。", type: "number", step: "1" },
-  { key: "review_period_days", label: "补货复核周期（天）", hint: "V1.5 使用，默认 3 天。", type: "number", step: "1" },
+  { key: "lead_time_days", label: "补货提前期（天）", hint: "V1.5 安全库存使用；零件级 L/T 优先，未配置时按 30 天。", type: "number", step: "1" },
+  { key: "review_period_days", label: "补货复核周期（天）", hint: "V1.5 使用，默认 7 天。", type: "number", step: "1" },
+  { key: "min_safety_days", label: "最小安全库存天数", hint: "按预测日需求兜底，默认 7 天；间歇件不再出现 0 安全库存。", type: "number", step: "1" },
   {
     key: "forecast_method",
     label: "预测方法",

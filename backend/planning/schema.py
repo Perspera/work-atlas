@@ -44,8 +44,9 @@ PARAM_DEFAULTS = {
     "current_scale": "calendar",
     "current_cap_ratio": "1.5",
     "service_level": "0.95",
-    "lead_time_days": "7",
-    "review_period_days": "3",
+    "lead_time_days": "30",
+    "review_period_days": "7",
+    "min_safety_days": "7",
     "forecast_method": "auto",
     "forecast_window_months": "6",
     "min_history_months": "6",
@@ -266,6 +267,7 @@ CREATE TABLE IF NOT EXISTS plan_part (
   wrap_snp REAL DEFAULT 0,
   transfer_snp REAL DEFAULT 0,
   volume REAL DEFAULT 0,
+  lead_time_days REAL DEFAULT 30,
   updated_at TEXT
 );
 
@@ -486,6 +488,7 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_forecast", "part_name", "TEXT")
     _ensure_column(conn, "plan_forecast", "safety_stock", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_forecast", "target_stock", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_part", "lead_time_days", "REAL DEFAULT 30")
     _migrate_plan_line(conn)
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('plan_schema_version', ?) "
@@ -519,6 +522,9 @@ def ensure_schema(conn):
             % ",".join("?" for _ in REMOVED_PARAM_KEYS),
             REMOVED_PARAM_KEYS,
         )
+    # 安全库存口径修正：提前期按供应信息 L/T（多数为 1 个月），复核按周。
+    conn.execute("UPDATE plan_param SET value='30' WHERE key='lead_time_days' AND value='7'")
+    conn.execute("UPDATE plan_param SET value='7' WHERE key='review_period_days' AND value='3'")
     # A4：12-05 模板里手工补的 5 个历史编码，首次建库时保留；之后可手工增删。
     if not db.get_meta(conn, "plan_no_transfer_seeded"):
         for code in (

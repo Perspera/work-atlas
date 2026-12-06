@@ -136,7 +136,12 @@ def compute_run(conn, run, config, progress=None):
             if not fqty and not any(monthly) and not _f(stock.get(code, {}).get(branch)):
                 continue
             safe = forecast.safety(monthly, fqty, service_level, lead_time, review)
-            target = safe["target"]
+            target = _f(f.get("target_stock"))
+            ss = _f(f.get("safety_stock"))
+            if target > 0:
+                safe = {"ss": ss}
+            else:
+                target = safe["target"]
             q = _f(stock.get(code, {}).get(branch))
             # ASN 目前只有本仓（华南）口径；其他分仓没有分仓在途字段，按 0 处理，避免每仓重复计入。
             u = _f(asn.get(code)) if branch == "华南分仓" else 0.0
@@ -204,11 +209,24 @@ def compute_run(conn, run, config, progress=None):
     branch_summary = {}
     for line in lines:
         branch_summary[line[1]] = branch_summary.get(line[1], 0) + 1
+    stats = conn.execute(
+        "SELECT COUNT(*) AS lines, "
+        "SUM(CASE WHEN ab_final>0 THEN 1 ELSE 0 END) AS suggest_parts, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN ab_final ELSE 0 END),0) AS suggest_qty, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN an_amount ELSE 0 END),0) AS amount_wan, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN af_volume_total ELSE 0 END),0) AS suggest_volume "
+        "FROM plan_line WHERE run_id=?",
+        (run_id,),
+    ).fetchone()
     summary = {
         "plan_version": "v2.0",
         "warehouse": "ALL",
         "period": period,
-        "lines": len(lines),
+        "lines": stats["lines"] or 0,
+        "suggest_parts": stats["suggest_parts"] or 0,
+        "suggest_qty": stats["suggest_qty"] or 0,
+        "amount_wan": round(stats["amount_wan"] or 0, 2),
+        "suggest_volume": round(stats["suggest_volume"] or 0, 2),
         "branches": len(BRANCHES),
         "dcs": list(DCS),
         "dc_reserve_ratio": reserve,
