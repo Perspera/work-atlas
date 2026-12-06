@@ -7,6 +7,7 @@
 import json
 import math
 import os
+import calendar
 from collections import defaultdict
 
 from backend.core import db
@@ -378,16 +379,49 @@ def compute_run(conn, run, config, progress=None):
     else:
         pack_mode = "new"
 
+    # Phase 0：当月订单池销量按已覆盖天数还原，20% 权重进入月均；
+    # 标准库存 H 仍用最近完整月，避免 4 天样本直接抬高目标库存。
+    params = cache["params"]
+    demand_mode = (params.get("demand_mode") or "blend_current").strip()
+    if demand_mode not in ("complete_months", "blend_current", "current_scaled", "current_raw"):
+        demand_mode = "blend_current"
+    try:
+        current_weight = float(params.get("current_weight") or 0.2)
+    except (TypeError, ValueError):
+        current_weight = 0.2
+    current_weight = max(0.0, min(0.5, current_weight))
+    try:
+        cap_ratio = float(params.get("current_cap_ratio") or 1.5)
+    except (TypeError, ValueError):
+        cap_ratio = 1.5
+    cap_ratio = max(1.0, min(3.0, cap_ratio))
+
+    year, month_no = [int(item) for item in period.split("-")[:2]]
+    days_in_month = calendar.monthrange(year, month_no)[1]
+    observed_days = int(orders.get("month_days", {}).get((period, warehouse), 0) or 0)
+    demand_beta = 0.0
+    if demand_mode in ("blend_current", "current_scaled", "current_raw"):
+        if observed_days <= 0:
+            demand_mode = "complete_months"
+        elif demand_mode == "blend_current":
+            demand_beta = current_weight
+        else:
+            demand_beta = 1.0
+
     lines = []
     quality = {
         "missing_master": [],
         "missing_price": [],
         "no_transfer": 0,
         "negative_stock": 0,
+        "current_capped": 0,
+        "old_code_missing": [],
     }
     suggest_parts = 0
     suggest_qty = 0.0
     amount = 0.0
+    j6_total = 0.0
+    current_est_total = 0.0
     for code in parts:
         item = cache["master"].get(code) or {}
         price_item = cache["price"].get(code) or {}
@@ -403,9 +437,30 @@ def compute_run(conn, run, config, progress=None):
         m = [float(sales.get((code, month), 0) or 0) for month in months]
         h = m[-1] if m else 0.0
         weighted = sum(value * weight for value, weight in zip(m, WEIGHTS))
-        j = weighted / sum(WEIGHTS) if weighted else 0.0
+        j6 = weighted / sum(WEIGHTS) if weighted else 0.0
         k = float(sub.get("monthly_avg") or 0)
-        aj = int(sub.get("purchase_count") or 0)
+        i_order = float(orders["by_warehouse"].get((warehouse, code), 0) or 0)
+
+        current_est = 0.0
+        if demand_beta > 0 and observed_days > 0:
+            raw_current = i_order * days_in_month / float(observed_days)
+            if demand_mode == "current_raw":
+                current_est = raw_current
+            else:
+                cap = cap_ratio * max(j6, h)
+                current_est = raw_current if cap <= 0 else min(raw_current, cap)
+                if current_est < raw_current - 1e-9:
+                    quality["current_capped"] += 1
+        j = (1.0 - demand_beta) * j6 + demand_beta * current_est
+
+        old = sub.get("old_code") or ""
+        # 模板 AJ 是旧编码在“当前订单 + 6 个月销量”7 列里的 COUNTIFS 计数；
+        # plan_substitution.purchase_count 在当前源里恒为 0，不能再用。
+        aj = (1 if old and orders["by_warehouse"].get((warehouse, old), 0) > 0 else 0)
+        if old:
+            aj += sum(1 for month in months if sales.get((old, month), 0) > 0)
+            if aj == 0:
+                quality["old_code_missing"].append(old)
         l_count = sum(1 for value in m if value > 0) + aj
         nat_qty = sum(national.get((code, month), 0) for month in nat_months)
         nat_count = sum(national_count.get((code, month), 0) for month in nat_months)
@@ -419,7 +474,6 @@ def compute_run(conn, run, config, progress=None):
         u = float(asn.get(code, 0) or 0)
         v = 0.0
         w = 0.0
-        i_order = float(orders["by_warehouse"].get((warehouse, code), 0) or 0)
 
         target_base = max(j + k, h)
         if target_base >= 3:
@@ -454,17 +508,18 @@ def compute_run(conn, run, config, progress=None):
             af = ((r + s + t) / ac * ae) if (r + s + t) < ab else (ab / ac * ae)
         else:
             af = 0.0
-        old = sub.get("old_code") or ""
         old_stock = stock.get(old) or {}
         ai = float(old_stock.get("华南分仓", 0) or 0) + float(asn.get(old, 0) or 0) if old else 0.0
         al = round_up(y - q)
         am = j + k
         an = ak * ab / 10000.0
+        j6_total += j6
+        current_est_total += current_est
 
         lines.append((
             run_id, code, name, *m, i_order, j, k, l_count, nat_count, nat_qty,
             o, p, q, r, s, t, u, v, w, x, y, z, aa, ab, ac, ad, ae, af, ag, old, ai,
-            aj, ak, al, am, an, db.now_str(),
+            aj, ak, al, am, an, j6, current_est, db.now_str(),
         ))
         if aa > 0:
             suggest_parts += 1
@@ -478,8 +533,9 @@ def compute_run(conn, run, config, progress=None):
         "l_count, m_nat_count, n_nat_qty, o_hb, p_hd, q_hn, r_ec, s_ec_shop, t_air, "
         "u_intransit, v_bo, w_dealer, x_months, y_std, z_std, aa_suggest, ab_final, "
         "ac_pack, ad_cartons, ae_volume, af_volume_total, ag_no_transfer, ah_prev, "
-        "ai_prev_stock, aj_prev_count, ak_price, al_gap, am_avg, an_amount, updated_at"
-        ") VALUES(" + ",".join("?" * 42) + ")"
+        "ai_prev_stock, aj_prev_count, ak_price, al_gap, am_avg, an_amount, "
+        "j6_avg, current_est, updated_at"
+        ") VALUES(" + ",".join("?" * 44) + ")"
     )
     quality_rows = []
     if quality["missing_master"]:
@@ -506,6 +562,27 @@ def compute_run(conn, run, config, progress=None):
             "华南/华北/华东存在负可用数，请核对库存源文件",
             quality["negative_stock"], None,
         ))
+    if demand_beta > 0 and observed_days < 7:
+        quality_rows.append((
+            run_id, "current_month_partial", "info", "当月订单池样本不足",
+            "当月订单池只覆盖 %d 天，已按自然日折算并降权 %.0f%%"
+            % (observed_days, demand_beta * 100),
+            1, None,
+        ))
+    if quality["current_capped"]:
+        quality_rows.append((
+            run_id, "current_capped", "warn", "当月折算触发上限",
+            "当月折算值超过 %.1f 倍 max(六月加权均值, 上月销量)，按上限计入"
+            % cap_ratio,
+            quality["current_capped"], None,
+        ))
+    old_missing = sorted(set(quality["old_code_missing"]))
+    if old_missing:
+        quality_rows.append((
+            run_id, "old_code_missing", "warn", "替代前编码销量缺失",
+            "以下旧编码既无当月订单也无 6-11 月销量，AJ 按 0 计",
+            len(old_missing), json.dumps(old_missing[:500], ensure_ascii=False),
+        ))
 
     summary = {
         "parts": len(lines),
@@ -517,6 +594,15 @@ def compute_run(conn, run, config, progress=None):
         "missing_price": len(quality["missing_price"]),
         "months": months,
         "national_months": nat_months,
+        "demand_mode": demand_mode,
+        "current_weight": current_weight,
+        "current_beta": round(demand_beta, 4),
+        "observed_days": observed_days,
+        "days_in_month": days_in_month,
+        "current_cap_ratio": cap_ratio,
+        "formula_version": "v1.1",
+        "j6_total": round(j6_total, 2),
+        "current_est_total": round(current_est_total, 2),
         "history_files": panel.get("files", 0),
         "parsed_history": panel.get("parsed", 0),
         "source_rows": {
@@ -524,6 +610,8 @@ def compute_run(conn, run, config, progress=None):
             "stock": stock_rows,
             "orders": orders["rows"],
             "orders_kept": orders["kept"],
+            "orders_date_min": orders.get("date_min", ""),
+            "orders_date_max": orders.get("date_max", ""),
         },
     }
     with db.transaction(conn):

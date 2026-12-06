@@ -80,8 +80,29 @@ def integer(value, default=0):
     return int(round(number(value, default)))
 
 
+def date_of(value):
+    """订单创建时间 -> date；兼容 datetime / 2026-12-01 / 2026/12/1 / 2026年12月1日。"""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    s = str(value).strip()
+    m = re.search(r"(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})", s)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    return None
+
+
 def month_of(value):
     """订单创建时间 -> YYYY-MM；兼容 datetime / 2026-12-01 / 2026/12/1 / 2026年12月。"""
+    dt = date_of(value)
+    if dt:
+        return dt.strftime("%Y-%m")
     if value is None or value == "":
         return ""
     if isinstance(value, (datetime, date)):
@@ -375,6 +396,9 @@ def parse_orders(path):
         month_wh_orders = defaultdict(set)
         month_all = defaultdict(float)
         month_all_orders = defaultdict(set)
+        month_days = defaultdict(set)
+        date_min = None
+        date_max = None
         parts = {}
         rows = 0
         kept = 0
@@ -389,7 +413,8 @@ def parse_orders(path):
             code = text(_cell(row, c_code))
             if not code:
                 continue
-            month = month_of(_cell(row, c_time))
+            dt = date_of(_cell(row, c_time))
+            month = dt.strftime("%Y-%m") if dt else month_of(_cell(row, c_time))
             if not month:
                 continue
             qty = number(_cell(row, c_qty))
@@ -399,6 +424,10 @@ def parse_orders(path):
             wh = WAREHOUSE_ALIASES.get(text(_cell(row, c_wh)), text(_cell(row, c_wh)))
             order_no = text(_cell(row, c_order)) if c_order is not None else ""
             kept += 1
+            if dt:
+                month_days[(month, wh)].add(dt.day)
+                date_min = dt if date_min is None or dt < date_min else date_min
+                date_max = dt if date_max is None or dt > date_max else date_max
             by_wh[(wh, code)] += qty
             by_all[code] += qty
             month_wh[(month, wh, code)] += qty
@@ -418,6 +447,9 @@ def parse_orders(path):
             "month_warehouse_orders": {k: len(v) for k, v in month_wh_orders.items()},
             "month_all": dict(month_all),
             "month_all_orders": {k: len(v) for k, v in month_all_orders.items()},
+            "month_days": {k: len(v) for k, v in month_days.items()},
+            "date_min": date_min.isoformat() if date_min else "",
+            "date_max": date_max.isoformat() if date_max else "",
             "parts": parts,
         }
     finally:

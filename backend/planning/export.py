@@ -2,10 +2,12 @@
 """计划建议的导出（XLSX/CSV）。"""
 from backend.exporting import csv_bytes, xlsx_bytes
 from backend.planning import engine
+from backend.planning.schema import summary_json
 
 HEADERS = [
     "零件编码", "零件名称", "销量1", "销量2", "销量3", "销量4", "销量5", "销量6",
-    "订单池需求", "华南月均", "替代前月均", "近7月采购次数", "全国采购次数", "全国需求数量",
+    "订单池需求", "六月加权", "当月折算", "华南月均", "替代前月均", "近7月采购次数",
+    "全国采购次数", "全国需求数量",
     "华北", "华东", "华南", "生态总仓", "电商总仓", "生态空港",
     "在途", "总部BO", "经销商BO", "库存月数", "标准库存", "华南库存(1)",
     "建议调拨", "最终调拨", "最小包装", "箱数", "体积", "总体积",
@@ -15,7 +17,7 @@ HEADERS = [
 
 FIELDS = [
     "part_code", "part_name", "m1", "m2", "m3", "m4", "m5", "m6",
-    "i_order", "j_avg", "k_sub", "l_count", "m_nat_count", "n_nat_qty",
+    "i_order", "j6_avg", "current_est", "j_avg", "k_sub", "l_count", "m_nat_count", "n_nat_qty",
     "o_hb", "p_hd", "q_hn", "r_ec", "s_ec_shop", "t_air",
     "u_intransit", "v_bo", "w_dealer", "x_months", "y_std", "z_std",
     "aa_suggest", "ab_final", "ac_pack", "ad_cartons", "ae_volume", "af_volume_total",
@@ -39,15 +41,22 @@ def _run_and_lines(conn, run_id, only_suggest=False):
 def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
     run, lines = _run_and_lines(conn, run_id, only_suggest)
     months = engine.months_before(run["period"], engine.MONTHS)
-    header = list(HEADERS)
+    month_header = list(HEADERS)
     for index, month in enumerate(months):
-        header[2 + index] = "%s 销量" % month
+        month_header[2 + index] = "%s 销量" % month
+    header = month_header
+    summary = summary_json(run.get("summary_json"))
     preamble = [
         ["计划期", run["period"]],
         ["仓库", run["warehouse"]],
         ["状态", run["status"]],
         ["公式版本", run.get("formula_version") or ""],
         ["生成时间", run.get("finished_at") or ""],
+        ["月均口径", "%s（当月权重 %.0f%%，覆盖 %s 天）" % (
+            summary.get("demand_mode") or "complete_months",
+            (float(summary.get("current_beta") or 0)) * 100,
+            summary.get("observed_days") or 0,
+        )],
         ["口径说明", "销量/频次来自出库订单池明细：本仓筛一级仓库=华南分仓；单据类型仅紧急/绿通/油品/普通；"
                      "状态剔除取消；业务类型仅备件/附件；月份按订单创建时间；销量取数量，不扣退货。"],
     ]

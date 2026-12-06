@@ -133,6 +133,9 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(data["month_warehouse"][("2026-11", "华南分仓", "P1")], 10)
         self.assertEqual(data["month_warehouse"][("2026-12", "华南分仓", "P1")], 4)
         self.assertEqual(data["month_all"][("2026-11", "P1")], 17)
+        self.assertEqual(data["month_days"][("2026-12", "华南分仓")], 1)
+        self.assertEqual(data["date_min"], "2026-11-10")
+        self.assertEqual(data["date_max"], "2026-12-01")
         self.assertEqual(data["by_warehouse"][("华南分仓", "P1")], 14)
         self.assertEqual(data["month_all_orders"][("2026-11", "P1")], 2)
 
@@ -238,6 +241,11 @@ class PlanningTest(unittest.TestCase):
                 ("华南分仓", month, "P1", 10, 1, db.now_str()),
             )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        self.conn.execute(
+            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
+            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            (db.now_str(),),
+        )
         self.conn.commit()
 
         run = repo.create_run(self.conn, "2026-12", "华南分仓", self.user)
@@ -288,6 +296,116 @@ class PlanningTest(unittest.TestCase):
         self.assertIn("分仓调拨计划", filename)
         csv_bytes, _, _ = export.run_export(self.conn, run["id"], "csv")
         self.assertIn(b"P1", csv_bytes)
+
+    def test_demand_mode_blend_current(self):
+        self._make_inputs()
+        engine.refresh_master(self.conn, self.paths["master"])
+        engine.refresh_price(self.conn, self.paths["price"])
+        engine.refresh_substitution(self.conn, self.paths["sub"])
+        engine.refresh_no_transfer(self.conn, self.paths["supply"], self.paths["price"])
+        for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"):
+            self.conn.execute(
+                "INSERT INTO plan_sales_month(warehouse,month,part_code,qty,order_count,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                ("华南分仓", month, "P1", 10, 1, db.now_str()),
+            )
+        db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        self.conn.execute(
+            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','blend_current',?) "
+            "ON CONFLICT(key) DO UPDATE SET value='blend_current'",
+            (db.now_str(),),
+        )
+        self.conn.commit()
+        run = repo.create_run(self.conn, "2026-12", "华南分仓", self.user)
+        self.conn.execute("UPDATE plan_run SET status='computing' WHERE id=?", (run["id"],))
+        self.conn.commit()
+        summary = engine.compute_run(
+            self.conn, repo.get_run(self.conn, run["id"]),
+            {"plan_history_root": self.tmp.name}, lambda p, m: None,
+        )
+        self.assertEqual(summary["demand_mode"], "blend_current")
+        self.assertEqual(summary["observed_days"], 1)
+        self.assertEqual(summary["days_in_month"], 31)
+        line = dict(self.conn.execute(
+            "SELECT * FROM plan_line WHERE run_id=? AND part_code='P1'", (run["id"],)
+        ).fetchone())
+        self.assertEqual(line["j6_avg"], 10)
+        self.assertEqual(line["current_est"], 15)  # 14*31/1=434，封顶 1.5*10=15
+        self.assertEqual(line["j_avg"], 11)  # 0.8*10 + 0.2*15
+        self.assertEqual(line["y_std"], 20)
+        self.assertEqual(line["aa_suggest"], 15)
+        self.assertEqual(summary["suggest_qty"], 15)
+
+    def test_aj_counts_old_code_sales(self):
+        self._make_inputs()
+        # 替代关系 P0 -> P1；P0 有 3 个月销量 + 当月 1 张订单，AJ 应为 4。
+        _xlsx(
+            self.paths["sub"], "替代编码",
+            ["零件编码", "替换零件编码(新)", "状态", "替代前编码月均销量", "替代前编码次数"],
+            [["P0", "P1", "生效", 0, 0]],
+        )
+        _xlsx(
+            self.paths["orders"], "null1",
+            ["一级仓库", "状态", "单据类型", "业务类型", "订单创建时间", "零件编码",
+             "零件名称", "数量", "订单号"],
+            [
+                ["华南分仓", "完成", "普通订单", "备件", datetime(2026, 11, 10, 10), "P1", "件1", 10, "O1"],
+                ["华南分仓", "完成", "普通订单", "备件", datetime(2026, 12, 1, 10), "P1", "件1", 4, "O2"],
+                ["华南分仓", "完成", "普通订单", "备件", datetime(2026, 12, 1, 10), "P0", "旧件", 6, "O3"],
+            ],
+        )
+        self.conn.execute(
+            "UPDATE plan_source SET path=?, size=? WHERE kind='orders'",
+            (self.paths["orders"], os.path.getsize(self.paths["orders"])),
+        )
+        engine.refresh_master(self.conn, self.paths["master"])
+        engine.refresh_price(self.conn, self.paths["price"])
+        engine.refresh_substitution(self.conn, self.paths["sub"])
+        engine.refresh_no_transfer(self.conn, self.paths["supply"], self.paths["price"])
+        for month in ("2026-06", "2026-08", "2026-10"):
+            self.conn.execute(
+                "INSERT INTO plan_sales_month(warehouse,month,part_code,qty,order_count,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                ("华南分仓", month, "P0", 5, 1, db.now_str()),
+            )
+        for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"):
+            self.conn.execute(
+                "INSERT INTO plan_sales_month(warehouse,month,part_code,qty,order_count,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                ("华南分仓", month, "P1", 10, 1, db.now_str()),
+            )
+        db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        self.conn.execute(
+            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
+            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            (db.now_str(),),
+        )
+        self.conn.commit()
+        run = repo.create_run(self.conn, "2026-12", "华南分仓", self.user)
+        self.conn.execute("UPDATE plan_run SET status='computing' WHERE id=?", (run["id"],))
+        self.conn.commit()
+        engine.compute_run(
+            self.conn, repo.get_run(self.conn, run["id"]),
+            {"plan_history_root": self.tmp.name}, lambda p, m: None,
+        )
+        line = dict(self.conn.execute(
+            "SELECT * FROM plan_line WHERE run_id=? AND part_code='P1'", (run["id"],)
+        ).fetchone())
+        self.assertEqual(line["aj_prev_count"], 4)
+        self.assertEqual(line["l_count"], 10)
+
+    def test_param_validation_and_cleanup(self):
+        values = repo.params(self.conn)
+        self.assertNotIn("stockout_cost_per_unit", values)
+        self.assertNotIn("holding_cost_rate", values)
+        self.assertNotIn("transfer_cost_per_unit", values)
+        self.assertEqual(values["demand_mode"], "blend_current")
+        with self.assertRaises(ValueError):
+            repo.save_params(self.conn, {"demand_mode": "bad"}, self.user)
+        with self.assertRaises(ValueError):
+            repo.save_params(self.conn, {"current_weight": "0.9"}, self.user)
+        saved = repo.save_params(self.conn, {"current_weight": "0.25"}, self.user)
+        self.assertEqual(saved["current_weight"], "0.25")
 
     def test_pack_parity(self):
         item = {"transfer_snp": 3, "wrap_snp": 2}

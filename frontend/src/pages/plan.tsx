@@ -387,6 +387,19 @@ function RunDetail({
         </div>
       ) : null}
 
+      {run.summary?.demand_mode && (
+        <div style={{ padding: "6px 12px", fontSize: 12, color: "var(--muted)" }}>
+          月均口径：{run.summary.demand_mode}
+          {run.summary.demand_mode !== "complete_months" && (
+            <>
+              （当月权重 {Math.round((Number(run.summary.current_beta) || 0) * 100)}%，
+              覆盖 {num(run.summary.observed_days)}/{num(run.summary.days_in_month)} 天；
+              六月加权 {num(run.summary.j6_total, 2)} / 当月折算 {num(run.summary.current_est_total, 2)}）
+            </>
+          )}
+        </div>
+      )}
+
       <div style={{ padding: "0 12px" }}>
         <Seg items={TABS.map((item) => ({ key: item.key, label: item.label }))} value={tab} onChange={setTab} />
       </div>
@@ -461,7 +474,7 @@ function LinesTab({
         <Empty text="没有明细" />
       ) : (
         <div className="table-wrap" style={{ maxHeight: 560 }}>
-          <table className="tbl tbl-sticky" style={{ minWidth: 1560 }}>
+          <table className="tbl tbl-sticky" style={{ minWidth: 1720 }}>
             <thead>
               <tr>
                 <th>零件编码</th>
@@ -470,6 +483,8 @@ function LinesTab({
                   <th key={index}>{month ? `${Number(month.slice(5))}月` : `销量${index + 1}`}</th>
                 ))}
                 <th>订单</th>
+                <th>六月加权</th>
+                <th>当月折算</th>
                 <th>月均</th>
                 <th>在途</th>
                 <th>库存</th>
@@ -489,6 +504,8 @@ function LinesTab({
                   <td>{num(row.m1)}</td><td>{num(row.m2)}</td><td>{num(row.m3)}</td>
                   <td>{num(row.m4)}</td><td>{num(row.m5)}</td><td>{num(row.m6)}</td>
                   <td>{num(row.i_order)}</td>
+                  <td>{num(row.j6_avg, 2)}</td>
+                  <td>{num(row.current_est, 2)}</td>
                   <td>{num(row.j_avg, 2)}</td>
                   <td>{num(row.u_intransit)}</td>
                   <td>{num(row.q_hn)}</td>
@@ -846,17 +863,48 @@ function ParamsTab() {
     onError: (error) => toast(errText(error), "err"),
   });
   if (params.isLoading) return <Loading text="加载参数" />;
+  const modes = [
+    ["complete_months", "只用完整月份（当前基线）"],
+    ["blend_current", "完整月份 + 当月折算 20%（默认）"],
+    ["current_scaled", "当月折算 100%"],
+    ["current_raw", "当月原始值（仅审计，不建议生产）"],
+  ];
   const fields = [
-    ["service_level", "目标服务水平（0-1）", "缺货概率目标；0.95 表示约 95% 的周期不缺货"],
-    ["stockout_cost_per_unit", "缺货成本（元/件）", "缺一件造成的损失；留空则用服务水平"],
-    ["holding_cost_rate", "持有成本率（年，0-1）", "库存资金/仓储/跌价合计；用于权衡过量备货"],
-    ["transfer_cost_per_unit", "调拨成本（元/件）", "运输/装卸成本；用于判断是否值得调拨"],
+    ["current_weight", "当月权重（0-0.5）", "默认 0.2；与完整月份加权"],
+    ["current_cap_ratio", "当月折算上限（倍）", "默认 1.5，防止 4 天样本放大过头"],
+    ["service_level", "目标服务水平（0.5-0.99）", "0.95 表示约 95% 的补货周期不缺货；V1.5 安全库存使用"],
+    ["lead_time_days", "提前期（天）", "总仓到分仓的补货提前期；V1.5 安全库存使用"],
+    ["review_period_days", "补货周期（天）", "默认 3 天，对应每周三、周六两次计划"],
+    ["forecast_method", "预测方法", "auto=回测自动选择；V1.5 使用"],
+    ["forecast_window_months", "预测窗口（月）", "默认 6 个月"],
+    ["min_history_months", "最少历史月数", "不足则回退加权月均"],
+    ["outlier_winsor_pct", "异常值缩尾分位", "默认 0.99，抑制单月极端值"],
+    ["max_transfer_ratio", "单次调拨上限（倍月均）", "默认 1.5，避免一次调拨过量"],
+    ["dc_reserve_ratio", "总仓预留比例（0-1）", "默认 0.1，调拨时给总仓留安全库存"],
+    ["seasonality_enabled", "启用季节因子", "true/false；V1.5 回测通过后开启"],
     ["pack_rule", "包装取值", "transfer_first=调拨SNP优先，没有取翻包SNP"],
     ["plan_freq", "计划频率", "默认每周三、周六"],
   ];
   return (
     <>
       <div style={{ padding: 12 }}>
+        <div className="form-row">
+          <label>月均口径</label>
+          <select
+            value={form.demand_mode ?? "blend_current"}
+            disabled={!canEdit}
+            onChange={(e) => setForm({ ...form, demand_mode: e.target.value })}
+          >
+            {modes.map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+          <span className="muted" style={{ fontSize: 12 }}>
+            {form.demand_mode === "complete_months"
+              ? "当前口径，会把 12 月当成没有销量"
+              : "当月订单池按已覆盖天数还原，再按权重进入月均"}
+          </span>
+        </div>
         {fields.map(([key, label, hint]) => (
           <div className="form-row" key={key}>
             <label>{label}</label>
@@ -874,8 +922,8 @@ function ParamsTab() {
           </button>
         </div>
         <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>
-          三种成本的含义：缺货成本=少卖一件的损失；持有成本=多备一件压占资金/仓储/跌价；调拨成本=一次调拨的运输装卸。
-          v1 只做参数留档，v1.5 的安全库存/调拨策略才会真正使用它们。
+          Phase 0 已移除缺货/持有/调拨三项成本，改用服务水平、提前期、补货周期、预测窗口和调拨上限控制。
+          安全库存公式：SS = z × sqrt(提前期×日需求方差 + 日均需求²×提前期方差)，V1.5 启用。
         </p>
       </div>
     </>

@@ -39,15 +39,28 @@ ANALYSIS_WAREHOUSES = [
 ]
 
 PARAM_DEFAULTS = {
+    "demand_mode": "blend_current",
+    "current_weight": "0.2",
+    "current_scale": "calendar",
+    "current_cap_ratio": "1.5",
     "service_level": "0.95",
-    "stockout_cost_per_unit": "",
-    "holding_cost_rate": "",
-    "transfer_cost_per_unit": "",
+    "lead_time_days": "7",
+    "review_period_days": "3",
+    "forecast_method": "auto",
+    "forecast_window_months": "6",
+    "min_history_months": "6",
+    "outlier_winsor_pct": "0.99",
+    "max_transfer_ratio": "1.5",
+    "dc_reserve_ratio": "0.1",
+    "seasonality_enabled": "true",
     "pack_rule": "transfer_first",
     "plan_freq": "每周三、周六",
     "keep_runs": "24",
     "keep_sources": "90",
 }
+
+#: Phase 0 移除的成本参数；旧库启动时清理，避免 load_params 带出。
+REMOVED_PARAM_KEYS = ("stockout_cost_per_unit", "holding_cost_rate", "transfer_cost_per_unit")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plan_source (
@@ -70,7 +83,7 @@ CREATE TABLE IF NOT EXISTS plan_run (
   period TEXT NOT NULL,
   warehouse TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft',
-  formula_version TEXT NOT NULL DEFAULT 'v1.0',
+  formula_version TEXT NOT NULL DEFAULT 'v1.1',
   source_mode TEXT NOT NULL DEFAULT 'new',
   note TEXT,
   summary_json TEXT,
@@ -143,6 +156,8 @@ CREATE TABLE IF NOT EXISTS plan_line (
   al_gap REAL DEFAULT 0,
   am_avg REAL DEFAULT 0,
   an_amount REAL DEFAULT 0,
+  j6_avg REAL DEFAULT 0,
+  current_est REAL DEFAULT 0,
   override_qty REAL,
   override_reason TEXT,
   override_by INTEGER,
@@ -282,6 +297,8 @@ def ensure_schema(conn):
     """幂等建表 + 种子数据。"""
     conn.executescript(SCHEMA)
     _ensure_column(conn, "plan_run", "progress_message", "TEXT")
+    _ensure_column(conn, "plan_line", "j6_avg", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_line", "current_est", "REAL DEFAULT 0")
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('plan_schema_version', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -301,6 +318,12 @@ def ensure_schema(conn):
             "INSERT INTO plan_param(key, value, updated_at) VALUES(?,?,?) "
             "ON CONFLICT(key) DO NOTHING",
             (key, value, stamp),
+        )
+    if REMOVED_PARAM_KEYS:
+        conn.execute(
+            "DELETE FROM plan_param WHERE key IN (%s)"
+            % ",".join("?" for _ in REMOVED_PARAM_KEYS),
+            REMOVED_PARAM_KEYS,
         )
     # A4：12-05 模板里手工补的 5 个历史编码，首次建库时保留；之后可手工增删。
     if not db.get_meta(conn, "plan_no_transfer_seeded"):

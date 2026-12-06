@@ -96,7 +96,7 @@ def create_run(conn, period, warehouse, user, note="", source_mode="new"):
         cur = conn.execute(
             "INSERT INTO plan_run(period, warehouse, status, formula_version, source_mode, note, "
             "created_by, created_by_name, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-            (period, warehouse, "draft", "v1.0", source_mode, note or "",
+            (period, warehouse, "draft", "v1.1", source_mode, note or "",
              _uid(user), _uname(user), stamp),
         )
         run_id = cur.lastrowid
@@ -319,15 +319,44 @@ def overrides(conn, run_id, limit=500):
 def params(conn):
     values = {key: value for key, value in PARAM_DEFAULTS.items()}
     for row in conn.execute("SELECT key, value FROM plan_param"):
-        values[row["key"]] = row["value"]
+        if row["key"] in PARAM_KEYS:
+            values[row["key"]] = row["value"]
     return values
+
+
+def _validate_param(key, value):
+    if key == "demand_mode" and value not in (
+        "complete_months", "blend_current", "current_scaled", "current_raw",
+    ):
+        raise ValueError("demand_mode 只能是 complete_months/blend_current/current_scaled/current_raw")
+    ranges = {
+        "current_weight": (0.0, 0.5),
+        "current_cap_ratio": (1.0, 3.0),
+        "service_level": (0.5, 0.99),
+        "lead_time_days": (0, 365),
+        "review_period_days": (1, 90),
+        "forecast_window_months": (3, 36),
+        "min_history_months": (3, 36),
+        "max_transfer_ratio": (0.0, 5.0),
+        "dc_reserve_ratio": (0.0, 1.0),
+    }
+    if key in ranges:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("%s 必须是数字" % key)
+        low, high = ranges[key]
+        if number < low or number > high:
+            raise ValueError("%s 必须在 %s～%s 之间" % (key, low, high))
 
 
 def save_params(conn, payload, user, ip=""):
     clean = {}
     for key, value in (payload or {}).items():
         if key in PARAM_KEYS:
-            clean[key] = "" if value is None else str(value).strip()[:200]
+            text = "" if value is None else str(value).strip()[:200]
+            _validate_param(key, text)
+            clean[key] = text
     if not clean:
         raise ValueError("没有可保存的参数")
     stamp = db.now_str()
