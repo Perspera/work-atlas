@@ -28,6 +28,15 @@ FIELDS = [
 ]
 
 
+def column_spec(period=None):
+    """导出与前端“导出全列”共用同一份列定义，避免两边漂移。"""
+    headers = list(HEADERS)
+    months = engine.months_before(period, engine.MONTHS) if period else []
+    for index, month in enumerate(months):
+        headers[2 + index] = "%s 销量" % month
+    return {"headers": headers, "fields": list(FIELDS), "months": months}
+
+
 def _run_and_lines(conn, run_id, only_suggest=False):
     run = conn.execute("SELECT * FROM plan_run WHERE id=?", (run_id,)).fetchone()
     if not run:
@@ -42,11 +51,8 @@ def _run_and_lines(conn, run_id, only_suggest=False):
 
 def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
     run, lines = _run_and_lines(conn, run_id, only_suggest)
-    months = engine.months_before(run["period"], engine.MONTHS)
-    month_header = list(HEADERS)
-    for index, month in enumerate(months):
-        month_header[2 + index] = "%s 销量" % month
-    header = month_header
+    spec = column_spec(run["period"])
+    header = spec["headers"]
     summary = summary_json(run.get("summary_json"))
     preamble = [
         ["计划期", run["period"]],
@@ -77,15 +83,19 @@ def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
 
 
 def no_transfer_export(conn):
-    rows = []
+    """手工优先、自动其次；被排除的自动项不导出。"""
+    merged = {}
     for row in conn.execute(
-        "SELECT part_code, part_name, sources, '' AS reason FROM plan_no_transfer ORDER BY part_code"
+        "SELECT part_code, part_name, sources FROM plan_no_transfer ORDER BY part_code"
     ):
-        rows.append([row["part_code"], row["part_name"], row["sources"], "自动", row["reason"]])
+        merged[row["part_code"]] = [row["part_code"], row["part_name"], row["sources"], "自动", ""]
     for row in conn.execute(
-        "SELECT part_code, part_name, 'manual' AS sources, reason FROM plan_no_transfer_manual "
+        "SELECT part_code, part_name, reason FROM plan_no_transfer_manual "
         "WHERE active=1 ORDER BY part_code"
     ):
-        rows.append([row["part_code"], row["part_name"], row["sources"], "手工", row["reason"]])
+        merged[row["part_code"]] = [
+            row["part_code"], row["part_name"], "manual", "手工", row["reason"] or "",
+        ]
+    rows = [merged[code] for code in sorted(merged)]
     header = ["零件编码", "零件名称", "来源", "类型", "原因"]
     return xlsx_bytes("不做调拨清单", rows, header=header), "不做调拨清单.xlsx"

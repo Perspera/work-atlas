@@ -162,6 +162,56 @@ class PlanningTest(unittest.TestCase):
         codes = {row["part_code"] for row in self.conn.execute("SELECT part_code FROM plan_no_transfer")}
         self.assertEqual(codes, {"P2"})  # P1 停用 -> 不视为不调拨；P2 生效/否 -> 不调拨
 
+    def test_no_transfer_merge_filters_and_delete(self):
+        self.conn.execute("DELETE FROM plan_no_transfer_manual")
+        self._make_inputs()
+        engine.refresh_no_transfer(self.conn, self.paths["supply"], self.paths["price"])
+        repo.no_transfer_add(self.conn, "P3", "件3", "手工加入", self.user)
+
+        all_rows = repo.no_transfer_list(self.conn)
+        self.assertEqual(all_rows["total"], 2)
+        self.assertEqual(all_rows["manual_count"], 1)
+        self.assertEqual(all_rows["derived_count"], 1)
+        manual = repo.no_transfer_list(self.conn, source="manual")
+        self.assertEqual([row["part_code"] for row in manual["rows"]], ["P3"])
+        derived = repo.no_transfer_list(self.conn, source="derived")
+        self.assertEqual([row["part_code"] for row in derived["rows"]], ["P2"])
+
+        result = repo.no_transfer_delete(self.conn, "P2", self.user, "127.0.0.1")
+        self.assertEqual(result["mode"], "suppressed")
+        engine.refresh_no_transfer(self.conn, self.paths["supply"], self.paths["price"])
+        hidden = repo.no_transfer_list(self.conn, source="hidden")
+        self.assertEqual([row["part_code"] for row in hidden["rows"]], ["P2"])
+        self.assertEqual(hidden["derived_count"], 0)
+
+        repo.no_transfer_restore(self.conn, "P2", self.user, "127.0.0.1")
+        engine.refresh_no_transfer(self.conn, self.paths["supply"], self.paths["price"])
+        self.assertEqual(repo.no_transfer_list(self.conn, source="derived")["total"], 1)
+        repo.no_transfer_delete(self.conn, "P3", self.user, "127.0.0.1")
+        self.assertEqual(repo.no_transfer_list(self.conn, source="manual")["total"], 0)
+
+    def test_quality_codes_and_column_spec(self):
+        self.conn.execute(
+            "INSERT INTO plan_quality_issue(run_id,code,level,title,message,count,detail_json) "
+            "VALUES(1,'missing_price','warn','缺少价格','2 个零件缺价格',2,?)",
+            ('["ET001","ET002"]',),
+        )
+        self.conn.execute(
+            "INSERT INTO plan_quality_issue(run_id,code,level,title,message,count,detail_json) "
+            "VALUES(1,'old','warn','旧格式','兼容逗号串',2,'ET003, ET004')",
+        )
+        self.conn.commit()
+        rows = {row["code"]: row for row in repo.quality(self.conn, 1)}
+        self.assertEqual(rows["missing_price"]["codes"], ["ET001", "ET002"])
+        self.assertEqual(rows["old"]["codes"], ["ET003", "ET004"])
+        self.assertFalse(rows["missing_price"]["codes_truncated"])
+
+        spec = export.column_spec("2026-12")
+        self.assertEqual(spec["headers"][2], "2026-06 销量")
+        self.assertEqual(spec["fields"][0], "part_code")
+        self.assertEqual(len(spec["headers"]), len(spec["fields"]))
+        self.assertTrue(spec["headers"][-1])
+
     def test_sales_panel_from_history_folder(self):
         root = os.path.join(self.tmp.name, "history")
         os.makedirs(root)

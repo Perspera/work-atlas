@@ -297,6 +297,13 @@ class PlanMixin:
             headers={"Content-Disposition": "attachment; filename*=UTF-8''%s" % quoted},
         )
 
+    def api_plan_run_columns(self, match, _query):
+        self.require("page.plan")
+        run = repo.get_run(self.conn, _int(match.group(1)))
+        if not run:
+            raise ApiError(404, "计划不存在")
+        return self.json_out(export.column_spec(run.get("period")))
+
     def api_plan_quality(self, _match, query):
         self.require("page.plan")
         return self.json_out({"rows": repo.quality(self.conn, _int(_q(query, "run_id")))})
@@ -385,13 +392,13 @@ class PlanMixin:
     # ---------------------------------------------------------- 不做调拨/参数
     def api_plan_no_transfer(self, _match, query):
         self.require("page.plan")
-        return self.json_out({
-            "rows": repo.no_transfer_list(self.conn, q=_q(query, "q"), limit=_int(_q(query, "limit", "500"), 500)),
-            "manual_count": self.conn.execute(
-                "SELECT COUNT(*) FROM plan_no_transfer_manual WHERE active=1"
-            ).fetchone()[0],
-            "derived_count": self.conn.execute("SELECT COUNT(*) FROM plan_no_transfer").fetchone()[0],
-        })
+        return self.json_out(repo.no_transfer_list(
+            self.conn,
+            q=_q(query, "q"),
+            source=_q(query, "source", "all"),
+            page=_int(_q(query, "page", "1"), 1),
+            page_size=_int(_q(query, "page_size", "100"), 100),
+        ))
 
     def api_plan_no_transfer_add(self, _match, _query):
         self.require("action.plan.no_transfer")
@@ -416,6 +423,18 @@ class PlanMixin:
             raise ApiError(400, str(exc))
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out(result)
+
+    def api_plan_no_transfer_restore(self, match, _query):
+        self.require("action.plan.no_transfer")
+        try:
+            result = repo.no_transfer_restore(
+                self.conn, urllib.parse.unquote(match.group(1)), self.user, self.client_ip()
+            )
+            refreshed = repo.refresh_no_transfer(self.conn, CONFIG)
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        HUB.broadcast(db.get_version(self.conn))
+        return self.json_out({**result, "refreshed": refreshed})
 
     def api_plan_no_transfer_refresh(self, _match, _query):
         self.require("action.plan.no_transfer")

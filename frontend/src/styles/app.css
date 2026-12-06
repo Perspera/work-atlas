@@ -1058,3 +1058,29 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
   .nav-plan-subs .nav-subgroup { flex: 0 0 auto; }
   .nav-plan-subs a { height: auto; background: transparent; padding: 5px 8px 5px 14px; }
 }
+
+/* V1 页面：不做调拨合并、明细全列、质量编码 */
+.plan-table-wrap { overflow-x: auto; }
+.plan-table-wrap .plan-table { min-width: 2140px; }
+.plan-table-full { min-width: 3600px !important; }
+.plan-table-full th, .plan-table-full td { white-space: nowrap; }
+.plan-add-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 14px; border-bottom: 1px solid var(--rule); background: #fafbfc;
+}
+.plan-add-row .input { flex: 1 1 180px; min-width: 140px; max-width: 320px; }
+.plan-view-tabs { display: inline-flex; align-items: center; gap: 4px; }
+.plan-view-tabs button {
+  border: 1px solid var(--rule); background: #fff; color: var(--muted);
+  border-radius: 6px; padding: 5px 10px; font-size: 12.5px; cursor: pointer;
+}
+.plan-view-tabs button.on { color: var(--text); border-color: var(--control); background: var(--primary-soft); font-weight: 600; }
+.plan-view-tabs button span { margin-left: 4px; color: var(--faint); font-weight: 400; }
+.plan-code-list {
+  margin-top: 10px; max-height: 55vh; overflow: auto;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 2px 12px; font-size: 12px;
+}
+.plan-history-more { margin-top: 8px; }
+.plan-history-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.plan-history-more .plan-history { margin-top: 8px; }

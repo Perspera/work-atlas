@@ -240,6 +240,14 @@ CREATE TABLE IF NOT EXISTS plan_no_transfer (
   updated_at TEXT
 );
 
+-- 自动派生项被人工排除后记在这里；重建派生清单时不再恢复，直到人工“恢复”。
+CREATE TABLE IF NOT EXISTS plan_no_transfer_hidden (
+  part_code TEXT PRIMARY KEY,
+  reason TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS plan_sales_month (
   warehouse TEXT NOT NULL,
   month TEXT NOT NULL,

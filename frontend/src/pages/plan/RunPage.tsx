@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, NavLink, useParams } from "react-router-dom";
 
-import { Badge, Empty, Kpi, KpiBand, Loading, Panel, Seg } from "../../components/ui";
+import { Badge, Empty, Kpi, KpiBand, Loading, Modal, Panel, Seg } from "../../components/ui";
 import { api, download } from "../../lib/api";
 import { money, num } from "../../lib/format";
 import { hasPerm, useApp } from "../../lib/store";
@@ -201,12 +201,36 @@ export default function RunPage({ section }: { section: Section }) {
   );
 }
 
+const DC_COLUMNS = [
+  { field: "r_ec", label: "生态总仓" },
+  { field: "s_ec_shop", label: "电商总仓" },
+  { field: "t_air", label: "生态空港" },
+];
+
+function cellText(line: any, field: string) {
+  const value = line[field];
+  if (value == null || value === "") return "—";
+  if (["an_amount", "af_volume_total", "ak_price", "ae_volume"].includes(field)) {
+    return num(Number(value), 2);
+  }
+  if (typeof value === "number" && !Number.isInteger(value)) return num(value, 2);
+  return String(value);
+}
+
 function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
   const [onlySuggest, setOnlySuggest] = useState(true);
+  const [fullColumns, setFullColumns] = useState(false);
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const pageSize = 100;
   const months: string[] = run.summary?.months || [];
+  const counts = run.counts || {};
+
+  const columns = useQuery({
+    queryKey: ["plan", "columns", run.id],
+    queryFn: () => api<any>(`/api/plan/runs/${run.id}/columns`),
+    enabled: fullColumns,
+  });
 
   const lines = useQuery({
     queryKey: ["plan", "lines", run.id, onlySuggest, q, page],
@@ -217,19 +241,28 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
   });
 
   const rows = lines.data?.rows || [];
+  const headers: string[] = columns.data?.headers || [];
+  const fields: string[] = columns.data?.fields || [];
+  const compactColSpan = 2 + months.length + (run.plan_version === "v2.0" ? 1 : 0) + 6 + 4 + 6;
+
   return (
     <>
       <div className="plan-linebar">
+        <div className="plan-view-tabs">
+          <button className={onlySuggest ? "on" : ""} onClick={() => { setOnlySuggest(true); setPage(1); }}>
+            建议明细 <span>{num(counts.suggest_parts)}</span>
+          </button>
+          <button className={!onlySuggest ? "on" : ""} onClick={() => { setOnlySuggest(false); setPage(1); }}>
+            全部明细 <span>{num(counts.all_parts ?? counts.lines)}</span>
+          </button>
+        </div>
         <Seg
           items={[
-            { key: "suggest", label: "只看建议" },
-            { key: "all", label: "全部零件" },
+            { key: "compact", label: "精简列" },
+            { key: "full", label: "导出全列" },
           ]}
-          value={onlySuggest ? "suggest" : "all"}
-          onChange={(key) => {
-            setOnlySuggest(key === "suggest");
-            setPage(1);
-          }}
+          value={fullColumns ? "full" : "compact"}
+          onChange={(key) => setFullColumns(key === "full")}
         />
         <input
           className="input"
@@ -247,72 +280,106 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
 
       {lines.error ? (
         <Empty title="明细加载失败" hint={errText(lines.error)} />
+      ) : fullColumns && columns.error ? (
+        <Empty title="导出列加载失败" hint={errText(columns.error)} />
       ) : (
-        <div className="tbl-wrap">
-          <table className="tbl plan-table">
+        <div className="tbl-wrap plan-table-wrap">
+          <table className={`tbl plan-table${fullColumns ? " plan-table-full" : ""}`}>
             <thead>
               <tr>
-                <th>零件号</th>
-                <th>零件名称</th>
-                {run.plan_version === "v2.0" && <th>分仓</th>}
-                {months.map((month) => (
-                  <th key={month} className="num">
-                    {month.slice(5)}月
-                  </th>
-                ))}
-                <th className="num">订单池</th>
-                <th className="num">六月加权</th>
-                <th className="num">当月折算</th>
-                <th className="num">月均</th>
-                <th className="num">在途</th>
-                <th className="num">本仓库存</th>
-                <th className="num">{run.plan_version === "v1.0" ? "标准库存" : "目标库存"}</th>
-                <th className="num">建议</th>
-                <th className="num">最终</th>
-                <th className="num">包装</th>
-                <th className="num">金额(万)</th>
-                <th className="num">体积(m³)</th>
+                {fullColumns ? (
+                  headers.map((header) => <th key={header}>{header}</th>)
+                ) : (
+                  <>
+                    <th>零件号</th>
+                    <th>零件名称</th>
+                    {run.plan_version === "v2.0" && <th>分仓</th>}
+                    {months.map((month) => (
+                      <th key={month} className="num">
+                        {month.slice(5)}月
+                      </th>
+                    ))}
+                    <th className="num">订单池</th>
+                    <th className="num">六月加权</th>
+                    <th className="num">当月折算</th>
+                    <th className="num">月均</th>
+                    <th className="num">在途</th>
+                    <th className="num">本仓库存</th>
+                    {DC_COLUMNS.map((column) => (
+                      <th key={column.field} className="num">{column.label}</th>
+                    ))}
+                    <th className="num">总仓合计</th>
+                    <th className="num">{run.plan_version === "v1.0" ? "标准库存" : "目标库存"}</th>
+                    <th className="num">建议</th>
+                    <th className="num">最终</th>
+                    <th className="num">包装</th>
+                    <th className="num">金额(万)</th>
+                    <th className="num">体积(m³)</th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody>
               {rows.map((line: any) => (
                 <tr key={line.id}>
-                  <td className="mono">{line.part_code}</td>
-                  <td>
-                    {line.part_name || "—"}
-                    {line.ag_no_transfer ? (
-                      <>
-                        {" "}
-                        <Badge kind="muted">不调拨</Badge>
-                      </>
-                    ) : null}
-                  </td>
-                  {run.plan_version === "v2.0" && <td>{line.warehouse || "—"}</td>}
-                  {months.map((_month, index) => (
-                    <td key={`${line.id}-m${index}`} className="num muted">
-                      {num(line[`m${index + 1}`])}
-                    </td>
-                  ))}
-                  <td className="num">{num(line.i_order)}</td>
-                  <td className="num">{num(line.j6_avg, 2)}</td>
-                  <td className="num">{num(line.current_est, 2)}</td>
-                  <td className="num">{num(line.j_avg, 2)}</td>
-                  <td className="num">{num(line.u_intransit)}</td>
-                  <td className="num">{num(line.q_hn)}</td>
-                  <td className="num">{num(line.y_std)}</td>
-                  <td className="num">{num(line.aa_suggest)}</td>
-                  <td className="num">
-                    <FinalQtyCell line={line} editable={canEdit} />
-                  </td>
-                  <td className="num">{num(line.ac_pack)}</td>
-                  <td className="num">{num(line.an_amount, 2)}</td>
-                  <td className="num">{num(line.af_volume_total, 2)}</td>
+                  {fullColumns ? (
+                    fields.map((field) =>
+                      field === "ab_final" ? (
+                        <td key={field} className="num">
+                          <FinalQtyCell line={line} editable={canEdit} />
+                        </td>
+                      ) : (
+                        <td key={field} className={field === "part_code" ? "mono" : ""}>
+                          {cellText(line, field)}
+                        </td>
+                      ),
+                    )
+                  ) : (
+                    <>
+                      <td className="mono">{line.part_code}</td>
+                      <td>
+                        {line.part_name || "—"}
+                        {line.ag_no_transfer ? (
+                          <>
+                            {" "}
+                            <Badge kind="muted">不调拨</Badge>
+                          </>
+                        ) : null}
+                      </td>
+                      {run.plan_version === "v2.0" && <td>{line.warehouse || "—"}</td>}
+                      {months.map((_month, index) => (
+                        <td key={`${line.id}-m${index}`} className="num muted">
+                          {num(line[`m${index + 1}`])}
+                        </td>
+                      ))}
+                      <td className="num">{num(line.i_order)}</td>
+                      <td className="num">{num(line.j6_avg, 2)}</td>
+                      <td className="num">{num(line.current_est, 2)}</td>
+                      <td className="num">{num(line.j_avg, 2)}</td>
+                      <td className="num">{num(line.u_intransit)}</td>
+                      <td className="num">{num(line.q_hn)}</td>
+                      {DC_COLUMNS.map((column) => (
+                        <td key={column.field} className="num">{num(line[column.field])}</td>
+                      ))}
+                      <td className="num">
+                        {num(DC_COLUMNS.reduce((sum, column) => sum + Number(line[column.field] || 0), 0))}
+                      </td>
+                      <td className="num">{num(line.y_std)}</td>
+                      <td className="num">{num(line.aa_suggest)}</td>
+                      <td className="num">
+                        <FinalQtyCell line={line} editable={canEdit} />
+                      </td>
+                      <td className="num">{num(line.ac_pack)}</td>
+                      <td className="num">{num(line.an_amount, 2)}</td>
+                      <td className="num">{num(line.af_volume_total, 2)}</td>
+                    </>
+                  )}
                 </tr>
               ))}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={months.length + (run.plan_version === "v2.0" ? 16 : 15)}>
-                    <Empty title="没有符合条件的明细" hint={onlySuggest ? "可切换到“全部零件”查看。" : "调整搜索条件。"} />
+                  <td colSpan={fullColumns ? Math.max(fields.length, 1) : compactColSpan}>
+                    <Empty title="没有符合条件的明细" hint={onlySuggest ? "可切换到“全部明细”查看。" : "调整搜索条件。"} />
                   </td>
                 </tr>
               )}
@@ -430,30 +497,78 @@ function FinalQtyCell({ line, editable }: { line: any; editable: boolean }) {
 }
 
 function QualitySection({ rows }: { rows: any[] }) {
+  const [view, setView] = useState<any>(null);
+  const [q, setQ] = useState("");
   if (!rows.length) return <Empty title="没有数据质量提醒" hint="主数据、价格、不做调拨清单均已匹配。" />;
+  const codes: string[] = view?.codes || [];
+  const shown = codes.filter((code) => !q.trim() || code.toLowerCase().includes(q.trim().toLowerCase()));
   return (
-    <div className="tbl-wrap">
-      <table className="tbl">
-        <thead>
-          <tr>
-            <th>类型</th>
-            <th>零件编码</th>
-            <th>说明</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.id}>
-              <td>
-                <Badge kind={row.level === "error" ? "err" : "warn"}>{row.title || row.code}</Badge>
-              </td>
-              <td className="mono">{row.part_code || "—"}</td>
-              <td>{row.message || row.detail || "—"}</td>
+    <>
+      <div className="tbl-wrap">
+        <table className="tbl">
+          <thead>
+            <tr>
+              <th>类型</th>
+              <th>异常编码</th>
+              <th>说明</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id}>
+                <td>
+                  <Badge kind={row.level === "error" ? "err" : "warn"}>{row.title || row.code}</Badge>
+                </td>
+                <td>
+                  <button className="btn small" onClick={() => { setQ(""); setView(row); }}>
+                    查看编码（{num(row.codes_total || 0)}）
+                  </button>
+                </td>
+                <td>{row.message || row.detail || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {view && (
+        <Modal
+          title={`${view.title || view.code} · ${num(view.codes_total || 0)} 个异常编码`}
+          onClose={() => setView(null)}
+          wide
+          footer={
+            <>
+              <button
+                className="btn"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(codes.join("\n"));
+                }}
+              >
+                复制全部
+              </button>
+              <button className="btn primary" onClick={() => setView(null)}>关闭</button>
+            </>
+          }
+        >
+          <input
+            className="input"
+            placeholder="搜索编码"
+            value={q}
+            onChange={(event) => setQ(event.target.value)}
+          />
+          {view.codes_truncated ? (
+            <p className="muted" style={{ fontSize: 12 }}>
+              仅展示已保存的前 {num(codes.length)} 个编码，完整编码请从源文件复核。
+            </p>
+          ) : null}
+          <div className="plan-code-list">
+            {shown.map((code: string) => (
+              <div key={code} className="mono">{code}</div>
+            ))}
+            {shown.length === 0 && <Empty title="没有匹配的编码" />}
+          </div>
+        </Modal>
+      )}
+    </>
   );
 }
 

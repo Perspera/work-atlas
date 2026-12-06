@@ -90,39 +90,41 @@ export default function SourcesPage() {
       </Panel>
 
       <Panel
-        title="历史订单池"
-        sub="用于生成 6-11 月销量与全国月度面板；Z 盘目录可用时自动读取，也可在此上传补充。"
+        title="历史数据维护"
+        sub="历史订单池只用于生成 6-11 月销量与全国月度面板，通常只需上传一次；之后每次计划不用重复上传。"
       >
-        <div className="plan-history">
-          <div>
+        <div className="plan-history-count">
+          已发现 <strong>{num(historyFiles)}</strong> 个历史文件
+          {historyFiles > 0 && <span className="muted"> · 已有历史数据，无需重复上传</span>}
+        </div>
+        <details className="plan-history-more" open={historyFiles === 0}>
+          <summary>{historyFiles > 0 ? "查看目录 / 补传历史文件" : "查看目录 / 上传历史文件"}</summary>
+          <div className="plan-history">
             <div className="muted" style={{ fontSize: 12 }}>
               自动目录：{data.history_root || "—"}
               <br />
               上传目录：{data.history_upload_dir || "—"}
             </div>
-            <div className="plan-history-count">
-              已发现 <strong>{num(historyFiles)}</strong> 个历史文件
-            </div>
+            <label className={`btn${canUpload ? "" : " disabled"}`}>
+              上传历史订单池
+              <input
+                type="file"
+                accept=".xlsx"
+                multiple
+                hidden
+                disabled={!canUpload}
+                onChange={(event) => {
+                  const files = event.target.files;
+                  if (files && files.length) historyUpload.mutate(files);
+                  event.target.value = "";
+                }}
+              />
+            </label>
           </div>
-          <label className={`btn${canUpload ? "" : " disabled"}`}>
-            上传历史订单池
-            <input
-              type="file"
-              accept=".xlsx"
-              multiple
-              hidden
-              disabled={!canUpload}
-              onChange={(event) => {
-                const files = event.target.files;
-                if (files && files.length) historyUpload.mutate(files);
-                event.target.value = "";
-              }}
-            />
-          </label>
-        </div>
-        <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
-          上传后不会立刻重算；下一次计算会重新扫描全部历史文件。首次全量解析约 4-5 分钟。
-        </p>
+          <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
+            上传后不会立刻重算；下一次计算会重新扫描全部历史文件。首次全量解析约 4-5 分钟。
+          </p>
+        </details>
       </Panel>
     </div>
   );

@@ -7,6 +7,7 @@
 import json
 import math
 import os
+import sqlite3
 import calendar
 from collections import defaultdict
 
@@ -193,6 +194,17 @@ def refresh_no_transfer(conn, supply_path, price_path):
                 derived[code] = {"part_name": item.get("part_name") or "", "sources": "price"}
             else:
                 current["sources"] = "supply,price"
+    hidden = set()
+    try:
+        hidden = {
+            row["part_code"]
+            for row in conn.execute("SELECT part_code FROM plan_no_transfer_hidden")
+        }
+    except sqlite3.OperationalError:
+        # 旧库尚未建 hidden 表时由 ensure_schema 补建；这里不阻断刷新。
+        hidden = set()
+    if hidden:
+        derived = {code: item for code, item in derived.items() if code not in hidden}
     stamp = db.now_str()
     with db.transaction(conn):
         conn.execute("DELETE FROM plan_no_transfer")

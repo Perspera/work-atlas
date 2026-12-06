@@ -317,13 +317,45 @@ def archive(conn, run_id, user, ip=""):
     return get_run(conn, run_id)
 
 
+def _decode_codes(detail):
+    """质量明细里的编码：新数据是 JSON 数组，旧数据是逗号串。"""
+    text = str(detail or "").strip()
+    if not text:
+        return []
+    values = []
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            values = [str(item) for item in parsed]
+        elif isinstance(parsed, str):
+            values = [parsed]
+    except (TypeError, ValueError):
+        values = []
+    if not values:
+        values = [part for part in re.split(r"[,，;\n]+", text) if part.strip()]
+    result = []
+    seen = set()
+    for value in values:
+        code = str(value).strip()
+        if code and code not in seen:
+            seen.add(code)
+            result.append(code)
+    return result
+
+
 def quality(conn, run_id):
-    return [
-        dict(row)
-        for row in conn.execute(
-            "SELECT * FROM plan_quality_issue WHERE run_id=? ORDER BY id", (run_id,)
-        )
-    ]
+    rows = []
+    for row in conn.execute(
+        "SELECT * FROM plan_quality_issue WHERE run_id=? ORDER BY id", (run_id,)
+    ):
+        item = dict(row)
+        codes = _decode_codes(item.get("detail_json"))
+        total = int(item.get("count") or len(codes))
+        item["codes"] = codes
+        item["codes_total"] = total
+        item["codes_truncated"] = total > len(codes)
+        rows.append(item)
+    return rows
 
 
 def overrides(conn, run_id, limit=500):
@@ -392,31 +424,98 @@ def save_params(conn, payload, user, ip=""):
     return params(conn)
 
 
-def no_transfer_list(conn, q="", limit=500):
+def _no_transfer_counts(conn):
+    manual = conn.execute(
+        "SELECT COUNT(*) FROM plan_no_transfer_manual WHERE active=1"
+    ).fetchone()[0]
+    derived = conn.execute(
+        "SELECT COUNT(*) FROM plan_no_transfer d WHERE NOT EXISTS ("
+        "SELECT 1 FROM plan_no_transfer_manual m WHERE m.active=1 AND m.part_code=d.part_code)"
+    ).fetchone()[0]
+    hidden = conn.execute("SELECT COUNT(*) FROM plan_no_transfer_hidden").fetchone()[0]
+    return {
+        "all_count": manual + derived,
+        "manual_count": manual,
+        "derived_count": derived,
+        "hidden_count": hidden,
+    }
+
+
+def no_transfer_list(conn, q="", source="all", page=1, page_size=100):
+    """不做调拨清单：手工优先覆盖自动；支持来源筛选与服务端分页。"""
     q = str(q or "").strip()
+    source = str(source or "all").strip()
+    if source not in ("all", "manual", "derived", "hidden"):
+        source = "all"
+    page = max(1, int(page or 1))
+    page_size = min(500, max(1, int(page_size or 100)))
     like = "%%%s%%" % q
-    rows = []
-    seen = set()
-    for row in conn.execute(
-        "SELECT part_code, part_name, sources, 0 AS manual, '' AS reason FROM plan_no_transfer "
-        "WHERE part_code LIKE ? OR part_name LIKE ? ORDER BY part_code LIMIT ?",
-        (like, like, limit),
-    ):
-        item = dict(row)
-        seen.add(item["part_code"])
-        rows.append(item)
-    for row in conn.execute(
-        "SELECT part_code, part_name, 'manual' AS sources, 1 AS manual, reason "
-        "FROM plan_no_transfer_manual WHERE active=1 AND (part_code LIKE ? OR part_name LIKE ?) "
-        "ORDER BY part_code LIMIT ?",
-        (like, like, limit),
-    ):
-        item = dict(row)
-        if item["part_code"] in seen:
-            continue
-        rows.append(item)
-    rows.sort(key=lambda item: item["part_code"])
-    return rows[:limit]
+    q_args = (like, like) if q else ()
+    q_sql = " AND (part_code LIKE ? OR part_name LIKE ?)" if q else ""
+    dq_sql = " AND (d.part_code LIKE ? OR d.part_name LIKE ?)" if q else ""
+    hq_sql = " AND (h.part_code LIKE ? OR p.part_name LIKE ?)" if q else ""
+    offset = (page - 1) * page_size
+
+    if source == "manual":
+        total = conn.execute(
+            "SELECT COUNT(*) FROM plan_no_transfer_manual WHERE active=1" + q_sql, q_args
+        ).fetchone()[0]
+        rows = [dict(row) for row in conn.execute(
+            "SELECT part_code, part_name, 'manual' AS sources, 1 AS manual, reason, "
+            "'manual' AS source FROM plan_no_transfer_manual WHERE active=1" + q_sql
+            + " ORDER BY part_code LIMIT ? OFFSET ?",
+            q_args + (page_size, offset),
+        )]
+    elif source == "derived":
+        total = conn.execute(
+            "SELECT COUNT(*) FROM plan_no_transfer d WHERE NOT EXISTS ("
+            "SELECT 1 FROM plan_no_transfer_manual m WHERE m.active=1 AND m.part_code=d.part_code)"
+            + dq_sql, q_args
+        ).fetchone()[0]
+        rows = [dict(row) for row in conn.execute(
+            "SELECT d.part_code, d.part_name, d.sources, 0 AS manual, '' AS reason, "
+            "'derived' AS source FROM plan_no_transfer d WHERE NOT EXISTS ("
+            "SELECT 1 FROM plan_no_transfer_manual m WHERE m.active=1 AND m.part_code=d.part_code)"
+            + dq_sql + " ORDER BY d.part_code LIMIT ? OFFSET ?",
+            q_args + (page_size, offset),
+        )]
+    elif source == "hidden":
+        total = conn.execute(
+            "SELECT COUNT(*) FROM plan_no_transfer_hidden h "
+            "LEFT JOIN plan_part p ON p.part_code=h.part_code WHERE 1=1" + hq_sql, q_args
+        ).fetchone()[0]
+        rows = [dict(row) for row in conn.execute(
+            "SELECT h.part_code, COALESCE(p.part_name,'') AS part_name, '' AS sources, "
+            "0 AS manual, h.reason, 'hidden' AS source FROM plan_no_transfer_hidden h "
+            "LEFT JOIN plan_part p ON p.part_code=h.part_code WHERE 1=1" + hq_sql
+            + " ORDER BY h.part_code LIMIT ? OFFSET ?",
+            q_args + (page_size, offset),
+        )]
+    else:
+        total = conn.execute(
+            "SELECT COUNT(*) FROM ("
+            "SELECT part_code FROM plan_no_transfer_manual WHERE active=1" + q_sql +
+            " UNION SELECT d.part_code FROM plan_no_transfer d WHERE NOT EXISTS ("
+            "SELECT 1 FROM plan_no_transfer_manual m WHERE m.active=1 AND m.part_code=d.part_code)"
+            + dq_sql + ")", q_args + q_args
+        ).fetchone()[0]
+        rows = [dict(row) for row in conn.execute(
+            "SELECT part_code, part_name, 'manual' AS sources, 1 AS manual, reason, 'manual' AS source "
+            "FROM plan_no_transfer_manual WHERE active=1" + q_sql +
+            " UNION ALL SELECT d.part_code, d.part_name, d.sources, 0 AS manual, '' AS reason, "
+            "'derived' AS source FROM plan_no_transfer d WHERE NOT EXISTS ("
+            "SELECT 1 FROM plan_no_transfer_manual m WHERE m.active=1 AND m.part_code=d.part_code)"
+            + dq_sql + " ORDER BY part_code LIMIT ? OFFSET ?",
+            q_args + q_args + (page_size, offset),
+        )]
+    return {
+        "rows": rows,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "source": source,
+        **_no_transfer_counts(conn),
+    }
 
 
 def no_transfer_add(conn, code, name, reason, user, ip=""):
@@ -433,17 +532,48 @@ def no_transfer_add(conn, code, name, reason, user, ip=""):
             (code, str(name or "").strip(), str(reason or "").strip(), _uid(user),
              _uname(user), stamp, stamp),
         )
+        # 手工项优先；如果之前被人工排除过，加入手工时一并恢复。
+        conn.execute("DELETE FROM plan_no_transfer_hidden WHERE part_code=?", (code,))
     db.audit(conn, user, ip, "plan.no_transfer.add", code, str(reason or ""))
-    return {"part_code": code}
+    return {"part_code": code, "mode": "manual"}
 
 
 def no_transfer_delete(conn, code, user, ip=""):
+    """手工项直接删除；自动派生项写 hidden 后删除，重建不会恢复。"""
+    code = str(code or "").strip()
+    manual = conn.execute(
+        "SELECT part_code FROM plan_no_transfer_manual WHERE part_code=? AND active=1", (code,)
+    ).fetchone()
+    if manual:
+        with db.transaction(conn):
+            conn.execute("DELETE FROM plan_no_transfer_manual WHERE part_code=?", (code,))
+        db.audit(conn, user, ip, "plan.no_transfer.delete", code, "手工项")
+        return {"ok": True, "mode": "manual"}
+    derived = conn.execute(
+        "SELECT part_code FROM plan_no_transfer WHERE part_code=?", (code,)
+    ).fetchone()
+    if not derived:
+        raise ValueError("清单中没有这个零件")
     with db.transaction(conn):
-        cur = conn.execute("DELETE FROM plan_no_transfer_manual WHERE part_code=?", (code,))
+        conn.execute(
+            "INSERT INTO plan_no_transfer_hidden(part_code, reason, created_by, created_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(part_code) DO UPDATE SET reason=excluded.reason, "
+            "created_by=excluded.created_by, created_at=excluded.created_at",
+            (code, "页面手工移除自动项", _uname(user), db.now_str()),
+        )
+        conn.execute("DELETE FROM plan_no_transfer WHERE part_code=?", (code,))
+    db.audit(conn, user, ip, "plan.no_transfer.suppress", code, "页面移除自动项")
+    return {"ok": True, "mode": "suppressed"}
+
+
+def no_transfer_restore(conn, code, user, ip=""):
+    code = str(code or "").strip()
+    with db.transaction(conn):
+        cur = conn.execute("DELETE FROM plan_no_transfer_hidden WHERE part_code=?", (code,))
     if not cur.rowcount:
-        raise ValueError("只能删除手工清单里的零件；自动派生项由供应/价格规则决定")
-    db.audit(conn, user, ip, "plan.no_transfer.delete", code, "")
-    return {"ok": True}
+        raise ValueError("这个零件没有被排除")
+    db.audit(conn, user, ip, "plan.no_transfer.restore", code, "")
+    return {"ok": True, "restored": True}
 
 
 def refresh_no_transfer(conn, config):

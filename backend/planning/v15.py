@@ -4,6 +4,7 @@
 V1.0 的公式与口径保持不动；本模块只新增 plan_version='v1.5' 的批次。
 """
 import calendar
+import json
 import math
 
 from backend.core import db
@@ -152,8 +153,8 @@ def compute_run(conn, run, config, progress=None):
         aj = old_counts.get(prev, 0) + (1 if prev and _float(orders["by_warehouse"].get((warehouse, prev), 0)) > 0 else 0)
         l_count = sum(1 for value in monthly if value > 0) + aj
         q = _float(stock.get(code, {}).get(warehouse))
-        r = _float(stock.get(code, {}).get("电商总仓"))
-        s = _float(stock.get(code, {}).get("生态总仓"))
+        r = _float(stock.get(code, {}).get("生态总仓"))
+        s = _float(stock.get(code, {}).get("电商总仓"))
         t = _float(stock.get(code, {}).get("生态空港仓"))
         u = _float(asn.get(code))
         ag = 1 if code in cache["no_transfer"] else 0
@@ -236,11 +237,13 @@ def _write_quality(conn, run_id, quality):
     if quality.get("missing_master"):
         rows.append((run_id, "missing_master", "warn", "主数据缺失",
                      "以下编码没有翻包/调拨 SNP 或体积，按 1 个/箱、0 体积计算",
-                     len(quality["missing_master"]), ",".join(quality["missing_master"][:200])))
+                     len(quality["missing_master"]),
+                     json.dumps(quality["missing_master"][:500], ensure_ascii=False)))
     if quality.get("missing_price"):
         rows.append((run_id, "missing_price", "warn", "价格缺失",
                      "以下编码没有批售价，建议量按 0 处理",
-                     len(quality["missing_price"]), ",".join(quality["missing_price"][:200])))
+                     len(quality["missing_price"]),
+                     json.dumps(quality["missing_price"][:500], ensure_ascii=False)))
     if quality.get("negative_stock"):
         rows.append((run_id, "negative_stock", "warn", "负库存",
                      "库存可用数为负，建议量可能偏大", quality["negative_stock"], ""))
