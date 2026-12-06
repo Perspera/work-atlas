@@ -166,4 +166,10 @@ ROUTES = [
             ("GET", r"^/api/plan/params$", "api_plan_params"),
             ("PUT", r"^/api/plan/params$", "api_plan_params_save"),
             ("POST", r"^/api/plan/bootstrap-history$", "api_plan_bootstrap_history"),
+            ("GET", r"^/api/plan/forecast$", "api_plan_forecast"),
+            ("POST", r"^/api/plan/forecast/run$", "api_plan_forecast_run"),
+            ("GET", r"^/api/plan/backtest$", "api_plan_backtest"),
+            ("GET", r"^/api/plan/model$", "api_plan_model"),
+            ("POST", r"^/api/plan/model/train$", "api_plan_model_train"),
+            ("POST", r"^/api/plan/model/(\d+)/activate$", "api_plan_model_activate"),
 ]

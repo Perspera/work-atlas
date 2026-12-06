@@ -466,6 +466,11 @@ NEW_PERMISSION_GRANTS = (
     ("action.plan.publish", "action.dashboard.publish"),
     ("action.plan.params", "action.scan"),
     ("action.plan.no_transfer", "action.scan"),
+    ("page.plan.v15", "page.plan"),
+    ("page.plan.v2", "page.plan"),
+    ("action.plan.forecast", "action.plan.run"),
+    ("action.plan.v2_run", "action.plan.run"),
+    ("action.plan.ml_train", "action.plan.run"),
 )
 
 

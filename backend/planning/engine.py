@@ -44,7 +44,7 @@ def months_before(period, count):
 def ceil_div(value, step):
     if step is None or step <= 0:
         return 0.0
-    return math.ceil(value / step - 1e-9) * step
+    return int(math.ceil(value / step - 1e-9) * step)
 
 
 def round_up(value):
@@ -222,11 +222,17 @@ def ensure_sales_panel(conn, config, months, warehouse, progress=None):
     """把历史订单池文件夹聚合成 plan_sales_month / plan_national_month。
 
     17 个文件只解析一次；后续计算直接读表。历史文件不限月份，全部入库，
-    供 v1.5 预测和回测使用。
+    供 v1.5 预测和回测使用。v2 起写入全部分仓（不只目标仓），
+    这样 V2 多仓计划与 V1.5 分仓预测都能复用同一份面板。
     """
+    panel_version = 0
+    try:
+        panel_version = int(db.get_meta(conn, "plan_panel_version") or 0)
+    except (TypeError, ValueError):
+        panel_version = 0
     have = _panel_months(conn, warehouse)
     through = db.get_meta(conn, "plan_sales_panel_through:%s" % warehouse) or ""
-    if through and str(max(months)) <= str(through):
+    if panel_version >= 2 and through and str(max(months)) <= str(through):
         return {"parsed": 0, "months": len(have), "through": through}
     root = sources.history_root(config)
     files = sources.all_history_files(config)
@@ -241,16 +247,20 @@ def ensure_sales_panel(conn, config, months, warehouse, progress=None):
         _progress(progress, 5 + int(70 * index / max(1, len(files))), "解析历史订单池 %s" % os.path.basename(path))
         try:
             data = parsers.parse_orders(path)
+        except parsers.PlanParseError as exc:
+            # 历史目录里可能混入非订单池文件；只跳过明显不是订单池的表，
+            # 文件名像订单池的仍按错误抛出，避免静默漏数。
+            if "订单池" in os.path.basename(path):
+                raise PlanError("历史订单池解析失败：%s（%s）" % (os.path.basename(path), exc))
+            continue
         except Exception as exc:  # noqa: BLE001
             raise PlanError("历史订单池解析失败：%s（%s）" % (os.path.basename(path), exc))
         total_rows += data["rows"]
-        # 本仓月销量
+        # v2：全部分仓月销量都入库，V2 多仓计划不再只依赖华南。
         wh_rows = []
         for (month, wh, code), qty in data["month_warehouse"].items():
-            if wh != warehouse:
-                continue
             count = data["month_warehouse_orders"].get((month, wh, code), 0)
-            wh_rows.append((warehouse, month, code, qty, count, stamp))
+            wh_rows.append((wh, month, code, qty, count, stamp))
         # 全国月销量
         nat_rows = [
             (month, code, qty, data["month_all_orders"].get((month, code), 0), stamp)
@@ -261,9 +271,7 @@ def ensure_sales_panel(conn, config, months, warehouse, progress=None):
             max_month = max([max_month] + list(months_touched))
         with db.transaction(conn):
             for month in months_touched:
-                conn.execute(
-                    "DELETE FROM plan_sales_month WHERE warehouse=? AND month=?", (warehouse, month)
-                )
+                conn.execute("DELETE FROM plan_sales_month WHERE month=?", (month,))
                 conn.execute("DELETE FROM plan_national_month WHERE month=?", (month,))
             conn.executemany(
                 "INSERT OR REPLACE INTO plan_sales_month"
@@ -279,6 +287,7 @@ def ensure_sales_panel(conn, config, months, warehouse, progress=None):
     _progress(progress, 80, "已聚合 %d 个历史文件" % parsed)
     if max_month:
         db.set_meta(conn, "plan_sales_panel_through:%s" % warehouse, max_month)
+        db.set_meta(conn, "plan_panel_version", "2")
     return {"parsed": parsed, "files": len(files), "rows": total_rows, "through": max_month}
 
 
@@ -330,6 +339,13 @@ def _pack(item, mode):
 def compute_run(conn, run, config, progress=None):
     """计算一个计划运行，写 plan_line 并把 run 置为 ready。"""
     run = dict(run)
+    version = (run.get("plan_version") or "v1.0").strip()
+    if version == "v1.5":
+        from backend.planning import v15
+        return v15.compute_run(conn, run, config, progress)
+    if version == "v2.0":
+        from backend.planning import network
+        return network.compute_run(conn, run, config, progress)
     run_id = run["id"]
     period = run["period"]
     warehouse = run["warehouse"] or "华南分仓"

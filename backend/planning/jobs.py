@@ -4,6 +4,7 @@
 同一时间只允许一个计划在算：源文件解析是 CPU/内存密集型，串行更稳。
 状态落在 plan_run，页面轮询 progress；服务重启由 schema.recover 兜底。
 """
+import json
 import threading
 
 from backend.core import db
@@ -84,6 +85,12 @@ def _worker(run_id, config):
         if not run:
             raise ValueError("计划不存在")
         summary = engine.compute_run(conn, run, config, progress=progress)
+        conn.execute(
+            "UPDATE plan_run SET status='ready', progress=100, progress_message='', "
+            "summary_json=?, error=NULL, finished_at=? WHERE id=?",
+            (json.dumps(summary, ensure_ascii=False), db.now_str(), run_id),
+        )
+        conn.commit()
         actor = {"id": run.get("created_by"), "username": run.get("created_by_name") or "系统"}
         db.audit(conn, actor, "", "plan.run.compute", str(run_id), "parts=%s" % summary.get("parts"))
         try:

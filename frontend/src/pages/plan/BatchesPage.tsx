@@ -8,13 +8,26 @@ import { money, num } from "../../lib/format";
 import { useApp } from "../../lib/store";
 import { errText, shortTime, statusBadge } from "./shared";
 
-export default function BatchesPage() {
+export type PlanVersion = "v1.0" | "v1.5" | "v2.0";
+
+const VERSION_LABEL: Record<PlanVersion, string> = {
+  "v1.0": "V1.0 现行",
+  "v1.5": "V1.5 预测版",
+  "v2.0": "V2.0 多仓版",
+};
+
+const BRANCHES = [
+  "华南分仓", "华北分仓", "华东分仓", "华中分仓", "四川分仓",
+  "云南分仓", "贵州分仓", "重庆分仓", "西北分仓", "新疆前置仓",
+];
+
+export default function BatchesPage({ version = "v1.0" }: { version?: PlanVersion }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const runs = useQuery({
-    queryKey: ["plan", "runs"],
-    queryFn: () => api<any>("/api/plan/runs"),
+    queryKey: ["plan", "runs", version],
+    queryFn: () => api<any>(`/api/plan/runs?version=${version}`),
   });
 
   if (runs.isLoading) return <Loading text="正在加载计划批次" />;
@@ -25,7 +38,7 @@ export default function BatchesPage() {
     <>
       <div className="plan-toolbar">
         <div className="muted">
-          共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情，先上传源文件再计算。
+          {VERSION_LABEL[version]} · 共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情。
         </div>
         <div>
           <button className="btn" onClick={() => void runs.refetch()}>
@@ -60,6 +73,7 @@ export default function BatchesPage() {
                 <tr>
                   <th>计划期</th>
                   <th>仓库</th>
+                  <th>版本</th>
                   <th>状态</th>
                   <th className="num">建议零件</th>
                   <th className="num">建议数量</th>
@@ -80,6 +94,7 @@ export default function BatchesPage() {
                       <strong>{run.period}</strong>
                     </td>
                     <td>{run.warehouse}</td>
+                    <td>{run.plan_version || "v1.0"}</td>
                     <td>{statusBadge(run.status)}</td>
                     <td className="num">{num(run.counts?.suggest_parts)}</td>
                     <td className="num">{num(run.counts?.suggest_qty)}</td>
@@ -96,6 +111,7 @@ export default function BatchesPage() {
 
       {open && (
         <CreateRunModal
+          version={version}
           onClose={() => setOpen(false)}
           onDone={(id) => {
             void queryClient.invalidateQueries({ queryKey: ["plan"] });
@@ -107,16 +123,32 @@ export default function BatchesPage() {
   );
 }
 
-function CreateRunModal({ onClose, onDone }: { onClose: () => void; onDone: (id: number) => void }) {
+function CreateRunModal({
+  version,
+  onClose,
+  onDone,
+}: {
+  version: PlanVersion;
+  onClose: () => void;
+  onDone: (id: number) => void;
+}) {
   const toast = useApp((state) => state.toast);
   const now = new Date();
   const [period, setPeriod] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
   const [note, setNote] = useState("");
+  const [warehouse, setWarehouse] = useState("华南分仓");
+  const isV2 = version === "v2.0";
   const create = useMutation({
     mutationFn: () =>
       api<any>("/api/plan/runs", {
         method: "POST",
-        body: { period, warehouse: "华南分仓", note },
+        body: {
+          period,
+          warehouse: isV2 ? "ALL" : warehouse,
+          note,
+          plan_version: version,
+          strategy: isV2 ? "coverage" : version === "v1.5" ? "forecast" : "",
+        },
       }),
     onSuccess: (run) => {
       toast("计划批次已创建，请确认源文件后计算");
@@ -128,7 +160,7 @@ function CreateRunModal({ onClose, onDone }: { onClose: () => void; onDone: (id:
 
   return (
     <Modal
-      title="新建计划批次"
+      title={`新建 ${VERSION_LABEL[version]} 批次`}
       onClose={onClose}
       footer={
         <>
@@ -147,14 +179,28 @@ function CreateRunModal({ onClose, onDone }: { onClose: () => void; onDone: (id:
       </div>
       <div className="form-row">
         <label>仓库</label>
-        <input value="华南分仓（AWH03）" disabled />
+        {isV2 ? (
+          <input value="全部分仓（10 个）" disabled />
+        ) : (
+          <select value={warehouse} onChange={(event) => setWarehouse(event.target.value)}>
+            {BRANCHES.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       <div className="form-row">
         <label>备注</label>
         <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="可选" />
       </div>
       <p className="muted" style={{ fontSize: 12 }}>
-        v1 只开放华南分仓；其他分仓在 v2 推广。创建前请先在“数据源”上传 ASN、库存、订单池、供应信息与价格表。
+        {isV2
+          ? "V2.0 按 3 个总仓 → 10 个分仓统一分配，按覆盖率优先级；不做分仓间调拨。"
+          : version === "v1.5"
+            ? "V1.5 用历史需求预测 + 安全库存计算目标库存，再生成调拨建议。"
+            : "V1.0 沿用现行 6 个月加权口径，只开放华南分仓。"}
       </p>
     </Modal>
   );

@@ -1027,3 +1027,9 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
   .plan-run-head { flex-direction: column; align-items: flex-start; }
   .plan-actions { justify-content: flex-start; }
 }
+
+/* V1.5 / V2.0 版本切换与网络页 */
+.plan-version { margin: 0 0 10px; }
+.plan-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.plan-chips .badge { font-size: 12px; }
+.plan-version .seg { margin-left: 0; }

@@ -58,11 +58,17 @@ def _counts(conn, run_id):
     return {key: (row[key] or 0) for key in row.keys()}
 
 
-def list_runs(conn, limit=50, offset=0):
-    total = conn.execute("SELECT COUNT(*) FROM plan_run").fetchone()[0]
+def list_runs(conn, limit=50, offset=0, plan_version=None):
+    where = ""
+    args = []
+    if plan_version:
+        where = " WHERE plan_version=?"
+        args.append(plan_version)
+    total = conn.execute("SELECT COUNT(*) FROM plan_run" + where, args).fetchone()[0]
     rows = []
     for row in conn.execute(
-        "SELECT * FROM plan_run ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset)
+        "SELECT * FROM plan_run" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
+        args + [limit, offset],
     ):
         item = dict(row)
         item["summary"] = summary_json(item.pop("summary_json", None))
@@ -80,25 +86,34 @@ def latest_sources(conn):
     return {row["kind"]: dict(row) for row in rows}
 
 
-def create_run(conn, period, warehouse, user, note="", source_mode="new"):
+def create_run(conn, period, warehouse, user, note="", source_mode="new",
+               plan_version="v1.0", strategy=None):
     period = str(period or "").strip()
     if not PERIOD_RE.match(period):
         raise ValueError("计划期格式应为 YYYY-MM")
+    plan_version = str(plan_version or "v1.0").strip()
+    if plan_version not in ("v1.0", "v1.5", "v2.0"):
+        raise ValueError("未知计划版本：%s" % plan_version)
     warehouse = str(warehouse or "华南分仓").strip()
-    row = conn.execute("SELECT * FROM plan_warehouse WHERE code=? AND active=1", (warehouse,)).fetchone()
-    if not row:
-        raise ValueError("未知仓库：%s" % warehouse)
+    if plan_version == "v2.0":
+        warehouse = "ALL"
+    else:
+        row = conn.execute("SELECT * FROM plan_warehouse WHERE code=? AND active=1", (warehouse,)).fetchone()
+        if not row:
+            raise ValueError("未知仓库：%s" % warehouse)
     latest = latest_sources(conn)
     missing = [sources.KINDS[kind] for kind in sources.REQUIRED_KINDS if kind not in latest]
     if missing:
         raise ValueError("还缺源文件：%s；请先在“数据源”上传" % "、".join(missing))
     stamp = db.now_str()
+    formula_version = {"v1.0": "v1.1", "v1.5": "v1.5", "v2.0": "v2.0"}.get(plan_version, "v1.1")
     with db.transaction(conn):
         cur = conn.execute(
-            "INSERT INTO plan_run(period, warehouse, status, formula_version, source_mode, note, "
-            "created_by, created_by_name, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-            (period, warehouse, "draft", "v1.1", source_mode, note or "",
-             _uid(user), _uname(user), stamp),
+            "INSERT INTO plan_run(period, warehouse, status, formula_version, plan_version, strategy, "
+            "source_mode, note, created_by, created_by_name, created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (period, warehouse, "draft", formula_version, plan_version, strategy or "",
+             source_mode, note or "", _uid(user), _uname(user), stamp),
         )
         run_id = cur.lastrowid
         for kind in sources.REQUIRED_KINDS + sources.OPTIONAL_KINDS:
@@ -108,11 +123,12 @@ def create_run(conn, period, warehouse, user, note="", source_mode="new"):
                     "INSERT INTO plan_run_source(run_id, kind, source_id) VALUES(?,?,?)",
                     (run_id, kind, item["id"]),
                 )
-    db.audit(conn, user, "", "plan.run.create", str(run_id), "period=%s warehouse=%s" % (period, warehouse))
+    db.audit(conn, user, "", "plan.run.create", str(run_id),
+             "period=%s warehouse=%s version=%s" % (period, warehouse, plan_version))
     return get_run(conn, run_id)
 
 
-def get_lines(conn, run_id, q="", only_suggest=False, page=1, page_size=50):
+def get_lines(conn, run_id, q="", only_suggest=False, page=1, page_size=50, warehouse=""):
     page = max(1, int(page or 1))
     page_size = min(500, max(1, int(page_size or 50)))
     where = ["run_id=?"]
@@ -121,6 +137,9 @@ def get_lines(conn, run_id, q="", only_suggest=False, page=1, page_size=50):
     if q:
         where.append("(part_code LIKE ? OR part_name LIKE ?)")
         args.extend(["%%%s%%" % q, "%%%s%%" % q])
+    if warehouse:
+        where.append("warehouse=?")
+        args.append(warehouse)
     if only_suggest:
         where.append("aa_suggest>0")
     clause = " AND ".join(where)

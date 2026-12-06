@@ -36,6 +36,11 @@ DEFAULTS = {
     "plan_auto_scan": False,
     "plan_default_warehouse": "华南分仓",
     "plan_freq_mode": "每周三、周六",
+    "plan_v15_enabled": True,
+    "plan_v2_enabled": True,
+    "ml_enabled": False,
+    "ml_python": "",
+    "plan_model_dir": "",
 }
 
 

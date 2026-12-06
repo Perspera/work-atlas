@@ -90,12 +90,17 @@ export default function RunPage({ section }: { section: Section }) {
   return (
     <>
       <div className="plan-crumb">
-        <Link to="/plan">计划批次</Link>
+        <Link to={data.plan_version === "v2.0" ? "/plan/v2/runs" : data.plan_version === "v1.5" ? "/plan/v15/runs" : "/plan"}>
+          计划批次
+        </Link>
         <span>/</span>
         <strong>
           {data.period} {data.warehouse}
         </strong>
         {statusBadge(status)}
+        <Badge kind={data.plan_version === "v2.0" ? "warn" : data.plan_version === "v1.5" ? "ok" : ""}>
+          {data.plan_version || "v1.0"}
+        </Badge>
       </div>
 
       <div className="plan-run-head">
@@ -104,7 +109,7 @@ export default function RunPage({ section }: { section: Section }) {
             {data.period} {data.warehouse}
           </h2>
           <div className="muted">
-            公式 {summary.formula_version || data.formula_version || "—"} · 源文件{" "}
+            版本 {data.plan_version || "v1.0"} · 公式 {summary.formula_version || data.formula_version || "—"} · 源文件{" "}
             {(data.sources || []).length} 个
           </div>
         </div>
@@ -249,6 +254,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
               <tr>
                 <th>零件号</th>
                 <th>零件名称</th>
+                {run.plan_version === "v2.0" && <th>分仓</th>}
                 {months.map((month) => (
                   <th key={month} className="num">
                     {month.slice(5)}月
@@ -259,8 +265,8 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
                 <th className="num">当月折算</th>
                 <th className="num">月均</th>
                 <th className="num">在途</th>
-                <th className="num">华南库存</th>
-                <th className="num">标准库存</th>
+                <th className="num">本仓库存</th>
+                <th className="num">{run.plan_version === "v1.0" ? "标准库存" : "目标库存"}</th>
                 <th className="num">建议</th>
                 <th className="num">最终</th>
                 <th className="num">包装</th>
@@ -281,6 +287,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
                       </>
                     ) : null}
                   </td>
+                  {run.plan_version === "v2.0" && <td>{line.warehouse || "—"}</td>}
                   {months.map((_month, index) => (
                     <td key={`${line.id}-m${index}`} className="num muted">
                       {num(line[`m${index + 1}`])}
@@ -304,7 +311,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
               ))}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={months.length + 15}>
+                  <td colSpan={months.length + (run.plan_version === "v2.0" ? 16 : 15)}>
                     <Empty title="没有符合条件的明细" hint={onlySuggest ? "可切换到“全部零件”查看。" : "调整搜索条件。"} />
                   </td>
                 </tr>

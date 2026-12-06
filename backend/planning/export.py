@@ -13,6 +13,7 @@ HEADERS = [
     "建议调拨", "最终调拨", "最小包装", "箱数", "体积", "总体积",
     "不做调拨", "替代前编码", "替代前库存+在途", "替代前采购次数",
     "批售价", "计划差额", "月均销量", "金额(万元)",
+    "分仓", "预测月需求", "安全库存", "目标库存", "预测方法", "回测WAPE",
 ]
 
 FIELDS = [
@@ -23,6 +24,7 @@ FIELDS = [
     "aa_suggest", "ab_final", "ac_pack", "ad_cartons", "ae_volume", "af_volume_total",
     "ag_no_transfer", "ah_prev", "ai_prev_stock", "aj_prev_count",
     "ak_price", "al_gap", "am_avg", "an_amount",
+    "warehouse", "forecast_demand", "safety_stock", "target_stock", "forecast_method", "forecast_wape",
 ]
 
 
@@ -50,6 +52,7 @@ def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
         ["计划期", run["period"]],
         ["仓库", run["warehouse"]],
         ["状态", run["status"]],
+        ["计划版本", run.get("plan_version") or "v1.0"],
         ["公式版本", run.get("formula_version") or ""],
         ["生成时间", run.get("finished_at") or ""],
         ["月均口径", "%s（当月权重 %.0f%%，覆盖 %s 天）" % (

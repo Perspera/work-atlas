@@ -4,7 +4,7 @@ import urllib.parse
 
 from api.runtime import CONFIG, HUB, ApiError, log_line
 from backend.core import db
-from backend.planning import engine, export, jobs, parsers, repo, schema, sources
+from backend.planning import engine, export, forecast, jobs, ml, parsers, repo, schema, sources
 
 
 def _q(query, name, default=""):
@@ -27,6 +27,11 @@ class PlanMixin:
         return self.json_out({
             "warehouses": schema.warehouse_map(self.conn),
             "analysis_warehouses": schema.ANALYSIS_WAREHOUSES,
+            "versions": [
+                {"key": "v1.0", "label": "V1.0 现行", "enabled": True},
+                {"key": "v1.5", "label": "V1.5 预测版", "enabled": bool(CONFIG.get("plan_v15_enabled", True))},
+                {"key": "v2.0", "label": "V2.0 多仓版", "enabled": bool(CONFIG.get("plan_v2_enabled", True))},
+            ],
             "params": repo.params(self.conn),
             "kinds": sources.KINDS,
             "required": list(sources.REQUIRED_KINDS),
@@ -141,7 +146,8 @@ class PlanMixin:
         self.require("page.plan")
         limit = min(200, max(1, _int(_q(query, "limit", "50"), 50)))
         offset = max(0, _int(_q(query, "offset", "0"), 0))
-        return self.json_out(repo.list_runs(self.conn, limit=limit, offset=offset))
+        version = _q(query, "version") or None
+        return self.json_out(repo.list_runs(self.conn, limit=limit, offset=offset, plan_version=version))
 
     def api_plan_run_create(self, _match, _query):
         self.require("action.plan.run")
@@ -154,6 +160,8 @@ class PlanMixin:
                 self.user,
                 note=body.get("note") or "",
                 source_mode=body.get("source_mode") or "new",
+                plan_version=body.get("plan_version") or "v1.0",
+                strategy=body.get("strategy") or "",
             )
         except ValueError as exc:
             raise ApiError(400, str(exc))
@@ -191,6 +199,7 @@ class PlanMixin:
             only_suggest=_q(query, "only_suggest") in ("1", "true", "yes"),
             page=_int(_q(query, "page", "1"), 1),
             page_size=_int(_q(query, "page_size", "50"), 50),
+            warehouse=_q(query, "warehouse"),
         )
         data["run"] = repo.get_run(self.conn, run_id)
         if not data["run"]:
@@ -295,6 +304,78 @@ class PlanMixin:
     def api_plan_overrides(self, _match, query):
         self.require("page.plan")
         return self.json_out({"rows": repo.overrides(self.conn, _int(_q(query, "run_id")))})
+
+    # ---------------------------------------------------------- 预测/回测
+    def api_plan_forecast(self, _match, query):
+        self.require("page.plan")
+        period = _q(query, "period")
+        warehouse = _q(query, "warehouse", "华南分仓")
+        source = _q(query, "source") or None
+        rows = []
+        if period:
+            rows = [
+                dict(row) for row in self.conn.execute(
+                    "SELECT * FROM plan_forecast WHERE period=? AND warehouse=? "
+                    + ("AND source=? " if source else "")
+                    + "ORDER BY qty DESC, part_code LIMIT 5000",
+                    tuple([period, warehouse] + ([source] if source else [])),
+                )
+            ]
+        return self.json_out({"rows": rows, "period": period, "warehouse": warehouse})
+
+    def api_plan_forecast_run(self, _match, _query):
+        self.require("action.plan.run")
+        body = self.read_json()
+        period = str(body.get("period") or "").strip()
+        warehouse = str(body.get("warehouse") or "华南分仓").strip()
+        if not period:
+            raise ApiError(400, "请填写计划期")
+        try:
+            result = forecast.generate(self.conn, period, warehouse)
+        except Exception as exc:  # noqa: BLE001
+            raise ApiError(400, "预测失败：%s" % exc)
+        db.audit(self.conn, self.user, self.client_ip(), "plan.forecast.run", warehouse,
+                 "%s %s" % (period, result))
+        HUB.broadcast(db.get_version(self.conn))
+        return self.json_out({"ok": True, "result": result})
+
+    def api_plan_backtest(self, _match, query):
+        self.require("page.plan")
+        warehouse = _q(query, "warehouse")
+        where = "WHERE warehouse=?" if warehouse else ""
+        args = [warehouse] if warehouse else []
+        rows = [
+            dict(row) for row in self.conn.execute(
+                "SELECT * FROM plan_backtest " + where + " ORDER BY id DESC LIMIT 50", args
+            )
+        ]
+        return self.json_out({"rows": rows})
+
+    def api_plan_model(self, _match, _query):
+        self.require("page.plan")
+        return self.json_out(ml.status(self.conn, CONFIG))
+
+    def api_plan_model_train(self, _match, _query):
+        self.require("action.plan.ml_train")
+        body = self.read_json()
+        period = str(body.get("period") or "").strip()
+        if not period:
+            raise ApiError(400, "请填写训练目标期")
+        try:
+            result = ml.train(self.conn, CONFIG, period, self.user)
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        HUB.broadcast(db.get_version(self.conn))
+        return self.json_out(result)
+
+    def api_plan_model_activate(self, match, _query):
+        self.require("action.plan.ml_train")
+        try:
+            result = ml.activate(self.conn, _int(match.group(1)))
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
+        HUB.broadcast(db.get_version(self.conn))
+        return self.json_out(result)
 
     # ---------------------------------------------------------- 不做调拨/参数
     def api_plan_no_transfer(self, _match, query):

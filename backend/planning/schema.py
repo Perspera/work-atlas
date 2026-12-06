@@ -8,7 +8,7 @@ import json
 
 from backend.core import db
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: 参与计划的仓库（分仓 + 总仓）。code 与源文件里的仓库名保持一致。
 WAREHOUSES = [
@@ -53,6 +53,8 @@ PARAM_DEFAULTS = {
     "max_transfer_ratio": "1.5",
     "dc_reserve_ratio": "0.1",
     "seasonality_enabled": "true",
+    "network_priority": "coverage",
+    "forecast_source": "auto",
     "pack_rule": "transfer_first",
     "plan_freq": "每周三、周六",
     "keep_runs": "24",
@@ -84,6 +86,10 @@ CREATE TABLE IF NOT EXISTS plan_run (
   warehouse TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft',
   formula_version TEXT NOT NULL DEFAULT 'v1.1',
+  plan_version TEXT NOT NULL DEFAULT 'v1.0',
+  strategy TEXT,
+  model_id INTEGER,
+  network_json TEXT,
   source_mode TEXT NOT NULL DEFAULT 'new',
   note TEXT,
   summary_json TEXT,
@@ -116,6 +122,7 @@ CREATE TABLE IF NOT EXISTS plan_run_source (
 CREATE TABLE IF NOT EXISTS plan_line (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id INTEGER NOT NULL,
+  warehouse TEXT NOT NULL DEFAULT '',
   part_code TEXT NOT NULL,
   part_name TEXT,
   m1 REAL DEFAULT 0,
@@ -158,13 +165,22 @@ CREATE TABLE IF NOT EXISTS plan_line (
   an_amount REAL DEFAULT 0,
   j6_avg REAL DEFAULT 0,
   current_est REAL DEFAULT 0,
+  forecast_demand REAL DEFAULT 0,
+  safety_stock REAL DEFAULT 0,
+  target_stock REAL DEFAULT 0,
+  forecast_method TEXT,
+  forecast_wape REAL,
+  demand_class TEXT,
+  alloc_priority REAL DEFAULT 0,
+  dc_source TEXT,
+  network_gap REAL DEFAULT 0,
   override_qty REAL,
   override_reason TEXT,
   override_by INTEGER,
   override_by_name TEXT,
   override_at TEXT,
   updated_at TEXT,
-  UNIQUE(run_id, part_code)
+  UNIQUE(run_id, warehouse, part_code)
 );
 CREATE INDEX IF NOT EXISTS ix_plan_line_run ON plan_line(run_id, id);
 CREATE INDEX IF NOT EXISTS ix_plan_line_part ON plan_line(part_code);
@@ -280,7 +296,167 @@ CREATE TABLE IF NOT EXISTS plan_warehouse (
   active INTEGER DEFAULT 1,
   sort INTEGER DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS plan_forecast (
+  warehouse TEXT NOT NULL,
+  period TEXT NOT NULL,
+  part_code TEXT NOT NULL,
+  qty REAL DEFAULT 0,
+  method TEXT,
+  wape REAL,
+  demand_class TEXT,
+  source TEXT DEFAULT 'stat',
+  model_id INTEGER,
+  updated_at TEXT,
+  PRIMARY KEY(warehouse, period, part_code, source)
+);
+CREATE INDEX IF NOT EXISTS ix_plan_forecast_period ON plan_forecast(period, warehouse);
+
+CREATE TABLE IF NOT EXISTS plan_backtest (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  model_id INTEGER,
+  warehouse TEXT,
+  period TEXT,
+  method TEXT,
+  wape REAL,
+  bias REAL,
+  mase REAL,
+  samples INTEGER DEFAULT 0,
+  detail_json TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_plan_backtest_wh ON plan_backtest(warehouse, id DESC);
+
+CREATE TABLE IF NOT EXISTS plan_model (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  algo TEXT NOT NULL,
+  path TEXT,
+  status TEXT DEFAULT 'ready',
+  metrics_json TEXT,
+  error TEXT,
+  trained_at TEXT,
+  trained_by TEXT
+);
 """
+
+
+PLAN_LINE_V2_DDL = """
+CREATE TABLE plan_line (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL,
+  warehouse TEXT NOT NULL DEFAULT '',
+  part_code TEXT NOT NULL,
+  part_name TEXT,
+  m1 REAL DEFAULT 0,
+  m2 REAL DEFAULT 0,
+  m3 REAL DEFAULT 0,
+  m4 REAL DEFAULT 0,
+  m5 REAL DEFAULT 0,
+  m6 REAL DEFAULT 0,
+  i_order REAL DEFAULT 0,
+  j_avg REAL DEFAULT 0,
+  k_sub REAL DEFAULT 0,
+  l_count INTEGER DEFAULT 0,
+  m_nat_count INTEGER DEFAULT 0,
+  n_nat_qty REAL DEFAULT 0,
+  o_hb REAL DEFAULT 0,
+  p_hd REAL DEFAULT 0,
+  q_hn REAL DEFAULT 0,
+  r_ec REAL DEFAULT 0,
+  s_ec_shop REAL DEFAULT 0,
+  t_air REAL DEFAULT 0,
+  u_intransit REAL DEFAULT 0,
+  v_bo REAL DEFAULT 0,
+  w_dealer REAL DEFAULT 0,
+  x_months REAL DEFAULT 0,
+  y_std REAL DEFAULT 0,
+  z_std REAL DEFAULT 0,
+  aa_suggest REAL DEFAULT 0,
+  ab_final REAL DEFAULT 0,
+  ac_pack REAL DEFAULT 1,
+  ad_cartons REAL DEFAULT 0,
+  ae_volume REAL DEFAULT 0,
+  af_volume_total REAL DEFAULT 0,
+  ag_no_transfer INTEGER DEFAULT 0,
+  ah_prev TEXT,
+  ai_prev_stock REAL DEFAULT 0,
+  aj_prev_count INTEGER DEFAULT 0,
+  ak_price REAL DEFAULT 0,
+  al_gap REAL DEFAULT 0,
+  am_avg REAL DEFAULT 0,
+  an_amount REAL DEFAULT 0,
+  j6_avg REAL DEFAULT 0,
+  current_est REAL DEFAULT 0,
+  forecast_demand REAL DEFAULT 0,
+  safety_stock REAL DEFAULT 0,
+  target_stock REAL DEFAULT 0,
+  forecast_method TEXT,
+  forecast_wape REAL,
+  demand_class TEXT,
+  alloc_priority REAL DEFAULT 0,
+  dc_source TEXT,
+  network_gap REAL DEFAULT 0,
+  override_qty REAL,
+  override_reason TEXT,
+  override_by INTEGER,
+  override_by_name TEXT,
+  override_at TEXT,
+  updated_at TEXT,
+  UNIQUE(run_id, warehouse, part_code)
+);
+"""
+
+PLAN_LINE_INDEXES = """
+CREATE INDEX IF NOT EXISTS ix_plan_line_run ON plan_line(run_id, id);
+CREATE INDEX IF NOT EXISTS ix_plan_line_part ON plan_line(part_code);
+CREATE INDEX IF NOT EXISTS ix_plan_line_suggest ON plan_line(run_id, aa_suggest);
+CREATE INDEX IF NOT EXISTS ix_plan_line_wh ON plan_line(run_id, warehouse, id);
+"""
+
+
+def _unique_index_columns(conn, table):
+    result = []
+    for row in conn.execute("PRAGMA index_list(%s)" % table):
+        if not row["unique"]:
+            continue
+        cols = [item["name"] for item in conn.execute("PRAGMA index_info(%s)" % row["name"])]
+        result.append(cols)
+    return result
+
+
+def _rebuild_plan_line(conn):
+    """旧库的 UNIQUE(run_id, part_code) 会挡住 V2 同零件多仓行，必须重建表。"""
+    old_cols = [row["name"] for row in conn.execute("PRAGMA table_info(plan_line)")]
+    conn.execute("ALTER TABLE plan_line RENAME TO plan_line_old")
+    conn.executescript(PLAN_LINE_V2_DDL)
+    new_cols = [row["name"] for row in conn.execute("PRAGMA table_info(plan_line)")]
+    common = [name for name in old_cols if name in new_cols]
+    columns = ", ".join(common)
+    conn.execute(
+        "INSERT INTO plan_line(%s) SELECT %s FROM plan_line_old" % (columns, columns)
+    )
+    conn.execute("DROP TABLE plan_line_old")
+    conn.executescript(PLAN_LINE_INDEXES)
+    conn.commit()
+
+
+def _migrate_plan_line(conn):
+    indexes = _unique_index_columns(conn, "plan_line")
+    if ["run_id", "part_code"] in indexes:
+        _rebuild_plan_line(conn)
+        return
+    # 新库/已重建的库：补齐后续新增列（幂等）。
+    _ensure_column(conn, "plan_line", "warehouse", "TEXT NOT NULL DEFAULT ''")
+    _ensure_column(conn, "plan_line", "forecast_demand", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_line", "safety_stock", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_line", "target_stock", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_line", "forecast_method", "TEXT")
+    _ensure_column(conn, "plan_line", "forecast_wape", "REAL")
+    _ensure_column(conn, "plan_line", "demand_class", "TEXT")
+    _ensure_column(conn, "plan_line", "alloc_priority", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_line", "dc_source", "TEXT")
+    _ensure_column(conn, "plan_line", "network_gap", "REAL DEFAULT 0")
 
 
 def now():
@@ -297,12 +473,24 @@ def ensure_schema(conn):
     """幂等建表 + 种子数据。"""
     conn.executescript(SCHEMA)
     _ensure_column(conn, "plan_run", "progress_message", "TEXT")
+    _ensure_column(conn, "plan_run", "plan_version", "TEXT NOT NULL DEFAULT 'v1.0'")
+    _ensure_column(conn, "plan_run", "strategy", "TEXT")
+    _ensure_column(conn, "plan_run", "model_id", "INTEGER")
+    _ensure_column(conn, "plan_run", "network_json", "TEXT")
     _ensure_column(conn, "plan_line", "j6_avg", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_line", "current_est", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_model", "activated_at", "TEXT")
+    _migrate_plan_line(conn)
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('plan_schema_version', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (str(SCHEMA_VERSION),),
+    )
+    # 旧库只缓存了华南面板；v2 面板版本置 0 会让 engine 重扫全部历史文件，
+    # 把 10 个分仓的月度销量都写进 plan_sales_month。
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES('plan_panel_version', '0') "
+        "ON CONFLICT(key) DO NOTHING"
     )
     for code, name, kind, region, active, sort in WAREHOUSES:
         conn.execute(

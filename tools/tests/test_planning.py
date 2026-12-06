@@ -18,7 +18,7 @@ if ROOT not in sys.path:
 from openpyxl import Workbook
 
 from backend.core import db
-from backend.planning import engine, export, parsers, repo, schema, sources
+from backend.planning import engine, export, forecast, network, parsers, repo, schema, sources, v15
 
 
 def _xlsx(path, sheet, headers, rows):
@@ -185,7 +185,8 @@ class PlanningTest(unittest.TestCase):
         )
         self.assertEqual(result["parsed"], 1)
         rows = list(self.conn.execute(
-            "SELECT month,qty,order_count FROM plan_sales_month WHERE part_code='P1' ORDER BY month"
+            "SELECT month,qty,order_count FROM plan_sales_month "
+            "WHERE part_code='P1' AND warehouse='华南分仓' ORDER BY month"
         ))
         self.assertEqual([row["qty"] for row in rows], [10, 11, 12, 13, 14, 15])
         self.assertEqual([row["order_count"] for row in rows], [1] * 6)
@@ -397,6 +398,78 @@ class PlanningTest(unittest.TestCase):
         ).fetchone())
         self.assertEqual(line["aj_prev_count"], 4)
         self.assertEqual(line["l_count"], 10)
+
+    def test_v15_forecast_run(self):
+        self._make_inputs()
+        for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"):
+            self.conn.execute(
+                "INSERT INTO plan_sales_month(warehouse,month,part_code,qty,order_count,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                ("华南分仓", month, "P1", 10, 1, db.now_str()),
+            )
+        db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        self.conn.execute(
+            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
+            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            (db.now_str(),),
+        )
+        self.conn.commit()
+        run = repo.create_run(
+            self.conn, "2026-12", "华南分仓", self.user, plan_version="v1.5", strategy="forecast"
+        )
+        self.conn.execute("UPDATE plan_run SET status='computing' WHERE id=?", (run["id"],))
+        self.conn.commit()
+        summary = engine.compute_run(
+            self.conn, repo.get_run(self.conn, run["id"]),
+            {"plan_history_root": self.tmp.name}, lambda p, m: None,
+        )
+        self.assertEqual(summary["plan_version"], "v1.5")
+        line = dict(self.conn.execute(
+            "SELECT * FROM plan_line WHERE run_id=? AND part_code='P1' AND warehouse='华南分仓'",
+            (run["id"],),
+        ).fetchone())
+        self.assertGreater(line["forecast_demand"], 0)
+        self.assertGreaterEqual(line["safety_stock"], 0)
+        self.assertGreaterEqual(line["target_stock"], line["safety_stock"])
+        self.assertGreater(line["target_stock"], 0)
+        self.assertEqual(line["ab_final"] % line["ac_pack"], 0)
+        fc = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM plan_forecast WHERE warehouse='华南分仓' AND period='2026-12'"
+        ).fetchone()
+        self.assertGreater(fc["c"], 0)
+
+    def test_v2_network_all_branches(self):
+        self._make_inputs()
+        for warehouse in ("华南分仓", "华东分仓"):
+            for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"):
+                self.conn.execute(
+                    "INSERT INTO plan_sales_month(warehouse,month,part_code,qty,order_count,updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (warehouse, month, "P1", 10, 1, db.now_str()),
+                )
+        db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        self.conn.execute(
+            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
+            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            (db.now_str(),),
+        )
+        self.conn.commit()
+        run = repo.create_run(
+            self.conn, "2026-12", "ALL", self.user, plan_version="v2.0", strategy="coverage"
+        )
+        self.assertEqual(run["warehouse"], "ALL")
+        self.conn.execute("UPDATE plan_run SET status='computing' WHERE id=?", (run["id"],))
+        self.conn.commit()
+        summary = engine.compute_run(
+            self.conn, repo.get_run(self.conn, run["id"]),
+            {"plan_history_root": self.tmp.name}, lambda p, m: None,
+        )
+        self.assertEqual(summary["plan_version"], "v2.0")
+        rows = list(self.conn.execute(
+            "SELECT warehouse,ab_final FROM plan_line WHERE run_id=? AND part_code='P1'", (run["id"],)
+        ))
+        self.assertGreaterEqual(len(rows), 1)
+        self.assertTrue(all(row["warehouse"] for row in rows))
 
     def test_param_validation_and_cleanup(self):
         values = repo.params(self.conn)
