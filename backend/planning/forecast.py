@@ -369,13 +369,20 @@ def generate(conn, period, warehouse, progress=None, source="stat"):
     if not series_map:
         return {"parts": 0, "months": 0, "through": ""}
     stamp = db.now_str()
+    names = {
+        row["part_code"]: row["part_name"] or ""
+        for row in conn.execute("SELECT part_code, part_name FROM plan_part")
+    }
+    for row in conn.execute("SELECT part_code, part_name FROM plan_line WHERE part_name<>''"):
+        names.setdefault(row["part_code"], row["part_name"])
     rows = []
     backtests = []
     for index, (code, raw) in enumerate(series_map.items()):
         values = winsorize(raw, winsor)
         result = choose(values, min_history=min_history, preferred=preferred)
         safe = safety(values, result["qty"], service_level, lead_time, review)
-        rows.append((warehouse, period, code, result["qty"], result["method"],
+        rows.append((warehouse, period, code, names.get(code, ""), result["qty"],
+                     safe["ss"], safe["target"], result["method"],
                      result["wape"], result["demand_class"], source, None, stamp))
         if result["wape"] is not None:
             backtests.append((None, warehouse, period, result["method"], result["wape"],
@@ -388,8 +395,9 @@ def generate(conn, period, warehouse, progress=None, source="stat"):
                      (warehouse, period, source))
         conn.executemany(
             "INSERT OR REPLACE INTO plan_forecast"
-            "(warehouse, period, part_code, qty, method, wape, demand_class, source, model_id, updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
+            "(warehouse, period, part_code, part_name, qty, safety_stock, target_stock, "
+            "method, wape, demand_class, source, model_id, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         conn.execute("DELETE FROM plan_backtest WHERE warehouse=? AND period=? AND model_id IS NULL",
                      (warehouse, period))
         conn.executemany(

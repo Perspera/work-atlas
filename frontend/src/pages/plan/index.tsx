@@ -7,8 +7,9 @@ import NoTransferPage from "./NoTransferPage";
 import ParamsPage from "./ParamsPage";
 import RunPage from "./RunPage";
 import SourcesPage from "./SourcesPage";
-import V15Module from "./v15";
-import V2Module from "./v2";
+import ForecastPage from "./v15/ForecastPage";
+import ModelPage from "./v2/ModelPage";
+import NetworkPage from "./v2/NetworkPage";
 
 const V10_TITLES: Record<string, string> = {
   "/plan": "计划批次",
@@ -41,8 +42,23 @@ export default function PlanModule() {
       )}
 
       <Routes>
-        <Route path="v15/*" element={<V15Module />} />
-        <Route path="v2/*" element={<V2Module />} />
+        <Route path="v15" element={<ForecastPage mode="overview" />} />
+        <Route path="v15/forecast" element={<ForecastPage mode="forecast" />} />
+        <Route path="v15/safety" element={<ForecastPage mode="safety" />} />
+        <Route path="v15/runs" element={<BatchesPage version="v1.5" />} />
+        <Route path="v15/params" element={<ParamsPage />} />
+        <Route path="v15/runs/:runId" element={<RunPage section="lines" />} />
+        <Route path="v15/runs/:runId/quality" element={<RunPage section="quality" />} />
+        <Route path="v15/runs/:runId/overrides" element={<RunPage section="overrides" />} />
+
+        <Route path="v2" element={<NetworkPage />} />
+        <Route path="v2/runs" element={<BatchesPage version="v2.0" />} />
+        <Route path="v2/model" element={<ModelPage />} />
+        <Route path="v2/params" element={<ParamsPage />} />
+        <Route path="v2/runs/:runId" element={<RunPage section="lines" />} />
+        <Route path="v2/runs/:runId/quality" element={<RunPage section="quality" />} />
+        <Route path="v2/runs/:runId/overrides" element={<RunPage section="overrides" />} />
+
         <Route index element={<BatchesPage />} />
         <Route path="sources" element={<SourcesPage />} />
         <Route path="no-transfer" element={<NoTransferPage />} />

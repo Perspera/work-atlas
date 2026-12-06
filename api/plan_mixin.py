@@ -315,13 +315,18 @@ class PlanMixin:
         if period:
             rows = [
                 dict(row) for row in self.conn.execute(
-                    "SELECT * FROM plan_forecast WHERE period=? AND warehouse=? "
-                    + ("AND source=? " if source else "")
-                    + "ORDER BY qty DESC, part_code LIMIT 5000",
+                    "SELECT f.warehouse, f.period, f.part_code, "
+                    "COALESCE(NULLIF(f.part_name,''), p.part_name, '') AS part_name, "
+                    "f.qty, f.safety_stock, f.target_stock, f.method, f.wape, "
+                    "f.demand_class, f.source, f.model_id, f.updated_at "
+                    "FROM plan_forecast f LEFT JOIN plan_part p ON p.part_code=f.part_code "
+                    "WHERE f.period=? AND f.warehouse=? "
+                    + ("AND f.source=? " if source else "")
+                    + "ORDER BY f.qty DESC, f.part_code LIMIT 20000",
                     tuple([period, warehouse] + ([source] if source else [])),
                 )
             ]
-        return self.json_out({"rows": rows, "period": period, "warehouse": warehouse})
+        return self.json_out({"rows": rows, "total": len(rows), "period": period, "warehouse": warehouse})
 
     def api_plan_forecast_run(self, _match, _query):
         self.require("action.plan.run")

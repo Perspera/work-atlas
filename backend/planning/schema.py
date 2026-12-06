@@ -301,7 +301,10 @@ CREATE TABLE IF NOT EXISTS plan_forecast (
   warehouse TEXT NOT NULL,
   period TEXT NOT NULL,
   part_code TEXT NOT NULL,
+  part_name TEXT,
   qty REAL DEFAULT 0,
+  safety_stock REAL DEFAULT 0,
+  target_stock REAL DEFAULT 0,
   method TEXT,
   wape REAL,
   demand_class TEXT,
@@ -480,6 +483,9 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_line", "j6_avg", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_line", "current_est", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_model", "activated_at", "TEXT")
+    _ensure_column(conn, "plan_forecast", "part_name", "TEXT")
+    _ensure_column(conn, "plan_forecast", "safety_stock", "REAL DEFAULT 0")
+    _ensure_column(conn, "plan_forecast", "target_stock", "REAL DEFAULT 0")
     _migrate_plan_line(conn)
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('plan_schema_version', ?) "
