@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
-import { Empty, Loading, Modal, Panel } from "../../components/ui";
+import { Empty, Loading, Modal, PageHead, Panel } from "../../components/ui";
 import { api } from "../../lib/api";
 import { money, num } from "../../lib/format";
 import { useApp } from "../../lib/store";
@@ -36,6 +36,12 @@ export default function BatchesPage({ version = "v1.0" }: { version?: PlanVersio
   const rows = runs.data?.rows || [];
   return (
     <>
+      {version !== "v1.0" && (
+        <PageHead
+          title={`${VERSION_LABEL[version]} 计划批次`}
+          sub="批次独立审核、发布、导出；数据源与参数在各版本左侧功能栏维护。"
+        />
+      )}
       <div className="plan-toolbar">
         <div className="muted">
           {VERSION_LABEL[version]} · 共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情。

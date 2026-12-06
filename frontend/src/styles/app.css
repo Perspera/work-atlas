@@ -1033,3 +1033,56 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 .plan-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
 .plan-chips .badge { font-size: 12px; }
 .plan-version .seg { margin-left: 0; }
+
+/* 分仓调拨计划：左侧功能栏 + 右侧内容 */
+.plan-shell {
+  display: grid;
+  grid-template-columns: 208px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.plan-side {
+  position: sticky;
+  top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px;
+}
+.plan-side-brand {
+  padding: 6px 10px 12px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+}
+.plan-side-brand div { font-weight: 700; font-size: 15px; }
+.plan-side-brand span { color: var(--muted); font-size: 12px; }
+.plan-side-group { margin: 0 0 10px; }
+.plan-side-head {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: .04em;
+  padding: 8px 10px 4px;
+}
+.plan-side a {
+  display: block;
+  padding: 7px 10px;
+  margin: 1px 0;
+  border-radius: 7px;
+  color: var(--text);
+  text-decoration: none;
+  font-size: 13px;
+}
+.plan-side a:hover { background: rgba(127, 127, 127, .08); }
+.plan-side a.active {
+  background: rgba(37, 99, 235, .12);
+  color: var(--primary);
+  font-weight: 600;
+}
+.plan-main { min-width: 0; }
+@media (max-width: 900px) {
+  .plan-shell { grid-template-columns: 1fr; }
+  .plan-side { position: static; }
+  .plan-side-group { display: flex; flex-wrap: wrap; align-items: center; }
+  .plan-side-head { width: 100%; padding-bottom: 2px; }
+  .plan-side a { padding: 5px 8px; }
+}
