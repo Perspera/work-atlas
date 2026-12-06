@@ -1,0 +1,517 @@
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, NavLink, useParams } from "react-router-dom";
+
+import { Badge, Empty, Kpi, KpiBand, Loading, Panel, Seg } from "../../components/ui";
+import { api, download } from "../../lib/api";
+import { money, num } from "../../lib/format";
+import { hasPerm, useApp } from "../../lib/store";
+import { errText, statusBadge } from "./shared";
+
+type Section = "lines" | "quality" | "overrides";
+
+const MODE_LABEL: Record<string, string> = {
+  blend_current: "六月加权 + 当月折算（默认）",
+  complete_months: "只看完整月份（6-11月）",
+  current_scaled: "当月按天数折算为整月",
+  current_raw: "当月原始数",
+};
+
+export default function RunPage({ section }: { section: Section }) {
+  const { runId } = useParams();
+  const id = Number(runId);
+  const me = useApp((state) => state.me);
+  const toast = useApp((state) => state.toast);
+  const queryClient = useQueryClient();
+
+  const run = useQuery({
+    queryKey: ["plan", "run", id],
+    queryFn: () => api<any>(`/api/plan/runs/${id}`),
+    enabled: Number.isFinite(id) && id > 0,
+    refetchInterval: (query) => (query.state.data?.status === "computing" ? 2000 : false),
+  });
+
+  const action = useMutation({
+    mutationFn: (input: { path: string; body?: any; message?: string }) =>
+      api<any>(input.path, { method: "POST", body: input.body }),
+    onSuccess: (_data, input) => {
+      toast(input.message || "操作完成");
+      void queryClient.invalidateQueries({ queryKey: ["plan"] });
+    },
+    onError: (error) => toast(errText(error), "err"),
+  });
+
+  if (!Number.isFinite(id) || id <= 0) return <Empty title="计划不存在" />;
+  if (run.isLoading) return <Loading text="正在加载计划详情" />;
+  if (run.error) return <Empty title="计划详情加载失败" hint={errText(run.error)} />;
+  if (!run.data) return <Empty title="计划不存在" hint="可能已被删除或归档。" />;
+
+  const data = run.data;
+  const summary = data.summary || {};
+  const counts = data.counts || {};
+  const quality = data.quality || [];
+  const status = String(data.status || "");
+  const busy = action.isPending;
+  const canEdit =
+    hasPerm(me, "action.plan.override") && (status === "ready" || status === "reviewing");
+  const canRun = hasPerm(me, "action.plan.run");
+  const canReview = hasPerm(me, "action.plan.review");
+  const canPublish = hasPerm(me, "action.plan.publish");
+  const base = `/plan/runs/${id}`;
+  const weight = Number(summary.current_weight ?? 0);
+  const observed = summary.observed_days ?? 0;
+  const days = summary.days_in_month ?? 0;
+
+  const doAction = (path: string, message: string, body?: any) =>
+    action.mutate({ path, body, message });
+
+  const compute = () => {
+    if (status !== "draft" && !window.confirm("重新计算会覆盖当前建议量（人工调整会保留），确定继续？")) {
+      return;
+    }
+    doAction(`/api/plan/runs/${id}/compute`, "已开始计算，请稍候");
+  };
+  const submit = () => doAction(`/api/plan/runs/${id}/submit-review`, "已提交审核");
+  const approve = () => doAction(`/api/plan/runs/${id}/approve`, "审核已通过");
+  const reject = () => {
+    const reason = window.prompt("请输入驳回原因");
+    if (!reason || !reason.trim()) return;
+    doAction(`/api/plan/runs/${id}/reject`, "已驳回", { reason: reason.trim() });
+  };
+  const publish = () => {
+    if (!window.confirm("发布后计划将锁定，确定发布？")) return;
+    doAction(`/api/plan/runs/${id}/publish`, "计划已发布");
+  };
+  const archive = () => {
+    if (!window.confirm("确定归档该计划？")) return;
+    doAction(`/api/plan/runs/${id}/archive`, "计划已归档");
+  };
+
+  return (
+    <>
+      <div className="plan-crumb">
+        <Link to="/plan">计划批次</Link>
+        <span>/</span>
+        <strong>
+          {data.period} {data.warehouse}
+        </strong>
+        {statusBadge(status)}
+      </div>
+
+      <div className="plan-run-head">
+        <div>
+          <h2 className="plan-run-title">
+            {data.period} {data.warehouse}
+          </h2>
+          <div className="muted">
+            公式 {summary.formula_version || data.formula_version || "—"} · 源文件{" "}
+            {(data.sources || []).length} 个
+          </div>
+        </div>
+        <div className="plan-actions">
+          {canRun && status !== "computing" && ["draft", "ready", "failed"].includes(status) && (
+            <button className="btn primary" disabled={busy} onClick={compute}>
+              {status === "draft" ? "开始计算" : "重新计算"}
+            </button>
+          )}
+          {canEdit && status === "ready" && (
+            <button className="btn" disabled={busy} onClick={submit}>
+              提交审核
+            </button>
+          )}
+          {canReview && status === "reviewing" && (
+            <>
+              <button className="btn primary" disabled={busy} onClick={approve}>
+                通过
+              </button>
+              <button className="btn" disabled={busy} onClick={reject}>
+                驳回
+              </button>
+            </>
+          )}
+          {canPublish && status === "approved" && (
+            <button className="btn primary" disabled={busy} onClick={publish}>
+              发布
+            </button>
+          )}
+          {canPublish && status === "published" && (
+            <button className="btn" disabled={busy} onClick={archive}>
+              归档
+            </button>
+          )}
+          {status !== "computing" && (
+            <button className="btn" onClick={() => download(`/api/plan/runs/${id}/export`)}>
+              导出 xlsx
+            </button>
+          )}
+        </div>
+      </div>
+
+      <KpiBand cols={5}>
+        <Kpi label="建议零件" value={num(counts.suggest_parts)} unit="个" />
+        <Kpi label="建议数量" value={num(counts.suggest_qty)} unit="件" />
+        <Kpi label="总体积" value={num(counts.suggest_volume, 2)} unit="m³" />
+        <Kpi label="金额" value={money(counts.amount_wan)} />
+        <Kpi label="人工调整" value={num(counts.overrides)} unit="行" />
+      </KpiBand>
+
+      {status === "computing" && (
+        <div className="plan-progress">
+          <div className="plan-progress-bar" style={{ width: `${Number(data.progress || 0)}%` }} />
+          <span>{data.progress_message || "正在计算…"}</span>
+        </div>
+      )}
+      {status === "failed" && (
+        <div className="plan-error">计算失败：{data.progress_message || "请查看服务日志后重试"}</div>
+      )}
+      {summary.demand_mode && (
+        <div className="plan-note">
+          月均口径：{MODE_LABEL[String(summary.demand_mode)] || summary.demand_mode}
+          {summary.demand_mode === "blend_current" ? `（当月权重 ${Math.round(weight * 100)}%）` : ""}
+          {days ? `；当月覆盖 ${observed}/${days} 天` : ""}
+          {summary.current_cap_ratio ? `；折算上限 ${summary.current_cap_ratio}×` : ""}
+          。建议量按“标准库存 − 可用库存 − 在途”计算，不直接等于月均销量。
+        </div>
+      )}
+      {quality.length > 0 && (
+        <div className="plan-warn">
+          有 {quality.length} 条数据质量提醒，详见
+          <Link to={`${base}/quality`}> 数据质量</Link>。
+        </div>
+      )}
+
+      <Panel flush>
+        <nav className="run-tabs">
+          <NavLink to={base} end>
+            建议明细
+          </NavLink>
+          <NavLink to={`${base}/quality`}>数据质量</NavLink>
+          <NavLink to={`${base}/overrides`}>调整记录</NavLink>
+        </nav>
+        {section === "lines" && <LinesSection run={data} canEdit={canEdit} />}
+        {section === "quality" && <QualitySection rows={quality} />}
+        {section === "overrides" && <OverridesSection runId={id} />}
+      </Panel>
+    </>
+  );
+}
+
+function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
+  const [onlySuggest, setOnlySuggest] = useState(true);
+  const [q, setQ] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 100;
+  const months: string[] = run.summary?.months || [];
+
+  const lines = useQuery({
+    queryKey: ["plan", "lines", run.id, onlySuggest, q, page],
+    queryFn: () =>
+      api<any>(`/api/plan/runs/${run.id}/lines`, {
+        query: { only_suggest: onlySuggest ? 1 : 0, q, page, page_size: pageSize },
+      }),
+  });
+
+  const rows = lines.data?.rows || [];
+  return (
+    <>
+      <div className="plan-linebar">
+        <Seg
+          items={[
+            { key: "suggest", label: "只看建议" },
+            { key: "all", label: "全部零件" },
+          ]}
+          value={onlySuggest ? "suggest" : "all"}
+          onChange={(key) => {
+            setOnlySuggest(key === "suggest");
+            setPage(1);
+          }}
+        />
+        <input
+          className="input"
+          placeholder="搜索零件号 / 名称"
+          value={q}
+          onChange={(event) => {
+            setQ(event.target.value);
+            setPage(1);
+          }}
+        />
+        <span className="muted">
+          {lines.isLoading ? "加载中…" : `共 ${num(lines.data?.total)} 行`}
+        </span>
+      </div>
+
+      {lines.error ? (
+        <Empty title="明细加载失败" hint={errText(lines.error)} />
+      ) : (
+        <div className="tbl-wrap">
+          <table className="tbl plan-table">
+            <thead>
+              <tr>
+                <th>零件号</th>
+                <th>零件名称</th>
+                {months.map((month) => (
+                  <th key={month} className="num">
+                    {month.slice(5)}月
+                  </th>
+                ))}
+                <th className="num">订单池</th>
+                <th className="num">六月加权</th>
+                <th className="num">当月折算</th>
+                <th className="num">月均</th>
+                <th className="num">在途</th>
+                <th className="num">华南库存</th>
+                <th className="num">标准库存</th>
+                <th className="num">建议</th>
+                <th className="num">最终</th>
+                <th className="num">包装</th>
+                <th className="num">金额(万)</th>
+                <th className="num">体积(m³)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((line: any) => (
+                <tr key={line.id}>
+                  <td className="mono">{line.part_code}</td>
+                  <td>
+                    {line.part_name || "—"}
+                    {line.ag_no_transfer ? (
+                      <>
+                        {" "}
+                        <Badge kind="muted">不调拨</Badge>
+                      </>
+                    ) : null}
+                  </td>
+                  {months.map((_month, index) => (
+                    <td key={`${line.id}-m${index}`} className="num muted">
+                      {num(line[`m${index + 1}`])}
+                    </td>
+                  ))}
+                  <td className="num">{num(line.i_order)}</td>
+                  <td className="num">{num(line.j6_avg, 2)}</td>
+                  <td className="num">{num(line.current_est, 2)}</td>
+                  <td className="num">{num(line.j_avg, 2)}</td>
+                  <td className="num">{num(line.u_intransit)}</td>
+                  <td className="num">{num(line.q_hn)}</td>
+                  <td className="num">{num(line.y_std)}</td>
+                  <td className="num">{num(line.aa_suggest)}</td>
+                  <td className="num">
+                    <FinalQtyCell line={line} editable={canEdit} />
+                  </td>
+                  <td className="num">{num(line.ac_pack)}</td>
+                  <td className="num">{num(line.an_amount, 2)}</td>
+                  <td className="num">{num(line.af_volume_total, 2)}</td>
+                </tr>
+              ))}
+              {rows.length === 0 && (
+                <tr>
+                  <td colSpan={months.length + 15}>
+                    <Empty title="没有符合条件的明细" hint={onlySuggest ? "可切换到“全部零件”查看。" : "调整搜索条件。"} />
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Pager
+        page={page}
+        pageSize={pageSize}
+        total={Number(lines.data?.total || 0)}
+        onPage={setPage}
+      />
+    </>
+  );
+}
+
+function FinalQtyCell({ line, editable }: { line: any; editable: boolean }) {
+  const toast = useApp((state) => state.toast);
+  const queryClient = useQueryClient();
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(String(line.ab_final ?? 0));
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const committedRef = useRef(false);
+  const initial = Number(line.ab_final ?? 0);
+
+  useEffect(() => {
+    if (!editing) setValue(String(initial));
+  }, [initial, editing]);
+
+  const commit = async () => {
+    if (!editing || savingRef.current || committedRef.current) return;
+    if (value.trim() === "") {
+      toast("最终量不能为空", "err");
+      setValue(String(initial));
+      setEditing(false);
+      return;
+    }
+    const qty = Number(value);
+    if (!Number.isFinite(qty) || qty < 0 || !Number.isInteger(qty)) {
+      toast("最终量必须是大于等于 0 的整数", "err");
+      setValue(String(initial));
+      setEditing(false);
+      return;
+    }
+    if (qty === initial) {
+      setEditing(false);
+      return;
+    }
+    savingRef.current = true;
+    committedRef.current = true;
+    setSaving(true);
+    try {
+      await api(`/api/plan/lines/${line.id}`, {
+        method: "PUT",
+        body: { qty, reason: "页面内直接调整" },
+      });
+      toast("最终量已更新");
+      setEditing(false);
+      await queryClient.invalidateQueries({ queryKey: ["plan"] });
+    } catch (error) {
+      toast(errText(error), "err");
+      setValue(String(initial));
+      setEditing(false);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+      committedRef.current = false;
+    }
+  };
+
+  if (editing) {
+    return (
+      <input
+        className="input qty-input"
+        type="number"
+        min={0}
+        step={1}
+        autoFocus
+        value={value}
+        disabled={saving}
+        onChange={(event) => setValue(event.target.value)}
+        onBlur={() => void commit()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            void commit();
+          } else if (event.key === "Escape") {
+            committedRef.current = true;
+            setValue(String(initial));
+            setEditing(false);
+          }
+        }}
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className={`qty-cell${editable ? " editable" : ""}`}
+      disabled={!editable}
+      title={editable ? "点击直接修改最终量" : "仅计算完成/审核中的计划可改量"}
+      onClick={() => {
+        committedRef.current = false;
+        setEditing(true);
+      }}
+    >
+      {num(initial)}
+      {line.override_qty != null ? <span className="qty-dot" title="已人工调整" /> : null}
+    </button>
+  );
+}
+
+function QualitySection({ rows }: { rows: any[] }) {
+  if (!rows.length) return <Empty title="没有数据质量提醒" hint="主数据、价格、不做调拨清单均已匹配。" />;
+  return (
+    <div className="tbl-wrap">
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>类型</th>
+            <th>零件编码</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id}>
+              <td>
+                <Badge kind={row.level === "error" ? "err" : "warn"}>{row.title || row.code}</Badge>
+              </td>
+              <td className="mono">{row.part_code || "—"}</td>
+              <td>{row.message || row.detail || "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function OverridesSection({ runId }: { runId: number }) {
+  const overrides = useQuery({
+    queryKey: ["plan", "overrides", runId],
+    queryFn: () => api<any>("/api/plan/overrides", { query: { run_id: runId } }),
+  });
+  if (overrides.isLoading) return <Loading text="正在加载调整记录" />;
+  if (overrides.error) return <Empty title="调整记录加载失败" hint={errText(overrides.error)} />;
+  const rows = overrides.data?.rows || [];
+  if (!rows.length) return <Empty title="还没有人工调整" hint="在“建议明细”的最终量上点击即可修改。" />;
+  return (
+    <div className="tbl-wrap">
+      <table className="tbl">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>零件号</th>
+            <th className="num">原值</th>
+            <th className="num">新值</th>
+            <th>原因</th>
+            <th>操作人</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row: any) => (
+            <tr key={row.id}>
+              <td className="muted">{row.created_at || "—"}</td>
+              <td className="mono">{row.part_code}</td>
+              <td className="num">{num(row.old_qty)}</td>
+              <td className="num">{num(row.new_qty)}</td>
+              <td>{row.reason || "—"}</td>
+              <td>{row.username || "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Pager({
+  page,
+  pageSize,
+  total,
+  onPage,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPage: (page: number) => void;
+}) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  return (
+    <div className="plan-pager">
+      <span className="muted">
+        第 {num(page)} / {num(pages)} 页，共 {num(total)} 行
+      </span>
+      <button className="btn" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+        上一页
+      </button>
+      <button className="btn" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+        下一页
+      </button>
+    </div>
+  );
+}

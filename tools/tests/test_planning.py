@@ -281,6 +281,10 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(updated["ab_final"], 8)
         self.assertAlmostEqual(updated["an_amount"], updated["ak_price"] * 8 / 10000.0)
         self.assertAlmostEqual(updated["ad_cartons"], 8 / updated["ac_pack"])
+        counts = repo.get_run(self.conn, run["id"])["counts"]
+        self.assertEqual(counts["suggest_parts"], 1)
+        self.assertEqual(counts["suggest_qty"], 8)
+        self.assertAlmostEqual(counts["suggest_volume"], updated["af_volume_total"])
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "ready")
         repo.submit_review(self.conn, run["id"], self.user)
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "reviewing")

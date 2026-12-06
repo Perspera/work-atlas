@@ -1,0 +1,160 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { Empty, Loading, Panel } from "../../components/ui";
+import { api } from "../../lib/api";
+import { hasPerm, useApp } from "../../lib/store";
+import { errText } from "./shared";
+
+const FIELDS: {
+  key: string;
+  label: string;
+  hint?: string;
+  type?: "number" | "select" | "text";
+  step?: string;
+  options?: { value: string; label: string }[];
+}[] = [
+  {
+    key: "demand_mode",
+    label: "月均口径",
+    hint: "默认“六月加权 + 当月折算”：完整月按 1-6 权重，当月按已覆盖天数折算后占 20%。",
+    type: "select",
+    options: [
+      { value: "blend_current", label: "六月加权 + 当月折算（默认）" },
+      { value: "complete_months", label: "只看完整月份（6-11月）" },
+      { value: "current_scaled", label: "当月折算为整月" },
+      { value: "current_raw", label: "当月原始数" },
+    ],
+  },
+  { key: "current_weight", label: "当月权重", hint: "0～0.5，默认 0.2；只对 blend_current 生效。", type: "number", step: "0.05" },
+  { key: "current_cap_ratio", label: "当月折算封顶", hint: "当月折算不超过最近完整月的倍数，默认 1.5。", type: "number", step: "0.1" },
+  { key: "service_level", label: "目标服务水平", hint: "V1.5 安全库存使用；0.5～0.99，默认 0.95。", type: "number", step: "0.01" },
+  { key: "lead_time_days", label: "补货提前期（天）", hint: "V1.5 安全库存使用，默认 7 天。", type: "number", step: "1" },
+  { key: "review_period_days", label: "补货复核周期（天）", hint: "V1.5 使用，默认 3 天。", type: "number", step: "1" },
+  {
+    key: "forecast_method",
+    label: "预测方法",
+    hint: "V1.5 使用；auto 会按回测误差自动选择。",
+    type: "select",
+    options: [
+      { value: "auto", label: "自动选择" },
+      { value: "ses", label: "SES 指数平滑" },
+      { value: "holt", label: "Holt 趋势" },
+      { value: "holt_winters", label: "Holt-Winters 季节" },
+      { value: "croston", label: "Croston 间歇需求" },
+      { value: "lightgbm", label: "LightGBM（V2）" },
+    ],
+  },
+  { key: "forecast_window_months", label: "预测回看月数", hint: "默认 6，范围 3～36。", type: "number", step: "1" },
+  { key: "min_history_months", label: "最少历史月数", hint: "不足时回退完整月加权，默认 6。", type: "number", step: "1" },
+  { key: "outlier_winsor_pct", label: "异常值缩尾分位", hint: "默认 0.99，V1.5 使用。", type: "number", step: "0.01" },
+  { key: "max_transfer_ratio", label: "单次调拨上限倍数", hint: "相对标准库存，默认 1.5；V2 多仓使用。", type: "number", step: "0.1" },
+  { key: "dc_reserve_ratio", label: "总仓留存比例", hint: "总仓至少保留可用库存的比例，默认 0.1；V2 使用。", type: "number", step: "0.01" },
+  {
+    key: "seasonality_enabled",
+    label: "启用季节因子",
+    hint: "V1.5 使用；历史不足 12 个月时自动忽略。",
+    type: "select",
+    options: [
+      { value: "true", label: "是" },
+      { value: "false", label: "否" },
+    ],
+  },
+  {
+    key: "pack_rule",
+    label: "包装取值",
+    hint: "默认调拨SNP优先；parity 对账时用翻包SNP优先。",
+    type: "select",
+    options: [
+      { value: "transfer_first", label: "调拨SNP → 翻包SNP → 1" },
+      { value: "wrap_first", label: "翻包SNP → 调拨SNP → 1" },
+    ],
+  },
+  { key: "plan_freq", label: "计划频率", hint: "默认每周三、周六；其余时间可随时补充。", type: "text" },
+  { key: "keep_runs", label: "保留批次数", hint: "默认 24。", type: "number", step: "1" },
+  { key: "keep_sources", label: "保留源文件天数", hint: "默认 90。", type: "number", step: "1" },
+];
+
+export default function ParamsPage() {
+  const toast = useApp((state) => state.toast);
+  const me = useApp((state) => state.me);
+  const queryClient = useQueryClient();
+  const canEdit = hasPerm(me, "action.plan.params");
+  const [draft, setDraft] = useState<Record<string, string>>({});
+
+  const params = useQuery({
+    queryKey: ["plan", "params"],
+    queryFn: () => api<Record<string, string>>("/api/plan/params"),
+  });
+
+  useEffect(() => {
+    if (params.data) setDraft({ ...params.data });
+  }, [params.data]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      api<Record<string, string>>("/api/plan/params", { method: "PUT", body: draft }),
+    onSuccess: (data) => {
+      toast("参数已保存");
+      setDraft({ ...data });
+      void queryClient.invalidateQueries({ queryKey: ["plan"] });
+    },
+    onError: (error) => toast(errText(error), "err"),
+  });
+
+  if (params.isLoading) return <Loading text="正在加载参数" />;
+  if (params.error) return <Empty title="参数加载失败" hint={errText(params.error)} />;
+
+  return (
+    <Panel
+      title="计划参数"
+      sub="保存后对新计算生效；已完成的计划批次不会自动变化。"
+      actions={
+        <>
+          <button className="btn" disabled={!canEdit} onClick={() => setDraft({ ...(params.data || {}) })}>
+            还原
+          </button>
+          <button className="btn primary" disabled={!canEdit || save.isPending} onClick={() => save.mutate()}>
+            {save.isPending ? "保存中…" : "保存参数"}
+          </button>
+        </>
+      }
+    >
+      <div className="plan-params">
+        {FIELDS.map((field) => (
+          <div className="form-row" key={field.key}>
+            <label>{field.label}</label>
+            {field.type === "select" ? (
+              <select
+                className="input"
+                disabled={!canEdit}
+                value={draft[field.key] ?? ""}
+                onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
+              >
+                {(field.options || []).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                className="input"
+                type={field.type === "number" ? "number" : "text"}
+                step={field.step}
+                disabled={!canEdit}
+                value={draft[field.key] ?? ""}
+                onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
+              />
+            )}
+            {field.hint && <div className="plan-hint">{field.hint}</div>}
+          </div>
+        ))}
+      </div>
+      <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
+        说明：安全库存 = 服务水平系数 × √(提前期 × 日需求方差 + 日均需求² × 提前期方差)。V1.5 才会真正参与建议量；
+        当前 V1 仍按“标准库存 − 可用 − 在途”计算。
+      </p>
+    </Panel>
+  );
+}

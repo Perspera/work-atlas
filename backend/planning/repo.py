@@ -50,6 +50,7 @@ def _counts(conn, run_id):
         "SUM(CASE WHEN ab_final>0 THEN 1 ELSE 0 END) AS suggest_parts, "
         "COALESCE(SUM(CASE WHEN ab_final>0 THEN ab_final ELSE 0 END),0) AS suggest_qty, "
         "COALESCE(SUM(CASE WHEN ab_final>0 THEN an_amount ELSE 0 END),0) AS amount_wan, "
+        "COALESCE(SUM(CASE WHEN ab_final>0 THEN af_volume_total ELSE 0 END),0) AS suggest_volume, "
         "SUM(CASE WHEN override_qty IS NOT NULL THEN 1 ELSE 0 END) AS overrides "
         "FROM plan_line WHERE run_id=?",
         (run_id,),

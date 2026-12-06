@@ -11,8 +11,14 @@ export function Loading({ text = "加载中" }: { text?: string }) {
   );
 }
 
-export function Empty({ text }: { text: string }) {
-  return <div className="empty">{text}</div>;
+export function Empty({ text, title, hint }: { text?: string; title?: string; hint?: string }) {
+  const main = title || text || "暂无数据";
+  return (
+    <div className="empty">
+      {main}
+      {hint && <div className="empty-hint">{hint}</div>}
+    </div>
+  );
 }
 
 export function Panel({
@@ -71,7 +77,7 @@ export function Badge({ kind, children }: { kind?: string; children: ReactNode }
 }
 
 /** KPI 数字带：与样卡 .kpis 一致，默认 6 列，可指定 3/4 列。 */
-export function KpiBand({ cols, children }: { cols?: 3 | 4 | 6; children: ReactNode }) {
+export function KpiBand({ cols, children }: { cols?: 3 | 4 | 5 | 6; children: ReactNode }) {
   return <div className={`kpis${cols && cols !== 6 ? ` k${cols}` : ""}`} style={{ marginBottom: 14 }}>{children}</div>;
 }
 

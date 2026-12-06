@@ -22,7 +22,7 @@ import MetricsPage from "./pages/metrics";
 import OrdersPage from "./pages/orders";
 import OutboundPage from "./pages/outbound";
 import OverviewPage from "./pages/overview";
-import PlanPage from "./pages/plan";
+import PlanModule from "./pages/plan";
 import ScreenPage from "./pages/screen";
 import SourcesPage from "./pages/sources";
 import VolumePage from "./pages/volume";
@@ -49,7 +49,7 @@ function pageElement(page: PageDef) {
     case "metrics":
       return <MetricsPage />;
     case "plan":
-      return <PlanPage />;
+      return <PlanModule />;
     case "sources":
       return <SourcesPage />;
     case "outbound":
@@ -120,7 +120,7 @@ export default function App() {
           {PAGES.map((page) => (
             <Route
               key={page.key}
-              path={page.key}
+              path={page.key === "plan" ? "plan/*" : page.key}
               element={<Guard perm={page.perm}>{pageElement(page)}</Guard>}
             />
           ))}
