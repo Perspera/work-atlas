@@ -90,7 +90,7 @@ export default function RunPage({ section }: { section: Section }) {
   return (
     <>
       <div className="plan-crumb">
-        <Link to={data.plan_version === "v2.0" ? "/plan/v2/runs" : data.plan_version === "v1.5" ? "/plan/v15/runs" : "/plan"}>
+        <Link to={data.plan_version === "v2.0" ? "/plan/v2/runs" : "/plan"}>
           计划批次
         </Link>
         <span>/</span>

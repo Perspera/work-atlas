@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { Empty, Loading, Modal, PageHead, Panel } from "../../components/ui";
 import { api } from "../../lib/api";
 import { money, num } from "../../lib/format";
-import { useApp } from "../../lib/store";
+import { hasPerm, useApp } from "../../lib/store";
 import { errText, shortTime, statusBadge } from "./shared";
 
 export type PlanVersion = "v1.0" | "v1.5" | "v2.0";
@@ -21,13 +21,26 @@ const BRANCHES = [
   "云南分仓", "贵州分仓", "重庆分仓", "西北分仓", "新疆前置仓",
 ];
 
-export default function BatchesPage({ version = "v1.0" }: { version?: PlanVersion }) {
+export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?: PlanVersion[] }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const me = useApp((state) => state.me);
   const [open, setOpen] = useState(false);
+  const canUseV15 = hasPerm(me, "page.plan.v15");
+  const visibleVersions = versions.filter((version) => version !== "v1.5" || canUseV15);
+  const effectiveVersions = visibleVersions.length ? visibleVersions : ["v1.0" as PlanVersion];
+  const isV2Only = effectiveVersions.length === 1 && effectiveVersions[0] === "v2.0";
   const runs = useQuery({
-    queryKey: ["plan", "runs", version],
-    queryFn: () => api<any>(`/api/plan/runs?version=${version}`),
+    queryKey: ["plan", "runs", effectiveVersions.join(",")],
+    queryFn: async () => {
+      const results = await Promise.all(
+        effectiveVersions.map((version) => api<any>(`/api/plan/runs?version=${encodeURIComponent(version)}&limit=200`)),
+      );
+      const rows = results
+        .flatMap((result) => result.rows || [])
+        .sort((a: any, b: any) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      return { rows, total: results.reduce((sum, result) => sum + Number(result.total || 0), 0) };
+    },
   });
 
   if (runs.isLoading) return <Loading text="正在加载计划批次" />;
@@ -36,15 +49,15 @@ export default function BatchesPage({ version = "v1.0" }: { version?: PlanVersio
   const rows = runs.data?.rows || [];
   return (
     <>
-      {version !== "v1.0" && (
+      {isV2Only && (
         <PageHead
-          title={`${VERSION_LABEL[version]} 计划批次`}
+          title="V2.0 多仓版 计划批次"
           sub="批次独立审核、发布、导出；数据源与参数在各版本左侧功能栏维护。"
         />
       )}
       <div className="plan-toolbar">
         <div className="muted">
-          {VERSION_LABEL[version]} · 共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情。
+          {isV2Only ? VERSION_LABEL["v2.0"] : "V1 计划"} · 共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情。
         </div>
         <div>
           <button className="btn" onClick={() => void runs.refetch()}>
@@ -117,7 +130,7 @@ export default function BatchesPage({ version = "v1.0" }: { version?: PlanVersio
 
       {open && (
         <CreateRunModal
-          version={version}
+          versions={effectiveVersions}
           onClose={() => setOpen(false)}
           onDone={(id) => {
             void queryClient.invalidateQueries({ queryKey: ["plan"] });
@@ -130,11 +143,11 @@ export default function BatchesPage({ version = "v1.0" }: { version?: PlanVersio
 }
 
 function CreateRunModal({
-  version,
+  versions,
   onClose,
   onDone,
 }: {
-  version: PlanVersion;
+  versions: PlanVersion[];
   onClose: () => void;
   onDone: (id: number) => void;
 }) {
@@ -143,7 +156,8 @@ function CreateRunModal({
   const [period, setPeriod] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
   const [note, setNote] = useState("");
   const [warehouse, setWarehouse] = useState("华南分仓");
-  const isV2 = version === "v2.0";
+  const [selectedVersion, setSelectedVersion] = useState<PlanVersion>(versions[0] || "v1.0");
+  const isV2 = selectedVersion === "v2.0";
   const create = useMutation({
     mutationFn: () =>
       api<any>("/api/plan/runs", {
@@ -152,8 +166,8 @@ function CreateRunModal({
           period,
           warehouse: isV2 ? "ALL" : warehouse,
           note,
-          plan_version: version,
-          strategy: isV2 ? "coverage" : version === "v1.5" ? "forecast" : "",
+          plan_version: selectedVersion,
+          strategy: isV2 ? "coverage" : selectedVersion === "v1.5" ? "forecast" : "",
         },
       }),
     onSuccess: (run) => {
@@ -166,7 +180,7 @@ function CreateRunModal({
 
   return (
     <Modal
-      title={`新建 ${VERSION_LABEL[version]} 批次`}
+      title={`新建 ${VERSION_LABEL[selectedVersion]} 批次`}
       onClose={onClose}
       footer={
         <>
@@ -179,6 +193,21 @@ function CreateRunModal({
         </>
       }
     >
+      {versions.length > 1 && (
+        <div className="form-row">
+          <label>计划版本</label>
+          <select
+            value={selectedVersion}
+            onChange={(event) => setSelectedVersion(event.target.value as PlanVersion)}
+          >
+            {versions.map((version) => (
+              <option key={version} value={version}>
+                {VERSION_LABEL[version]}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="form-row">
         <label>计划期</label>
         <input value={period} onChange={(event) => setPeriod(event.target.value)} placeholder="2026-12" />
@@ -204,9 +233,9 @@ function CreateRunModal({
       <p className="muted" style={{ fontSize: 12 }}>
         {isV2
           ? "V2.0 按 3 个总仓 → 10 个分仓统一分配，按覆盖率优先级；不做分仓间调拨。"
-          : version === "v1.5"
+          : selectedVersion === "v1.5"
             ? "V1.5 用历史需求预测 + 安全库存计算目标库存，再生成调拨建议。"
-            : "V1.0 沿用现行 6 个月加权口径，只开放华南分仓。"}
+            : "V1.0 沿用现行 6 个月加权口径。"}
       </p>
     </Modal>
   );

@@ -44,26 +44,15 @@ export const PAGES: PageDef[] = [
     group: "分析",
     children: [
       {
-        key: "v10",
-        title: "V1.0 现行",
+        key: "v1",
+        title: "V1 计划",
         perm: "page.plan",
         children: [
           { key: "plan-batches", title: "计划批次", path: "/plan", end: true },
+          { key: "plan-forecast", title: "预测与安全库存", path: "/plan/forecast", perm: "page.plan.v15" },
           { key: "plan-sources", title: "数据源", path: "/plan/sources" },
           { key: "plan-no-transfer", title: "不做调拨清单", path: "/plan/no-transfer" },
           { key: "plan-params", title: "参数", path: "/plan/params" },
-        ],
-      },
-      {
-        key: "v15",
-        title: "V1.5 预测版",
-        perm: "page.plan.v15",
-        children: [
-          { key: "v15-overview", title: "预测总览", path: "/plan/v15", end: true },
-          { key: "v15-forecast", title: "需求预测", path: "/plan/v15/forecast" },
-          { key: "v15-safety", title: "安全库存", path: "/plan/v15/safety" },
-          { key: "v15-runs", title: "V1.5 计划", path: "/plan/v15/runs" },
-          { key: "v15-params", title: "参数", path: "/plan/v15/params" },
         ],
       },
       {

@@ -19,24 +19,13 @@ const METHODS: Record<string, string> = {
 
 const CLASS_ORDER = ["平滑", "波动", "间歇", "块状", "无历史"];
 
-type Mode = "overview" | "forecast" | "safety";
+const SORTS: { key: "ss" | "target" | "qty"; label: string; field: string }[] = [
+  { key: "ss", label: "安全库存 ↓", field: "safety_stock" },
+  { key: "target", label: "目标库存 ↓", field: "target_stock" },
+  { key: "qty", label: "预测需求 ↓", field: "qty" },
+];
 
-const TITLES: Record<Mode, { title: string; sub: string }> = {
-  overview: {
-    title: "预测总览",
-    sub: "按 ADI/CV² 分类选择统计方法，滚动回测选优；同时给出安全库存与目标库存。",
-  },
-  forecast: {
-    title: "需求预测",
-    sub: "逐零件查看预测月需求、预测方法与回测 WAPE；分类筛选可定位平滑/波动/间歇/块状。",
-  },
-  safety: {
-    title: "安全库存",
-    sub: "按服务水平、提前期与需求波动计算安全库存和目标库存，按安全库存从高到低排列。",
-  },
-};
-
-export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
+export default function ForecastPage() {
   const toast = useApp((state) => state.toast);
   const me = useApp((state) => state.me);
   const queryClient = useQueryClient();
@@ -45,6 +34,7 @@ export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
   const [warehouse, setWarehouse] = useState("华南分仓");
   const [klass, setKlass] = useState("");
   const [kw, setKw] = useState("");
+  const [sort, setSort] = useState<"ss" | "target" | "qty">("ss");
   const [page, setPage] = useState(0);
 
   const meta = useQuery({ queryKey: ["plan", "meta"], queryFn: () => api<any>("/api/plan/meta") });
@@ -88,11 +78,9 @@ export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
         || String(row.part_name || "").toLowerCase().includes(needle),
       );
     }
-    if (mode === "safety") {
-      list = [...list].sort((a, b) => Number(b.safety_stock || 0) - Number(a.safety_stock || 0));
-    }
-    return list;
-  }, [rows, klass, kw, mode]);
+    const field = SORTS.find((item) => item.key === sort)?.field || "safety_stock";
+    return [...list].sort((a, b) => Number(b[field] || 0) - Number(a[field] || 0));
+  }, [rows, klass, kw, sort]);
   const PAGE_SIZE = 100;
   const maxPage = Math.max(0, Math.ceil(filtered.length / PAGE_SIZE) - 1);
   const currentPage = Math.min(page, maxPage);
@@ -108,17 +96,19 @@ export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
   const avgWape = wapeRows.length
     ? wapeRows.reduce((sum: number, row: any) => sum + Number(row.wape || 0), 0) / wapeRows.length
     : null;
-  const copies = TITLES[mode];
 
   return (
     <>
-      <PageHead title={copies.title} sub={copies.sub}>
+      <PageHead
+        title="预测与安全库存"
+        sub="按 ADI/CV² 分类选择统计方法并滚动回测；同时给出预测月需求、安全库存与目标库存。"
+      >
         <button
           className="btn primary"
           disabled={run.isPending || !hasPerm(me, "action.plan.forecast")}
           onClick={() => run.mutate()}
         >
-          {run.isPending ? "计算中…" : mode === "safety" ? "重算安全库存" : "生成预测"}
+          {run.isPending ? "计算中…" : "生成预测与安全库存"}
         </button>
       </PageHead>
 
@@ -139,6 +129,12 @@ export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
               <option key={name} value={name}>{name}（{classCounts[name] || 0}）</option>
             ))}
           </select>
+          <label style={{ marginLeft: 12 }}>排序</label>
+          <select value={sort} onChange={(event) => { setSort(event.target.value as "ss" | "target" | "qty"); setPage(0); }}>
+            {SORTS.map((item) => (
+              <option key={item.key} value={item.key}>{item.label}</option>
+            ))}
+          </select>
           <label style={{ marginLeft: 12 }}>搜索</label>
           <input
             value={kw}
@@ -149,29 +145,13 @@ export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
         </div>
       </Panel>
 
-      {mode === "safety" ? (
-        <KpiBand cols={4}>
-          <Kpi label="安全库存合计" value={num(ss)} sub="件" />
-          <Kpi label="目标库存合计" value={num(target)} sub="件" />
-          <Kpi label="有预测零件" value={num(rows.length)} sub="参与安全库存计算" />
-          <Kpi label="平均回测 WAPE" value={avgWape == null ? "—" : pct(avgWape, 1)} sub="越低越好" />
-        </KpiBand>
-      ) : mode === "forecast" ? (
-        <KpiBand cols={4}>
-          <Kpi label="预测零件" value={num(rows.length)} sub="有预测结果的零件" />
-          <Kpi label="预测月需求" value={num(total)} sub="件/月" />
-          <Kpi label="平均回测 WAPE" value={avgWape == null ? "—" : pct(avgWape, 1)} sub="越低越好" />
-          <Kpi label="安全库存合计" value={num(ss)} sub="件（供参考）" />
-        </KpiBand>
-      ) : (
-        <KpiBand cols={5}>
-          <Kpi label="预测零件" value={num(rows.length)} sub="有预测结果的零件" />
-          <Kpi label="预测月需求" value={num(total)} sub="件/月" />
-          <Kpi label="安全库存合计" value={num(ss)} sub="件" />
-          <Kpi label="目标库存合计" value={num(target)} sub="件" />
-          <Kpi label="平均回测 WAPE" value={avgWape == null ? "—" : pct(avgWape, 1)} sub="越低越好" />
-        </KpiBand>
-      )}
+      <KpiBand cols={5}>
+        <Kpi label="预测零件" value={num(rows.length)} sub="有预测结果的零件" />
+        <Kpi label="预测月需求" value={num(total)} sub="件/月" />
+        <Kpi label="安全库存合计" value={num(ss)} sub="件" />
+        <Kpi label="目标库存合计" value={num(target)} sub="件" />
+        <Kpi label="平均回测 WAPE" value={avgWape == null ? "—" : pct(avgWape, 1)} sub="越低越好" />
+      </KpiBand>
 
       <Panel title="分类分布" sub="ADI/CV² 四分类；点击可筛选明细">
         <div className="plan-chips">
@@ -195,13 +175,17 @@ export default function ForecastPage({ mode = "overview" }: { mode?: Mode }) {
         </div>
       </Panel>
 
-      <Panel title={mode === "safety" ? "安全库存明细" : "预测明细"} sub={`${period} / ${warehouse} / 共 ${num(rows.length)} 个零件`} flush>
+      <Panel
+        title="预测与安全库存明细"
+        sub={`${period} / ${warehouse} / 共 ${num(rows.length)} 个零件`}
+        flush
+      >
         {forecast.isLoading ? (
           <Loading text="正在加载预测" />
         ) : forecast.error ? (
           <Empty title="预测加载失败" hint={errText(forecast.error)} />
         ) : rows.length === 0 ? (
-          <Empty title="还没有预测" hint="选择计划期与分仓后点“生成预测”；需要先导入历史订单池。" />
+          <Empty title="还没有预测" hint="选择计划期与分仓后点“生成预测与安全库存”；需要先导入历史订单池。" />
         ) : (
           <div className="tbl-wrap plan-scroll">
             <table className="tbl plan-table">
