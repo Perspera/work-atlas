@@ -1067,6 +1067,8 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 
 /* V1 页面：不做调拨合并、明细全列、质量编码 */
 .plan-table-wrap { overflow: auto; max-height: calc(100vh - 370px); }
+.plan-toolbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.plan-toolbar-actions .input { width: 240px; }
 .plan-table-wrap .plan-table { min-width: 2140px; }
 .plan-table-full { min-width: 3600px !important; }
 .plan-table-full th, .plan-table-full td { white-space: nowrap; }

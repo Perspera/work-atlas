@@ -26,6 +26,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
   const queryClient = useQueryClient();
   const me = useApp((state) => state.me);
   const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
   const canUseV15 = hasPerm(me, "page.plan.v15");
   const visibleVersions = versions.filter((version) => version !== "v1.5" || canUseV15);
   const effectiveVersions = visibleVersions.length ? visibleVersions : ["v1.0" as PlanVersion];
@@ -47,6 +48,13 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
   if (runs.error) return <Empty title="计划批次加载失败" hint={errText(runs.error)} />;
 
   const rows = runs.data?.rows || [];
+  const keyword = q.trim().toLowerCase();
+  const shown = keyword
+    ? rows.filter((run: any) =>
+        [run.period, run.warehouse, run.plan_version, run.status]
+          .some((value) => String(value || "").toLowerCase().includes(keyword)),
+      )
+    : rows;
   return (
     <>
       {isV2Only && (
@@ -59,21 +67,29 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
         <div className="muted">
           {isV2Only ? VERSION_LABEL["v2.0"] : "V1 计划"} · 共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情。
         </div>
-        <div>
-          <button className="btn" onClick={() => void runs.refetch()}>
-            刷新
-          </button>
+        <div className="plan-toolbar-actions">
+          <input
+            className="input"
+            placeholder="搜索计划期 / 仓库 / 版本 / 状态"
+            value={q}
+            onChange={(event) => setQ(event.target.value)}
+          />
+          {isV2Only && (
+            <button className="btn" onClick={() => void runs.refetch()}>
+              刷新
+            </button>
+          )}
           <button className="btn btn-primary" onClick={() => setOpen(true)}>
             新建计划
           </button>
         </div>
       </div>
 
-      {rows.length === 0 ? (
+      {shown.length === 0 ? (
         <Panel>
           <Empty
-            title="还没有计划批次"
-            hint="先到“数据源”上传 ASN、库存、订单池、供应信息和价格表，再新建计划。"
+            title={keyword ? "没有匹配的计划批次" : "还没有计划批次"}
+            hint={keyword ? "换个关键词，或清空搜索。" : "先到“数据源”上传 ASN、库存、订单池、供应信息和价格表，再新建计划。"}
           />
           <div className="plan-empty-actions">
             <button className="btn" onClick={() => navigate("/plan/sources")}>
@@ -102,7 +118,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
                 </tr>
               </thead>
               <tbody>
-                {rows.map((run: any) => (
+                {shown.map((run: any) => (
                   <tr
                     key={run.id}
                     className="clickable"

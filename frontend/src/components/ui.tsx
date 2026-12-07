@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import { useApp } from "../lib/store";
 
@@ -148,9 +148,22 @@ export function Modal({
   xl?: boolean;
   children: ReactNode;
 }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className={`modal${wide ? " wide" : ""}${xl ? " xl" : ""}`} onClick={(event) => event.stopPropagation()}>
+    <div className="modal-mask">
+      <div
+        className={`modal${wide ? " wide" : ""}${xl ? " xl" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
         <div className="modal-head">
           <div className="modal-title">{title}</div>
           <button className="modal-close" onClick={onClose} aria-label="关闭">
