@@ -127,7 +127,7 @@ export default function NoTransferPage() {
           placeholder="原因（可选）"
         />
         <button
-          className="btn primary"
+          className="btn btn-primary"
           disabled={!canManage || !code.trim() || add.isPending}
           onClick={() => add.mutate()}
         >

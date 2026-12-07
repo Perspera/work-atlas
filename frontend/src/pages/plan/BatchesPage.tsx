@@ -63,7 +63,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
           <button className="btn" onClick={() => void runs.refetch()}>
             刷新
           </button>
-          <button className="btn primary" onClick={() => setOpen(true)}>
+          <button className="btn btn-primary" onClick={() => setOpen(true)}>
             新建计划
           </button>
         </div>
@@ -79,7 +79,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
             <button className="btn" onClick={() => navigate("/plan/sources")}>
               去上传数据源
             </button>
-            <button className="btn primary" onClick={() => setOpen(true)}>
+            <button className="btn btn-primary" onClick={() => setOpen(true)}>
               新建计划
             </button>
           </div>
@@ -187,7 +187,7 @@ function CreateRunModal({
           <button className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn primary" disabled={create.isPending} onClick={() => create.mutate()}>
+          <button className="btn btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
             {create.isPending ? "创建中…" : "创建"}
           </button>
         </>

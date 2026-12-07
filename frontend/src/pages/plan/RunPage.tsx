@@ -115,7 +115,7 @@ export default function RunPage({ section }: { section: Section }) {
         </div>
         <div className="plan-actions">
           {canRun && status !== "computing" && ["draft", "ready", "failed"].includes(status) && (
-            <button className="btn primary" disabled={busy} onClick={compute}>
+            <button className="btn btn-primary" disabled={busy} onClick={compute}>
               {status === "draft" ? "开始计算" : "重新计算"}
             </button>
           )}
@@ -126,7 +126,7 @@ export default function RunPage({ section }: { section: Section }) {
           )}
           {canReview && status === "reviewing" && (
             <>
-              <button className="btn primary" disabled={busy} onClick={approve}>
+              <button className="btn btn-primary" disabled={busy} onClick={approve}>
                 通过
               </button>
               <button className="btn" disabled={busy} onClick={reject}>
@@ -135,7 +135,7 @@ export default function RunPage({ section }: { section: Section }) {
             </>
           )}
           {canPublish && status === "approved" && (
-            <button className="btn primary" disabled={busy} onClick={publish}>
+            <button className="btn btn-primary" disabled={busy} onClick={publish}>
               发布
             </button>
           )}
@@ -259,7 +259,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
         <Seg
           items={[
             { key: "compact", label: "精简列" },
-            { key: "full", label: "导出全列" },
+            { key: "full", label: "全列视图" },
           ]}
           value={fullColumns ? "full" : "compact"}
           onChange={(key) => setFullColumns(key === "full")}
@@ -278,7 +278,9 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
         </span>
       </div>
 
-      {lines.error ? (
+      {lines.isLoading ? (
+        <Loading text="明细加载中" />
+      ) : lines.error ? (
         <Empty title="明细加载失败" hint={errText(lines.error)} />
       ) : fullColumns && columns.error ? (
         <Empty title="导出列加载失败" hint={errText(columns.error)} />
@@ -431,13 +433,19 @@ function FinalQtyCell({ line, editable }: { line: any; editable: boolean }) {
       setEditing(false);
       return;
     }
+    const reason = window.prompt("请输入本次调整原因（会写入调整记录）", "页面内直接调整");
+    if (reason === null) {
+      setValue(String(initial));
+      setEditing(false);
+      return;
+    }
     savingRef.current = true;
     committedRef.current = true;
     setSaving(true);
     try {
       await api(`/api/plan/lines/${line.id}`, {
         method: "PUT",
-        body: { qty, reason: "页面内直接调整" },
+        body: { qty, reason: reason.trim() || "页面内直接调整" },
       });
       toast("最终量已更新");
       setEditing(false);
@@ -497,11 +505,30 @@ function FinalQtyCell({ line, editable }: { line: any; editable: boolean }) {
 }
 
 function QualitySection({ rows }: { rows: any[] }) {
+  const toast = useApp((state) => state.toast);
   const [view, setView] = useState<any>(null);
   const [q, setQ] = useState("");
   if (!rows.length) return <Empty title="没有数据质量提醒" hint="主数据、价格、不做调拨清单均已匹配。" />;
   const codes: string[] = view?.codes || [];
   const shown = codes.filter((code) => !q.trim() || code.toLowerCase().includes(q.trim().toLowerCase()));
+
+  const copyAll = async () => {
+    const text = codes.join("\n");
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      document.body.removeChild(area);
+    }
+    toast("编码已复制");
+  };
   return (
     <>
       <div className="tbl-wrap">
@@ -509,7 +536,7 @@ function QualitySection({ rows }: { rows: any[] }) {
           <thead>
             <tr>
               <th>类型</th>
-              <th>异常编码</th>
+              <th>查看</th>
               <th>说明</th>
             </tr>
           </thead>
@@ -517,7 +544,7 @@ function QualitySection({ rows }: { rows: any[] }) {
             {rows.map((row) => (
               <tr key={row.id}>
                 <td>
-                  <Badge kind={row.level === "error" ? "err" : "warn"}>{row.title || row.code}</Badge>
+                  <Badge kind={row.level === "error" ? "danger" : "warn"}>{row.title || row.code}</Badge>
                 </td>
                 <td>
                   <button className="btn small" onClick={() => { setQ(""); setView(row); }}>
@@ -539,13 +566,11 @@ function QualitySection({ rows }: { rows: any[] }) {
             <>
               <button
                 className="btn"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(codes.join("\n"));
-                }}
+                onClick={() => void copyAll()}
               >
                 复制全部
               </button>
-              <button className="btn primary" onClick={() => setView(null)}>关闭</button>
+              <button className="btn btn-primary" onClick={() => setView(null)}>关闭</button>
             </>
           }
         >

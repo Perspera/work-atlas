@@ -41,7 +41,7 @@ export default function ModelPage() {
     <>
       <PageHead title="模型与回测" sub="LightGBM/Tweedie 为可选预测源；模型不可用或未启用时，V1.5/V2.0 自动回退统计预测。">
         <button
-          className="btn primary"
+          className="btn btn-primary"
           disabled={train.isPending || !data.enabled || !hasPerm(me, "action.plan.ml_train")}
           onClick={() => train.mutate()}
         >

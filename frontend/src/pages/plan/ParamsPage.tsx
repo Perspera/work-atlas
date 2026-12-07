@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLocation } from "react-router-dom";
 
 import { Empty, Loading, Panel } from "../../components/ui";
 import { api } from "../../lib/api";
@@ -81,6 +82,7 @@ export default function ParamsPage() {
   const me = useApp((state) => state.me);
   const queryClient = useQueryClient();
   const canEdit = hasPerm(me, "action.plan.params");
+  const inV2 = useLocation().pathname.startsWith("/plan/v2");
   const [draft, setDraft] = useState<Record<string, string>>({});
 
   const params = useQuery({
@@ -115,12 +117,17 @@ export default function ParamsPage() {
           <button className="btn" disabled={!canEdit} onClick={() => setDraft({ ...(params.data || {}) })}>
             还原
           </button>
-          <button className="btn primary" disabled={!canEdit || save.isPending} onClick={() => save.mutate()}>
+          <button className="btn btn-primary" disabled={!canEdit || save.isPending} onClick={() => save.mutate()}>
             {save.isPending ? "保存中…" : "保存参数"}
           </button>
         </>
       }
     >
+      {inV2 && (
+        <div className="plan-warn">
+          这里是 V1 / V1.5 / V2.0 共用的全局参数；修改后会影响所有版本的下一次计算，已完成的批次不会自动变化。
+        </div>
+      )}
       <div className="plan-params">
         {FIELDS.map((field) => (
           <div className="form-row" key={field.key}>

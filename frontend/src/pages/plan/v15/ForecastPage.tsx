@@ -104,7 +104,7 @@ export default function ForecastPage() {
         sub="按 ADI/CV² 分类选择统计方法并滚动回测；同时给出预测月需求、安全库存与目标库存。"
       >
         <button
-          className="btn primary"
+          className="btn btn-primary"
           disabled={run.isPending || !hasPerm(me, "action.plan.forecast")}
           onClick={() => run.mutate()}
         >

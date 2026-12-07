@@ -197,7 +197,7 @@ textarea.input { height: auto; padding: 8px 10px; min-height: 70px; resize: vert
 .perm-chip .select { height: 24px; padding: 0 4px; border-radius: 5px; font-size: 12px; }
 
 /* ---------------- 表格 ---------------- */
-.table-wrap { overflow: auto; max-height: calc(100vh - 260px); }
+.table-wrap, .tbl-wrap { overflow: auto; max-height: calc(100vh - 260px); }
 table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 table.tbl th {
   position: sticky; top: 0; z-index: 2; background: #fafbfc; text-align: left; font-weight: 500;
@@ -976,7 +976,8 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
   padding: 4px 8px; border-radius: 4px; min-width: 64px; text-align: right;
   cursor: default; white-space: nowrap;
 }
-.qty-cell.editable { cursor: pointer; }
+.qty-cell.editable { cursor: pointer; border-bottom: 1px dashed var(--control); }
+.qty-cell.editable::after { content: "✎"; margin-left: 4px; font-size: 10px; color: var(--muted); }
 .qty-cell.editable:hover { background: var(--primary-soft); outline: 1px dashed var(--control); }
 .qty-dot {
   display: inline-block; width: 6px; height: 6px; border-radius: 50%;
@@ -1026,6 +1027,11 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
   .plan-params { grid-template-columns: 1fr; }
   .plan-run-head { flex-direction: column; align-items: flex-start; }
   .plan-actions { justify-content: flex-start; }
+  .plan-table { min-width: 1600px; }
+  .plan-table th:nth-child(1), .plan-table td:nth-child(1) { width: 96px; min-width: 96px; }
+  .plan-table th:nth-child(2), .plan-table td:nth-child(2) {
+    position: static; width: auto; min-width: 180px; box-shadow: none;
+  }
 }
 
 /* V1.5 / V2.0 版本切换与网络页 */
@@ -1060,7 +1066,7 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 }
 
 /* V1 页面：不做调拨合并、明细全列、质量编码 */
-.plan-table-wrap { overflow-x: auto; }
+.plan-table-wrap { overflow: auto; max-height: calc(100vh - 370px); }
 .plan-table-wrap .plan-table { min-width: 2140px; }
 .plan-table-full { min-width: 3600px !important; }
 .plan-table-full th, .plan-table-full td { white-space: nowrap; }
