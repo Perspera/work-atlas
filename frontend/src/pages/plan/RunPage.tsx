@@ -227,22 +227,74 @@ export default function RunPage({ section }: { section: Section }) {
         {section === "lines" && <LinesSection run={data} canEdit={canEdit} />}
         {section === "quality" && <QualitySection rows={quality} />}
         {section === "overrides" && <OverridesSection runId={id} />}
-        {section === "review" && <ReviewSection run={data} />}
+        {section === "review" && <ReviewSection run={data} quality={quality} />}
       </Panel>
     </>
   );
 }
 
-function ReviewSection({ run }: { run: any }) {
+function ReviewSection({ run, quality }: { run: any; quality: any[] }) {
   const counts = run.counts || {};
+  const summary = run.summary || {};
+  const selfReview = Boolean(run.created_by_name && run.reviewed_by_name && run.created_by_name === run.reviewed_by_name);
+  const checks = [
+    {
+      label: "数据质量",
+      ok: quality.length === 0,
+      text: quality.length === 0 ? "没有待处理提醒" : `${quality.length} 类提醒待核对`,
+    },
+    {
+      label: "人工调整",
+      ok: Number(counts.overrides || 0) === 0,
+      text: Number(counts.overrides || 0) === 0 ? "没有人工改量" : `${counts.overrides} 行已人工改量`,
+    },
+    {
+      label: "提交后变更",
+      ok: !run.changed_after_submit,
+      text: run.changed_after_submit ? "提交后明细发生变化，需要重新提交" : "提交后明细未变化",
+    },
+    {
+      label: "审核独立性",
+      ok: !selfReview,
+      text: selfReview ? "编制人 = 审核人，已记录自审" : "编制人与审核人不同",
+    },
+  ];
   return (
     <div className="plan-review">
-      <div className="plan-note">
-        提交：{run.submitted_at || "—"}；审核：{run.reviewed_at || "—"}
-        {run.reviewed_by_name ? `（${run.reviewed_by_name}）` : ""}；发布：
-        {run.published_at || "—"}
-        {run.published_by_name ? `（${run.published_by_name}）` : ""}。
+      <div className="plan-review-kpis">
+        <div><span>建议零件</span><strong>{num(counts.suggest_parts)} 个</strong></div>
+        <div><span>建议数量</span><strong>{num(counts.suggest_qty)} 件</strong></div>
+        <div><span>总体积</span><strong>{num(summary.suggest_volume ?? counts.suggest_volume, 2)} m³</strong></div>
+        <div><span>金额</span><strong>{money(summary.suggest_amount ?? counts.suggest_amount)} 万元</strong></div>
+        <div><span>人工调整</span><strong>{num(counts.overrides)} 行</strong></div>
+        <div><span>质量提醒</span><strong>{num(quality.length)} 类</strong></div>
       </div>
+
+      <div className="plan-review-grid">
+        <div>
+          <div className="plan-section-title">审核检查清单</div>
+          <ul className="plan-checks">
+            {checks.map((item) => (
+              <li key={item.label} className={item.ok ? "ok" : "warn"}>
+                <span className="plan-check-mark">{item.ok ? "✓" : "!"}</span>
+                <span><strong>{item.label}</strong>：{item.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <div className="plan-section-title">流程时间线</div>
+          <table className="tbl">
+            <tbody>
+              <tr><th>提交</th><td>{run.submitted_at || "—"}</td></tr>
+              <tr><th>审核</th><td>{run.reviewed_at || "—"}{run.reviewed_by_name ? `（${run.reviewed_by_name}）` : ""}</td></tr>
+              <tr><th>发布</th><td>{run.published_at || "—"}{run.published_by_name ? `（${run.published_by_name}）` : ""}</td></tr>
+              <tr><th>创建备注</th><td>{run.note || "—"}</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {run.reject_reason ? (
         <div className="plan-warn">
           <strong>驳回原因：</strong>
@@ -252,14 +304,7 @@ function ReviewSection({ run }: { run: any }) {
       ) : (
         <div className="muted">当前没有驳回记录。</div>
       )}
-      <table className="tbl" style={{ marginTop: 12 }}>
-        <tbody>
-          <tr><th>人工调整</th><td>{num(counts.overrides)} 行</td></tr>
-          <tr><th>建议零件</th><td>{num(counts.suggest_parts)} 个</td></tr>
-          <tr><th>创建备注</th><td>{run.note || "—"}</td></tr>
-          <tr><th>计算错误</th><td>{run.error || "—"}</td></tr>
-        </tbody>
-      </table>
+      {run.error ? <div className="plan-warn"><strong>计算错误：</strong>{run.error}</div> : null}
     </div>
   );
 }
@@ -285,9 +330,17 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
   const [fullColumns, setFullColumns] = useState(false);
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [adjustMode, setAdjustMode] = useState<"set" | "delta">("set");
+  const [adjustValue, setAdjustValue] = useState("0");
+  const [adjustReason, setAdjustReason] = useState("库存策略调整");
+  const [adjustNote, setAdjustNote] = useState("");
   const pageSize = 100;
   const months: string[] = run.summary?.months || [];
   const counts = run.counts || {};
+  const toast = useApp((state) => state.toast);
+  const queryClient = useQueryClient();
 
   const columns = useQuery({
     queryKey: ["plan", "columns", run.id],
@@ -306,7 +359,56 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
   const rows = lines.data?.rows || [];
   const headers: string[] = columns.data?.headers || [];
   const fields: string[] = columns.data?.fields || [];
-  const compactColSpan = 2 + months.length + (run.plan_version === "v2.0" ? 1 : 0) + 6 + 4 + 6;
+  const compactColSpan = 2 + months.length + (run.plan_version === "v2.0" ? 1 : 0) + 6 + 4 + 6 + 1;
+  const selectedLines = rows.filter((line: any) => selected.has(Number(line.id)));
+  const baseQty = Number(adjustValue) || 0;
+  const targets = selectedLines.map((line: any) => ({
+    line,
+    qty: adjustMode === "set" ? baseQty : Math.max(0, Number(line.ab_final || 0) + baseQty),
+  }));
+  const deltaQty = targets.reduce((sum: number, item: any) => sum + item.qty - Number(item.line.ab_final || 0), 0);
+  const deltaAmount = targets.reduce(
+    (sum: number, item: any) =>
+      sum + ((item.qty - Number(item.line.ab_final || 0)) * Number(item.line.ak_price || 0)) / 10000,
+    0,
+  );
+  const deltaVolume = targets.reduce(
+    (sum: number, item: any) =>
+      sum + (item.qty - Number(item.line.ab_final || 0)) * Number(item.line.ae_volume || 0),
+    0,
+  );
+  const bulk = useMutation({
+    mutationFn: () =>
+      api(`/api/plan/runs/${run.id}/overrides/batch`, {
+        method: "POST",
+        body: {
+          items: targets.map((item: any) => ({ line_id: item.line.id, qty: item.qty })),
+          reason: adjustNote.trim() ? `${adjustReason}：${adjustNote.trim()}` : adjustReason,
+        },
+      }),
+    onSuccess: () => {
+      toast(`已批量调整 ${targets.length} 行`, "ok");
+      setSelected(new Set());
+      setAdjustOpen(false);
+      setAdjustNote("");
+      void queryClient.invalidateQueries({ queryKey: ["plan"] });
+    },
+    onError: (error) => toast(errText(error), "err"),
+  });
+  const toggleLine = (id: number) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+  const allChecked = rows.length > 0 && rows.every((line: any) => selected.has(Number(line.id)));
+
+  useEffect(() => {
+    setSelected(new Set());
+  }, [page, q, onlySuggest, fullColumns]);
+
 
   return (
     <>
@@ -339,6 +441,20 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
         <span className="muted">
           {lines.isLoading ? "加载中…" : `共 ${num(lines.data?.total)} 行`}
         </span>
+        {canEdit && (
+          <button
+            className="btn"
+            disabled={selected.size === 0}
+            onClick={() => {
+              setAdjustMode("set");
+              setAdjustValue("0");
+              setAdjustReason("库存策略调整");
+              setAdjustOpen(true);
+            }}
+          >
+            批量调整{selected.size ? `（${selected.size}）` : ""}
+          </button>
+        )}
       </div>
 
       {lines.isLoading ? (
@@ -356,6 +472,17 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
                   headers.map((header) => <th key={header}>{header}</th>)
                 ) : (
                   <>
+                    <th className="plan-check">
+                      <input
+                        type="checkbox"
+                        aria-label="全选本页"
+                        checked={allChecked}
+                        disabled={!canEdit}
+                        onChange={() =>
+                          setSelected(allChecked ? new Set() : new Set(rows.map((line: any) => Number(line.id))))
+                        }
+                      />
+                    </th>
                     <th>零件号</th>
                     <th>零件名称</th>
                     {run.plan_version === "v2.0" && <th>分仓</th>}
@@ -401,6 +528,15 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
                     )
                   ) : (
                     <>
+                      <td className="plan-check">
+                        <input
+                          type="checkbox"
+                          aria-label={`选择 ${line.part_code}`}
+                          checked={selected.has(Number(line.id))}
+                          disabled={!canEdit}
+                          onChange={() => toggleLine(Number(line.id))}
+                        />
+                      </td>
                       <td className="mono">{line.part_code}</td>
                       <td>
                         {line.part_name || "—"}
@@ -459,6 +595,88 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
         total={Number(lines.data?.total || 0)}
         onPage={setPage}
       />
+
+      {adjustOpen && (
+        <Modal
+          title="批量调整"
+          wide
+          onClose={() => setAdjustOpen(false)}
+          footer={
+            <>
+              <button className="btn" onClick={() => setAdjustOpen(false)}>取消</button>
+              <button
+                className="btn btn-primary"
+                disabled={bulk.isPending || targets.length === 0}
+                onClick={() => bulk.mutate()}
+              >
+                {bulk.isPending ? "保存中…" : `确认调整 ${targets.length} 行`}
+              </button>
+            </>
+          }
+        >
+          <div className="plan-adjust">
+            <div className="plan-adjust-summary">
+              已选 <strong>{targets.length}</strong> 行
+              {selectedLines.length > 0 && (
+                <span className="muted">
+                  ：{selectedLines.slice(0, 8).map((line: any) => line.part_code).join("、")}
+                  {selectedLines.length > 8 ? " 等" : ""}
+                </span>
+              )}
+            </div>
+            <div className="plan-adjust-fields">
+              <label className="plan-adjust-field">
+                <span>调整方式</span>
+                <Seg
+                  items={[
+                    { key: "set", label: "统一最终量" },
+                    { key: "delta", label: "按当前量增减" },
+                  ]}
+                  value={adjustMode}
+                  onChange={(key) => setAdjustMode(key === "delta" ? "delta" : "set")}
+                />
+              </label>
+              <label className="plan-adjust-field">
+                <span>{adjustMode === "set" ? "统一最终量" : "增减量（可为负）"}</span>
+                <input
+                  className="input"
+                  type="number"
+                  step="1"
+                  value={adjustValue}
+                  onChange={(event) => setAdjustValue(event.target.value)}
+                />
+              </label>
+              <label className="plan-adjust-field">
+                <span>调整原因</span>
+                <select className="input" value={adjustReason} onChange={(event) => setAdjustReason(event.target.value)}>
+                  <option>库存策略调整</option>
+                  <option>客户特殊需求</option>
+                  <option>供应限制</option>
+                  <option>数据异常修正</option>
+                  <option>其他</option>
+                </select>
+              </label>
+              <label className="plan-adjust-field">
+                <span>补充说明（可选）</span>
+                <input
+                  className="input"
+                  value={adjustNote}
+                  onChange={(event) => setAdjustNote(event.target.value)}
+                  placeholder="例如：华东临时活动备货"
+                />
+              </label>
+            </div>
+            <div className="plan-adjust-impact">
+              <div><span>数量影响</span><strong className={deltaQty < 0 ? "neg" : ""}>{deltaQty > 0 ? "+" : ""}{num(deltaQty)} 件</strong></div>
+              <div><span>金额影响</span><strong className={deltaAmount < 0 ? "neg" : ""}>{deltaAmount > 0 ? "+" : ""}{money(deltaAmount)} 万元</strong></div>
+              <div><span>体积影响</span><strong className={deltaVolume < 0 ? "neg" : ""}>{deltaVolume > 0 ? "+" : ""}{num(deltaVolume, 2)} m³</strong></div>
+            </div>
+            <div className="muted plan-adjust-hint">
+              只影响当前页选中的 {targets.length} 行；保存后进入“调整记录”，可逐行追溯。
+            </div>
+          </div>
+        </Modal>
+      )}
     </>
   );
 }

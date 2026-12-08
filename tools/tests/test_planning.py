@@ -337,6 +337,23 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(counts["suggest_qty"], 8)
         self.assertAlmostEqual(counts["suggest_volume"], updated["af_volume_total"])
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "ready")
+
+        # B 阶段：批量调整同时覆盖多行，派生金额/体积按新数量重算。
+        p2_line = dict(self.conn.execute(
+            "SELECT * FROM plan_line WHERE run_id=? AND part_code='P2'", (run["id"],)
+        ).fetchone())
+        changed = repo.bulk_override(
+            self.conn, run["id"],
+            [{"line_id": line["id"], "qty": 7}, {"line_id": p2_line["id"], "qty": 0}],
+            "批量调整", self.user,
+        )
+        self.assertEqual(changed, 2)
+        line = dict(self.conn.execute("SELECT * FROM plan_line WHERE id=?", (line["id"],)).fetchone())
+        self.assertEqual(line["ab_final"], 7)
+        counts = repo.get_run(self.conn, run["id"])["counts"]
+        self.assertEqual(counts["suggest_parts"], 1)
+        self.assertEqual(counts["suggest_qty"], 7)
+
         repo.submit_review(self.conn, run["id"], self.user)
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "reviewing")
         self.assertTrue(repo.get_run(self.conn, run["id"])["submitted_hash"])

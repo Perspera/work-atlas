@@ -1,4 +1,4 @@
-/* ============================================================
+﻿/* ============================================================
    单量与作业进度看板 — 应用外观
    ============================================================ */
 :root {
@@ -1124,3 +1124,47 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 .plan-version-tag.v1-5 { background: var(--primary-soft); color: var(--primary-ink, var(--text)); }
 .plan-version-tag.v2-0 { background: var(--amber-soft); color: var(--amber-ink); }
 .plan-batches .num { font-variant-numeric: tabular-nums; }
+.plan-check { width: 32px; min-width: 32px; text-align: center; }
+.plan-check input { width: 14px; height: 14px; accent-color: var(--primary); }
+.plan-adjust { display: flex; flex-direction: column; gap: 14px; }
+.plan-adjust-summary { font-size: 13px; }
+.plan-adjust-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.plan-adjust-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--muted); }
+.plan-adjust-field .input { width: 100%; }
+.plan-adjust-impact {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
+}
+.plan-adjust-impact > div { display: flex; flex-direction: column; gap: 3px; }
+.plan-adjust-impact span { font-size: 11.5px; color: var(--muted); }
+.plan-adjust-impact strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.plan-adjust-impact strong.neg { color: var(--danger); }
+.plan-adjust-hint { font-size: 12px; }
+@media (max-width: 760px) {
+  .plan-adjust-fields, .plan-adjust-impact { grid-template-columns: 1fr; }
+}
+.plan-review { display: flex; flex-direction: column; gap: 14px; }
+.plan-review-kpis {
+  display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); padding: 12px;
+}
+.plan-review-kpis > div { display: flex; flex-direction: column; gap: 3px; }
+.plan-review-kpis span { font-size: 11.5px; color: var(--muted); }
+.plan-review-kpis strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+.plan-review-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.plan-section-title { font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+.plan-checks { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 7px; }
+.plan-checks li { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; }
+.plan-check-mark {
+  width: 18px; height: 18px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700; flex: none;
+}
+.plan-checks li.ok .plan-check-mark { background: #e8f5ec; color: var(--ok); }
+.plan-checks li.warn .plan-check-mark { background: #fdf0e3; color: var(--warn); }
+@media (max-width: 1100px) {
+  .plan-review-kpis { grid-template-columns: repeat(3, 1fr); }
+  .plan-review-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .plan-review-kpis { grid-template-columns: 1fr 1fr; }
+}
