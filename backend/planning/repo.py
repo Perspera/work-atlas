@@ -4,11 +4,12 @@
 HTTP 层只做权限/参数校验；状态机、覆盖留痕、审核发布都放这里，
 方便单测直接调用。
 """
+import hashlib
 import json
 import re
 
 from backend.core import db
-from backend.planning import engine, sources
+from backend.planning import engine, schema, sources
 from backend.planning.schema import PARAM_DEFAULTS, summary_json
 
 STATUSES = ("draft", "computing", "ready", "reviewing", "approved", "published", "archived", "failed")
@@ -56,6 +57,24 @@ def _counts(conn, run_id):
         (run_id,),
     ).fetchone()
     return {key: (row[key] or 0) for key in row.keys()}
+
+
+def content_hash(conn, run_id):
+    """提交/发布时的内容指纹，用来发现“送审后又被改过”。"""
+    digest = hashlib.sha256()
+    rows = conn.execute(
+        "SELECT part_code, warehouse, ab_final, override_qty, override_reason "
+        "FROM plan_line WHERE run_id=? ORDER BY part_code, warehouse",
+        (run_id,),
+    )
+    count = 0
+    for row in rows:
+        digest.update(("%s|%s|%s|%s|%s\n" % (
+            row["part_code"], row["warehouse"], row["ab_final"],
+            row["override_qty"], row["override_reason"] or "",
+        )).encode("utf-8"))
+        count += 1
+    return digest.hexdigest(), count
 
 
 def list_runs(conn, limit=50, offset=0, plan_version=None):
@@ -252,9 +271,11 @@ def submit_review(conn, run_id, user, ip=""):
     if not run or run["status"] != "ready":
         raise ValueError("只有“已计算”的计划可以提交审核")
     stamp = db.now_str()
+    digest, _ = content_hash(conn, run_id)
     with db.transaction(conn):
         conn.execute(
-            "UPDATE plan_run SET status='reviewing', submitted_at=? WHERE id=?", (stamp, run_id)
+            "UPDATE plan_run SET status='reviewing', submitted_at=?, submitted_hash=? WHERE id=?",
+            (stamp, digest, run_id),
         )
     db.audit(conn, user, ip, "plan.run.submit", str(run_id), "")
     return get_run(conn, run_id)
@@ -264,12 +285,15 @@ def approve(conn, run_id, user, ip=""):
     run = get_run(conn, run_id)
     if not run or run["status"] != "reviewing":
         raise ValueError("只有“审核中”的计划可以审核通过")
+    digest, count = content_hash(conn, run_id)
+    if run.get("submitted_hash") and digest != run["submitted_hash"]:
+        raise ValueError("提交后有明细被改动，请驳回或让编制人重新提交")
     stamp = db.now_str()
     with db.transaction(conn):
         conn.execute(
             "UPDATE plan_run SET status='approved', reviewed_at=?, reviewed_by=?, "
-            "reviewed_by_name=? WHERE id=?",
-            (stamp, _uid(user), _uname(user), run_id),
+            "reviewed_by_name=?, approved_hash=? WHERE id=?",
+            (stamp, _uid(user), _uname(user), digest, run_id),
         )
     db.audit(conn, user, ip, "plan.run.approve", str(run_id), "")
     return get_run(conn, run_id)
@@ -299,12 +323,21 @@ def publish(conn, run_id, user, ip=""):
     run = get_run(conn, run_id)
     if not run or run["status"] != "approved":
         raise ValueError("只有“审核通过”的计划可以发布")
+    digest, count = content_hash(conn, run_id)
+    if run.get("approved_hash") and digest != run["approved_hash"]:
+        raise ValueError("审核通过后有明细被改动，请重新审核")
     stamp = db.now_str()
     with db.transaction(conn):
         conn.execute(
             "UPDATE plan_run SET status='published', published_at=?, published_by=?, "
-            "published_by_name=? WHERE id=?",
-            (stamp, _uid(user), _uname(user), run_id),
+            "published_by_name=?, published_hash=? WHERE id=?",
+            (stamp, _uid(user), _uname(user), digest, run_id),
+        )
+        conn.execute(
+            "INSERT INTO plan_run_snapshot(run_id, content_hash, line_count, summary_json, "
+            "created_by, created_by_name, created_at) VALUES(?,?,?,?,?,?,?)",
+            (run_id, digest, count, run.get("summary_json") or "{}",
+             _uid(user), _uname(user), stamp),
         )
     db.audit(conn, user, ip, "plan.run.publish", str(run_id), "")
     return get_run(conn, run_id)
@@ -371,12 +404,8 @@ def overrides(conn, run_id, limit=500):
     ]
 
 
-def params(conn):
-    values = {key: value for key, value in PARAM_DEFAULTS.items()}
-    for row in conn.execute("SELECT key, value FROM plan_param"):
-        if row["key"] in PARAM_KEYS:
-            values[row["key"]] = row["value"]
-    return values
+def params(conn, warehouse=""):
+    return schema.effective_params(conn, warehouse)
 
 
 def _validate_param(key, value):
@@ -405,7 +434,10 @@ def _validate_param(key, value):
             raise ValueError("%s 必须在 %s～%s 之间" % (key, low, high))
 
 
-def save_params(conn, payload, user, ip=""):
+def save_params(conn, payload, user, ip="", warehouse=""):
+    warehouse = str(warehouse or "").strip()
+    if warehouse and warehouse not in {row["code"] for row in conn.execute("SELECT code FROM plan_warehouse")}:
+        raise ValueError("未知仓库：%s" % warehouse)
     clean = {}
     for key, value in (payload or {}).items():
         if key in PARAM_KEYS:
@@ -418,13 +450,15 @@ def save_params(conn, payload, user, ip=""):
     with db.transaction(conn):
         for key, value in clean.items():
             conn.execute(
-                "INSERT INTO plan_param(key, value, updated_at, updated_by) VALUES(?,?,?,?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at, "
-                "updated_by=excluded.updated_by",
-                (key, value, stamp, _uname(user)),
+                "INSERT INTO plan_param(key, scope_warehouse, value, updated_at, updated_by) "
+                "VALUES(?,?,?,?,?) "
+                "ON CONFLICT(scope_warehouse, key) DO UPDATE SET value=excluded.value, "
+                "updated_at=excluded.updated_at, updated_by=excluded.updated_by",
+                (key, warehouse, value, stamp, _uname(user)),
             )
-    db.audit(conn, user, ip, "plan.params.save", "", json.dumps(clean, ensure_ascii=False))
-    return params(conn)
+    db.audit(conn, user, ip, "plan.params.save", warehouse,
+             json.dumps(clean, ensure_ascii=False))
+    return params(conn, warehouse)
 
 
 def _no_transfer_counts(conn):

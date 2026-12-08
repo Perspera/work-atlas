@@ -83,23 +83,31 @@ export default function ParamsPage() {
   const queryClient = useQueryClient();
   const canEdit = hasPerm(me, "action.plan.params");
   const inV2 = useLocation().pathname.startsWith("/plan/v2");
+  const [scope, setScope] = useState("");
   const [draft, setDraft] = useState<Record<string, string>>({});
 
-  const params = useQuery({
-    queryKey: ["plan", "params"],
-    queryFn: () => api<Record<string, string>>("/api/plan/params"),
+  const meta = useQuery<{ warehouses: { code: string; name: string }[] }>({
+    queryKey: ["plan", "meta"],
+    queryFn: () => api("/api/plan/meta"),
+  });
+  const params = useQuery<{ warehouse: string; values: Record<string, string> }>({
+    queryKey: ["plan", "params", scope],
+    queryFn: () => api(`/api/plan/params?warehouse=${encodeURIComponent(scope)}`),
   });
 
   useEffect(() => {
-    if (params.data) setDraft({ ...params.data });
+    if (params.data) setDraft({ ...params.data.values });
   }, [params.data]);
 
   const save = useMutation({
     mutationFn: () =>
-      api<Record<string, string>>("/api/plan/params", { method: "PUT", body: draft }),
+      api<{ warehouse: string; values: Record<string, string> }>("/api/plan/params", {
+        method: "PUT",
+        body: { warehouse: scope, values: draft },
+      }),
     onSuccess: (data) => {
-      toast("参数已保存");
-      setDraft({ ...data });
+      toast(scope ? `已保存 ${scope} 的单仓参数` : "全局参数已保存");
+      setDraft({ ...data.values });
       void queryClient.invalidateQueries({ queryKey: ["plan"] });
     },
     onError: (error) => toast(errText(error), "err"),
@@ -114,7 +122,7 @@ export default function ParamsPage() {
       sub="保存后对新计算生效；已完成的计划批次不会自动变化。"
       actions={
         <>
-          <button className="btn" disabled={!canEdit} onClick={() => setDraft({ ...(params.data || {}) })}>
+          <button className="btn" disabled={!canEdit} onClick={() => setDraft({ ...(params.data?.values || {}) })}>
             还原
           </button>
           <button className="btn btn-primary" disabled={!canEdit || save.isPending} onClick={() => save.mutate()}>
@@ -125,9 +133,23 @@ export default function ParamsPage() {
     >
       {inV2 && (
         <div className="plan-warn">
-          这里是 V1 / V1.5 / V2.0 共用的全局参数；修改后会影响所有版本的下一次计算，已完成的批次不会自动变化。
+          全局默认供所有版本使用；单仓参数只覆盖该仓，未设置的项继续继承全局默认。已完成的批次不会自动变化。
         </div>
       )}
+      <div className="form-row">
+        <label>参数作用域</label>
+        <select className="input" disabled={!canEdit} value={scope} onChange={(event) => setScope(event.target.value)}>
+          <option value="">全局默认（所有仓库）</option>
+          {(meta.data?.warehouses || []).map((warehouse) => (
+            <option key={warehouse.code} value={warehouse.code}>
+              {warehouse.name}（{warehouse.code}）
+            </option>
+          ))}
+        </select>
+        <div className="plan-hint">
+          建议先配全局默认，再只对提前期/服务水平确实不同的仓做单仓覆盖。当前查看：{scope || "全局默认"}。
+        </div>
+      </div>
       <div className="plan-params">
         {FIELDS.map((field) => (
           <div className="form-row" key={field.key}>

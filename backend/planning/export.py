@@ -14,6 +14,7 @@ HEADERS = [
     "不做调拨", "替代前编码", "替代前库存+在途", "替代前采购次数",
     "批售价", "计划差额", "月均销量", "金额(万元)",
     "分仓", "预测月需求", "安全库存", "目标库存", "预测方法", "回测WAPE",
+    "人工调整量", "调整原因", "调整人", "调整时间",
 ]
 
 FIELDS = [
@@ -25,6 +26,7 @@ FIELDS = [
     "ag_no_transfer", "ah_prev", "ai_prev_stock", "aj_prev_count",
     "ak_price", "al_gap", "am_avg", "an_amount",
     "warehouse", "forecast_demand", "safety_stock", "target_stock", "forecast_method", "forecast_wape",
+    "override_qty", "override_reason", "override_by_name", "override_at",
 ]
 
 

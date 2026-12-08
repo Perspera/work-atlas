@@ -293,8 +293,8 @@ class PlanningTest(unittest.TestCase):
             )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
         self.conn.execute(
-            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
-            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            "INSERT INTO plan_param(key,scope_warehouse,value,updated_at) VALUES('demand_mode','','complete_months',?) "
+            "ON CONFLICT(scope_warehouse,key) DO UPDATE SET value='complete_months'",
             (db.now_str(),),
         )
         self.conn.commit()
@@ -339,8 +339,15 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "ready")
         repo.submit_review(self.conn, run["id"], self.user)
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "reviewing")
+        self.assertTrue(repo.get_run(self.conn, run["id"])["submitted_hash"])
         with self.assertRaises(ValueError):
             repo.set_line_override(self.conn, line["id"], 9, "送审后不应可改", self.user)
+        self.conn.execute("UPDATE plan_line SET ab_final=ab_final+1 WHERE run_id=?", (run["id"],))
+        self.conn.commit()
+        with self.assertRaises(ValueError):
+            repo.approve(self.conn, run["id"], self.user)
+        self.conn.execute("UPDATE plan_line SET ab_final=ab_final-1 WHERE run_id=?", (run["id"],))
+        self.conn.commit()
         rejected = repo.reject(self.conn, run["id"], self.user, "价格待确认", "PRICE")
         self.assertEqual(rejected["status"], "ready")
         self.assertEqual(rejected["reject_reason"], "价格待确认")
@@ -351,6 +358,11 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "approved")
         repo.publish(self.conn, run["id"], self.user)
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "published")
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM plan_run_snapshot WHERE run_id=?",
+                              (run["id"],)).fetchone()[0],
+            1,
+        )
         repo.archive(self.conn, run["id"], self.user)
         self.assertEqual(repo.get_run(self.conn, run["id"])["status"], "archived")
 
@@ -374,8 +386,8 @@ class PlanningTest(unittest.TestCase):
             )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
         self.conn.execute(
-            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','blend_current',?) "
-            "ON CONFLICT(key) DO UPDATE SET value='blend_current'",
+            "INSERT INTO plan_param(key,scope_warehouse,value,updated_at) VALUES('demand_mode','','blend_current',?) "
+            "ON CONFLICT(scope_warehouse,key) DO UPDATE SET value='blend_current'",
             (db.now_str(),),
         )
         self.conn.commit()
@@ -439,8 +451,8 @@ class PlanningTest(unittest.TestCase):
             )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
         self.conn.execute(
-            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
-            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            "INSERT INTO plan_param(key,scope_warehouse,value,updated_at) VALUES('demand_mode','','complete_months',?) "
+            "ON CONFLICT(scope_warehouse,key) DO UPDATE SET value='complete_months'",
             (db.now_str(),),
         )
         self.conn.commit()
@@ -467,8 +479,8 @@ class PlanningTest(unittest.TestCase):
             )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
         self.conn.execute(
-            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
-            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            "INSERT INTO plan_param(key,scope_warehouse,value,updated_at) VALUES('demand_mode','','complete_months',?) "
+            "ON CONFLICT(scope_warehouse,key) DO UPDATE SET value='complete_months'",
             (db.now_str(),),
         )
         self.conn.commit()
@@ -507,8 +519,8 @@ class PlanningTest(unittest.TestCase):
                 )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
         self.conn.execute(
-            "INSERT INTO plan_param(key,value,updated_at) VALUES('demand_mode','complete_months',?) "
-            "ON CONFLICT(key) DO UPDATE SET value='complete_months'",
+            "INSERT INTO plan_param(key,scope_warehouse,value,updated_at) VALUES('demand_mode','','complete_months',?) "
+            "ON CONFLICT(scope_warehouse,key) DO UPDATE SET value='complete_months'",
             (db.now_str(),),
         )
         self.conn.commit()
@@ -541,6 +553,11 @@ class PlanningTest(unittest.TestCase):
             repo.save_params(self.conn, {"current_weight": "0.9"}, self.user)
         saved = repo.save_params(self.conn, {"current_weight": "0.25"}, self.user)
         self.assertEqual(saved["current_weight"], "0.25")
+        repo.save_params(self.conn, {"lead_time_days": "45"}, self.user, warehouse="华东分仓")
+        self.assertEqual(repo.params(self.conn, "华东分仓")["lead_time_days"], "45")
+        self.assertNotEqual(repo.params(self.conn, "华南分仓")["lead_time_days"], "45")
+        with self.assertRaises(ValueError):
+            repo.save_params(self.conn, {"lead_time_days": "45"}, self.user, warehouse="不存在仓")
 
     def test_pack_parity(self):
         item = {"transfer_snp": 3, "wrap_snp": 2}

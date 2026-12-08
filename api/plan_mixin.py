@@ -458,19 +458,27 @@ class PlanMixin:
             headers={"Content-Disposition": "attachment; filename*=UTF-8''%s" % quoted},
         )
 
-    def api_plan_params(self, _match, _query):
+    def api_plan_params(self, _match, query):
         self.require("page.plan")
-        return self.json_out(repo.params(self.conn))
+        warehouse = ((query or {}).get("warehouse") or [""])[0]
+        return self.json_out({
+            "warehouse": warehouse,
+            "values": repo.params(self.conn, warehouse),
+        })
 
-    def api_plan_params_save(self, _match, _query):
+    def api_plan_params_save(self, _match, query):
         self.require("action.plan.params")
         body = self.read_json()
+        warehouse = str(body.get("warehouse") or ((query or {}).get("warehouse") or [""])[0])
+        values = body.get("values") if isinstance(body.get("values"), dict) else body
         try:
-            values = repo.save_params(self.conn, body, self.user, self.client_ip())
+            saved = repo.save_params(
+                self.conn, values, self.user, self.client_ip(), warehouse=warehouse
+            )
         except ValueError as exc:
             raise ApiError(400, str(exc))
         HUB.broadcast(db.get_version(self.conn))
-        return self.json_out(values)
+        return self.json_out({"warehouse": warehouse, "values": saved})
 
     # ---------------------------------------------------------- 历史面板
     def api_plan_bootstrap_history(self, _match, _query):

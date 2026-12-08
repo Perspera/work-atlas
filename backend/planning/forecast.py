@@ -7,6 +7,7 @@
 import math
 
 from backend.core import db
+from backend.planning import schema
 
 METHODS = ("ses", "holt", "winters", "croston", "sba", "tsb", "weighted")
 METHOD_LABELS = {
@@ -355,7 +356,7 @@ def series_for(conn, warehouse, period, max_months=36):
 
 def generate(conn, period, warehouse, progress=None, source="stat"):
     """生成某仓某计划期的统计预测，写 plan_forecast / plan_backtest。"""
-    params = {row["key"]: row["value"] for row in conn.execute("SELECT key, value FROM plan_param")}
+    params = schema.effective_params(conn, warehouse)
     try:
         min_history = max(3, int(params.get("min_history_months") or 6))
     except (TypeError, ValueError):

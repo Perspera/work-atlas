@@ -8,7 +8,7 @@ import json
 
 from backend.core import db
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 #: 参与计划的仓库（分仓 + 总仓）。code 与源文件里的仓库名保持一致。
 WAREHOUSES = [
@@ -95,6 +95,9 @@ CREATE TABLE IF NOT EXISTS plan_run (
   note TEXT,
   reject_reason TEXT,
   reject_code TEXT,
+  submitted_hash TEXT,
+  approved_hash TEXT,
+  published_hash TEXT,
   summary_json TEXT,
   error TEXT,
   progress INTEGER DEFAULT 0,
@@ -204,6 +207,18 @@ CREATE TABLE IF NOT EXISTS plan_override (
 );
 CREATE INDEX IF NOT EXISTS ix_plan_override_run ON plan_override(run_id, id DESC);
 
+CREATE TABLE IF NOT EXISTS plan_run_snapshot (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id INTEGER NOT NULL,
+  content_hash TEXT,
+  line_count INTEGER DEFAULT 0,
+  summary_json TEXT,
+  created_by INTEGER,
+  created_by_name TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_plan_snapshot_run ON plan_run_snapshot(run_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS plan_quality_issue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id INTEGER NOT NULL,
@@ -217,10 +232,12 @@ CREATE TABLE IF NOT EXISTS plan_quality_issue (
 CREATE INDEX IF NOT EXISTS ix_plan_quality_run ON plan_quality_issue(run_id, id);
 
 CREATE TABLE IF NOT EXISTS plan_param (
-  key TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
+  scope_warehouse TEXT NOT NULL DEFAULT '',
   value TEXT,
   updated_at TEXT,
-  updated_by TEXT
+  updated_by TEXT,
+  UNIQUE(scope_warehouse, key)
 );
 
 CREATE TABLE IF NOT EXISTS plan_no_transfer_manual (
@@ -484,9 +501,48 @@ def _ensure_column(conn, table, column, decl):
         conn.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, decl))
 
 
+def _migrate_plan_param(conn):
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(plan_param)")}
+    if "scope_warehouse" in cols:
+        return
+    conn.executescript(
+        """
+        ALTER TABLE plan_param RENAME TO plan_param_legacy;
+        CREATE TABLE plan_param (
+          key TEXT NOT NULL,
+          scope_warehouse TEXT NOT NULL DEFAULT '',
+          value TEXT,
+          updated_at TEXT,
+          updated_by TEXT,
+          UNIQUE(scope_warehouse, key)
+        );
+        INSERT INTO plan_param(key, scope_warehouse, value, updated_at, updated_by)
+          SELECT key, '', value, updated_at, updated_by FROM plan_param_legacy;
+        DROP TABLE plan_param_legacy;
+        """
+    )
+
+
+def effective_params(conn, warehouse=""):
+    """代码默认 → 全局 → 单仓覆盖。"""
+    values = {key: str(value) for key, value in PARAM_DEFAULTS.items()}
+    for scope in ("", str(warehouse or "")):
+        if scope == "":
+            rows = conn.execute("SELECT key, value FROM plan_param WHERE scope_warehouse=''")
+        else:
+            rows = conn.execute(
+                "SELECT key, value FROM plan_param WHERE scope_warehouse=?", (scope,)
+            )
+        for row in rows:
+            if row["key"] in values:
+                values[row["key"]] = row["value"]
+    return values
+
+
 def ensure_schema(conn):
     """幂等建表 + 种子数据。"""
     conn.executescript(SCHEMA)
+    _migrate_plan_param(conn)
     _ensure_column(conn, "plan_run", "progress_message", "TEXT")
     _ensure_column(conn, "plan_run", "plan_version", "TEXT NOT NULL DEFAULT 'v1.0'")
     _ensure_column(conn, "plan_run", "strategy", "TEXT")
@@ -494,6 +550,9 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_run", "network_json", "TEXT")
     _ensure_column(conn, "plan_run", "reject_reason", "TEXT")
     _ensure_column(conn, "plan_run", "reject_code", "TEXT")
+    _ensure_column(conn, "plan_run", "submitted_hash", "TEXT")
+    _ensure_column(conn, "plan_run", "approved_hash", "TEXT")
+    _ensure_column(conn, "plan_run", "published_hash", "TEXT")
     _ensure_column(conn, "plan_line", "j6_avg", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_line", "current_est", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_model", "activated_at", "TEXT")
@@ -524,9 +583,9 @@ def ensure_schema(conn):
     stamp = now()
     for key, value in PARAM_DEFAULTS.items():
         conn.execute(
-            "INSERT INTO plan_param(key, value, updated_at) VALUES(?,?,?) "
-            "ON CONFLICT(key) DO NOTHING",
-            (key, value, stamp),
+            "INSERT INTO plan_param(key, scope_warehouse, value, updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(scope_warehouse, key) DO NOTHING",
+            (key, "", value, stamp),
         )
     if REMOVED_PARAM_KEYS:
         conn.execute(
@@ -535,8 +594,8 @@ def ensure_schema(conn):
             REMOVED_PARAM_KEYS,
         )
     # 安全库存口径修正：提前期按供应信息 L/T（多数为 1 个月），复核按周。
-    conn.execute("UPDATE plan_param SET value='30' WHERE key='lead_time_days' AND value='7'")
-    conn.execute("UPDATE plan_param SET value='7' WHERE key='review_period_days' AND value='3'")
+    conn.execute("UPDATE plan_param SET value='30' WHERE key='lead_time_days' AND value='7' AND scope_warehouse=''")
+    conn.execute("UPDATE plan_param SET value='7' WHERE key='review_period_days' AND value='3' AND scope_warehouse=''")
     # A4：12-05 模板里手工补的 5 个历史编码，首次建库时保留；之后可手工增删。
     if not db.get_meta(conn, "plan_no_transfer_seeded"):
         for code in (

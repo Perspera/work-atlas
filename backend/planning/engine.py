@@ -12,7 +12,7 @@ import calendar
 from collections import defaultdict
 
 from backend.core import db
-from backend.planning import parsers, sources
+from backend.planning import parsers, schema, sources
 
 WEIGHTS = (1, 2, 3, 4, 5, 6)
 MONTHS = 6
@@ -423,7 +423,7 @@ def compute_run(conn, run, config, progress=None):
 
     # Phase 0：当月订单池销量按已覆盖天数还原，20% 权重进入月均；
     # 标准库存 H 仍用最近完整月，避免 4 天样本直接抬高目标库存。
-    params = cache["params"]
+    params = schema.effective_params(conn, run.get("warehouse") or "")
     demand_mode = (params.get("demand_mode") or "blend_current").strip()
     if demand_mode not in ("complete_months", "blend_current", "current_scaled", "current_raw"):
         demand_mode = "blend_current"
