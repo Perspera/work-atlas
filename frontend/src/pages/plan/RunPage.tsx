@@ -111,6 +111,12 @@ export default function RunPage({ section }: { section: Section }) {
     }
     doAction(`/api/plan/runs/${id}/compute`, "已开始计算，请稍候");
   };
+  const exportRun = () => {
+    const parts = Number(counts.suggest_parts || 0);
+    const qty = Number(counts.suggest_qty || 0);
+    if (!window.confirm(`本次将导出 ${num(parts)} 行建议明细，共 ${num(qty)} 件；确认下载？`)) return;
+    download(`/api/plan/runs/${id}/export`);
+  };
   const submit = () => doAction(`/api/plan/runs/${id}/submit-review`, "已提交审核");
   const approve = () => doAction(`/api/plan/runs/${id}/approve`, "审核已通过");
   const reject = () => {
@@ -193,7 +199,7 @@ export default function RunPage({ section }: { section: Section }) {
             </button>
           )}
           {status !== "computing" && (
-            <button className="btn" onClick={() => download(`/api/plan/runs/${id}/export`)}>
+            <button className="btn" onClick={exportRun}>
               导出 xlsx
             </button>
           )}
