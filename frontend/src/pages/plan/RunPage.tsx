@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, NavLink, useParams } from "react-router-dom";
+import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, Panel, Seg } from "../../components/ui";
 import { api, download } from "../../lib/api";
@@ -29,6 +29,10 @@ const MODE_LABEL: Record<string, string> = {
 export default function RunPage({ section }: { section: Section }) {
   const { runId } = useParams();
   const id = Number(runId);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const defaulted = useRef(false);
+  const base = `${location.pathname.startsWith("/plan/v2") ? "/plan/v2" : "/plan"}/runs/${id}`;
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
   const queryClient = useQueryClient();
@@ -40,8 +44,16 @@ export default function RunPage({ section }: { section: Section }) {
     refetchInterval: (query) => (query.state.data?.status === "computing" ? 2000 : false),
   });
 
-  const action = useMutation({
-    mutationFn: (input: { path: string; body?: any; message?: string }) =>
+  // 审核角色从批次列表进入待审批次时，默认落到“审核记录”。
+  useEffect(() => {
+    if (defaulted.current || !run.data) return;
+    if (section !== "lines" || run.data.status !== "reviewing") return;
+    if (!hasPerm(me, "action.plan.review")) return;
+    defaulted.current = true;
+    navigate(`${base}/review`, { replace: true });
+  }, [base, me, navigate, run.data, section]);
+
+  const action = useMutation({    mutationFn: (input: { path: string; body?: any; message?: string }) =>
       api<any>(input.path, { method: "POST", body: input.body }),
     onSuccess: (_data, input) => {
       toast(input.message || "操作完成");
@@ -66,7 +78,6 @@ export default function RunPage({ section }: { section: Section }) {
   const canRun = hasPerm(me, "action.plan.run");
   const canReview = hasPerm(me, "action.plan.review");
   const canPublish = hasPerm(me, "action.plan.publish");
-  const base = `/plan/runs/${id}`;
   const weight = Number(summary.current_weight ?? 0);
   const observed = summary.observed_days ?? 0;
   const days = summary.days_in_month ?? 0;

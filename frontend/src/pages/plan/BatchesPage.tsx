@@ -7,6 +7,7 @@ import { api } from "../../lib/api";
 import { money, num } from "../../lib/format";
 import { hasPerm, useApp } from "../../lib/store";
 import { errText, shortTime, statusBadge } from "./shared";
+import PlanTabs from "./PlanTabs";
 
 export type PlanVersion = "v1.0" | "v1.5" | "v2.0";
 
@@ -31,6 +32,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
   const visibleVersions = versions.filter((version) => version !== "v1.5" || canUseV15);
   const effectiveVersions = visibleVersions.length ? visibleVersions : ["v1.0" as PlanVersion];
   const isV2Only = effectiveVersions.length === 1 && effectiveVersions[0] === "v2.0";
+  const runBase = isV2Only ? "/plan/v2/runs" : "/plan/runs";
   const runs = useQuery({
     queryKey: ["plan", "runs", effectiveVersions.join(",")],
     queryFn: async () => {
@@ -57,12 +59,15 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
     : rows;
   return (
     <>
-      {isV2Only && (
-        <PageHead
-          title="V2.0 多仓版 计划批次"
-          sub="批次独立审核、发布、导出；数据源与参数在各版本左侧功能栏维护。"
-        />
-      )}
+      <PageHead
+        title={isV2Only ? "分仓调拨 V2 · 计划批次" : "计划批次"}
+        sub={
+          isV2Only
+            ? "V2.0 多仓批次独立审核与导出；网络总览、模型与参数在 V2 功能内维护。"
+            : "按计划期管理 V1 批次；新建后进入详情提交审核，审核通过后发布。"
+        }
+      />
+      {!isV2Only && <PlanTabs />}
       <div className="plan-toolbar">
         <div className="muted">
           {isV2Only ? VERSION_LABEL["v2.0"] : "V1 计划"} · 共 {num(runs.data?.total ?? rows.length)} 个批次；点击行进入详情。
@@ -122,14 +127,18 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
                   <tr
                     key={run.id}
                     className="clickable"
-                    onClick={() => navigate(`/plan/runs/${run.id}`)}
+                    onClick={() => navigate(`${runBase}/${run.id}`)}
                     title="进入计划详情"
                   >
                     <td>
                       <strong>{run.period}</strong>
                     </td>
                     <td>{run.warehouse}</td>
-                    <td>{run.plan_version || "v1.0"}</td>
+                    <td>
+                      <span className={`plan-version-tag ${String(run.plan_version || "v1.0").replace(".", "-")}`}>
+                        {run.plan_version || "v1.0"}
+                      </span>
+                    </td>
                     <td>
                       {statusBadge(run.status)}
                       {run.error ? (
@@ -157,7 +166,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
           onClose={() => setOpen(false)}
           onDone={(id) => {
             void queryClient.invalidateQueries({ queryKey: ["plan"] });
-            navigate(`/plan/runs/${id}`);
+            navigate(`${runBase}/${id}`);
           }}
         />
       )}

@@ -1,7 +1,6 @@
-import { Navigate, Route, Routes, useLocation, useParams } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { Navigate, Route, Routes, useParams } from "react-router-dom";
 
-import { PageHead } from "../../components/ui";
+import { Guard } from "../../app/guard";
 import BatchesPage from "./BatchesPage";
 import NoTransferPage from "./NoTransferPage";
 import ParamsPage from "./ParamsPage";
@@ -11,43 +10,14 @@ import ForecastPage from "./v15/ForecastPage";
 import ModelPage from "./v2/ModelPage";
 import NetworkPage from "./v2/NetworkPage";
 
-const TITLES: Record<string, string> = {
-  "/plan": "计划批次",
-  "/plan/sources": "数据源",
-  "/plan/no-transfer": "不做调拨清单",
-  "/plan/params": "参数",
-};
-
-function pageTitle(pathname: string) {
-  if (pathname.startsWith("/plan/runs/")) return "计划详情";
-  return TITLES[pathname] || "分仓调拨计划";
-}
-
 function V15RunRedirect({ section }: { section?: "quality" | "overrides" | "review" }) {
   const { runId } = useParams();
   return <Navigate to={`/plan/runs/${runId}${section ? `/${section}` : ""}`} replace />;
 }
 
 export default function PlanModule() {
-  const queryClient = useQueryClient();
-  const location = useLocation();
-  const isV2 = location.pathname.startsWith("/plan/v2");
-  const isForecast = location.pathname === "/plan/forecast" || location.pathname === "/plan/forecast/";
-  const isRun = location.pathname.startsWith("/plan/runs/");
-
   return (
     <div className="plan-main">
-      {!isV2 && !isForecast && !isRun && (
-        <PageHead
-          title={pageTitle(location.pathname)}
-          sub="V1 计划：批次、预测、数据源、不做调拨与参数。"
-        >
-          <button className="btn" onClick={() => void queryClient.invalidateQueries({ queryKey: ["plan"] })}>
-            刷新
-          </button>
-        </PageHead>
-      )}
-
       <Routes>
         <Route path="forecast" element={<ForecastPage />} />
 
@@ -61,14 +31,14 @@ export default function PlanModule() {
         <Route path="v15/runs/:runId/overrides" element={<V15RunRedirect section="overrides" />} />
         <Route path="v15/runs/:runId/review" element={<V15RunRedirect section="review" />} />
 
-        <Route path="v2" element={<NetworkPage />} />
-        <Route path="v2/runs" element={<BatchesPage versions={["v2.0"]} />} />
-        <Route path="v2/model" element={<ModelPage />} />
-        <Route path="v2/params" element={<ParamsPage />} />
-        <Route path="v2/runs/:runId" element={<RunPage section="lines" />} />
-        <Route path="v2/runs/:runId/quality" element={<RunPage section="quality" />} />
-        <Route path="v2/runs/:runId/overrides" element={<RunPage section="overrides" />} />
-        <Route path="v2/runs/:runId/review" element={<RunPage section="review" />} />
+        <Route path="v2" element={<Guard perm="page.plan.v2"><NetworkPage /></Guard>} />
+        <Route path="v2/runs" element={<Guard perm="page.plan.v2"><BatchesPage versions={["v2.0"]} /></Guard>} />
+        <Route path="v2/model" element={<Guard perm="page.plan.v2"><ModelPage /></Guard>} />
+        <Route path="v2/params" element={<Guard perm="page.plan.v2"><ParamsPage /></Guard>} />
+        <Route path="v2/runs/:runId" element={<Guard perm="page.plan.v2"><RunPage section="lines" /></Guard>} />
+        <Route path="v2/runs/:runId/quality" element={<Guard perm="page.plan.v2"><RunPage section="quality" /></Guard>} />
+        <Route path="v2/runs/:runId/overrides" element={<Guard perm="page.plan.v2"><RunPage section="overrides" /></Guard>} />
+        <Route path="v2/runs/:runId/review" element={<Guard perm="page.plan.v2"><RunPage section="review" /></Guard>} />
 
         <Route index element={<BatchesPage versions={["v1.0", "v1.5"]} />} />
         <Route path="sources" element={<SourcesPage />} />

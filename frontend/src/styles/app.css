@@ -1098,3 +1098,29 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
   text-overflow: ellipsis; white-space: nowrap; font-size: 11px;
 }
 .plan-review { padding: 4px 4px 8px; }
+
+/* A 阶段：计划页全宽、页内分段导航、窄屏可读性 */
+.page-wide { max-width: none; }
+.plan-batches { width: 100%; }
+.plan-nav { position: sticky; top: 56px; z-index: 20; background: var(--bg); }
+@media (max-width: 1100px) {
+  .plan-table-wrap .plan-table { min-width: 1280px; }
+  .plan-params { grid-template-columns: 1fr; }
+  .plan-toolbar-actions { width: 100%; }
+  .plan-toolbar-actions .input { width: 100%; max-width: none; }
+}
+@media (max-width: 760px) {
+  .page-wide { padding-left: 14px; padding-right: 14px; }
+  .plan-table th:nth-child(1), .plan-table td:nth-child(1) { width: 96px; min-width: 96px; }
+  .plan-table th:nth-child(2), .plan-table td:nth-child(2) {
+    position: static; width: auto; min-width: 160px; box-shadow: none;
+  }
+  .plan-table-wrap { max-height: none; }
+}
+.plan-version-tag {
+  display: inline-block; padding: 1px 7px; border-radius: 999px;
+  background: var(--rule); color: var(--text); font-size: 11.5px; font-weight: 600;
+}
+.plan-version-tag.v1-5 { background: var(--primary-soft); color: var(--primary-ink, var(--text)); }
+.plan-version-tag.v2-0 { background: var(--amber-soft); color: var(--amber-ink); }
+.plan-batches .num { font-variant-numeric: tabular-nums; }

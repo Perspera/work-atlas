@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
-import { Empty, Loading, Panel } from "../../components/ui";
+import { Empty, Loading, PageHead, Panel } from "../../components/ui";
 import { api } from "../../lib/api";
 import { hasPerm, useApp } from "../../lib/store";
 import { errText } from "./shared";
+import PlanTabs from "./PlanTabs";
 
 const FIELDS: {
   key: string;
@@ -117,7 +118,13 @@ export default function ParamsPage() {
   if (params.error) return <Empty title="参数加载失败" hint={errText(params.error)} />;
 
   return (
-    <Panel
+    <>
+      <PageHead
+        title={inV2 ? "V2 参数" : "参数"}
+        sub="全局默认 + 分仓覆盖；保存后对新计算生效，已完成批次不自动变化。"
+      />
+      {!inV2 && <PlanTabs />}
+      <Panel
       title="计划参数"
       sub="保存后对新计算生效；已完成的计划批次不会自动变化。"
       actions={
@@ -182,9 +189,10 @@ export default function ParamsPage() {
         ))}
       </div>
       <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
-        说明：安全库存 = 服务水平系数 × √(提前期 × 日需求方差 + 日均需求² × 提前期方差)。V1.5 才会真正参与建议量；
-        当前 V1 仍按“标准库存 − 可用 − 在途”计算。
+        说明：安全库存 = 服务水平系数 × √(提前期 × 日需求方差 + 日均需求² × 提前期方差)。V1.5 按预测目标库存/安全库存计算；
+        V1.0 仍按“标准库存 − 可用 − 在途”计算。
       </p>
     </Panel>
+    </>
   );
 }

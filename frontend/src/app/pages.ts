@@ -22,6 +22,8 @@ export interface PageDef {
   group: string;
   /** 可选状态标记，例如“待开发” */
   note?: string;
+  /** 自定义导航地址；不填时使用 /<key> */
+  path?: string;
   /** 可折叠子菜单；有值时主导航渲染为父项 + 二级入口 */
   children?: NavGroup[];
 }
@@ -42,31 +44,14 @@ export const PAGES: PageDef[] = [
     title: "分仓调拨计划",
     perm: "page.plan",
     group: "分析",
-    children: [
-      {
-        key: "v1",
-        title: "V1 计划",
-        perm: "page.plan",
-        children: [
-          { key: "plan-batches", title: "计划批次", path: "/plan", end: true },
-          { key: "plan-forecast", title: "预测与安全库存", path: "/plan/forecast", perm: "page.plan.v15" },
-          { key: "plan-sources", title: "数据源", path: "/plan/sources" },
-          { key: "plan-no-transfer", title: "不做调拨清单", path: "/plan/no-transfer" },
-          { key: "plan-params", title: "参数", path: "/plan/params" },
-        ],
-      },
-      {
-        key: "v2",
-        title: "V2.0 多仓版",
-        perm: "page.plan.v2",
-        children: [
-          { key: "v2-overview", title: "网络总览", path: "/plan/v2", end: true },
-          { key: "v2-runs", title: "计划批次", path: "/plan/v2/runs" },
-          { key: "v2-model", title: "模型与回测", path: "/plan/v2/model" },
-          { key: "v2-params", title: "参数", path: "/plan/v2/params" },
-        ],
-      },
-    ],
+    path: "/plan",
+  },
+  {
+    key: "plan-v2",
+    title: "分仓调拨 V2",
+    perm: "page.plan.v2",
+    group: "分析",
+    path: "/plan/v2",
   },
   { key: "sources", title: "数据源", perm: "page.sources", group: "数据" },
   { key: "outbound", title: "出库归档", perm: "page.outbound", group: "数据" },

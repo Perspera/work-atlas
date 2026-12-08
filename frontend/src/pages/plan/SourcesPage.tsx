@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 
-import { Empty, Loading, Panel } from "../../components/ui";
+import { Empty, Loading, PageHead, Panel } from "../../components/ui";
 import { api } from "../../lib/api";
 import { num } from "../../lib/format";
 import { hasPerm, useApp } from "../../lib/store";
 import { errText, KINDS, KIND_LABEL, shortTime } from "./shared";
+import PlanTabs from "./PlanTabs";
 
 export default function SourcesPage() {
   const toast = useApp((state) => state.toast);
@@ -52,7 +54,13 @@ export default function SourcesPage() {
   const historyFiles = Number(data.history_files || 0);
 
   return (
-    <div className="plan-two-col">
+    <>
+      <PageHead
+        title="数据源"
+        sub="ASN、库存、订单池、供应信息与价格表；历史订单池只在首次或补历史时上传。"
+      />
+      <PlanTabs />
+      <div className="plan-two-col">
       <Panel title="基础数据（按需更新）" sub="主数据、替换件、价格表更新后也会刷新配置；不做调拨清单会随供应信息/价格自动派生。">
         <div className="plan-source-list">
           {KINDS.map((kind) => {
@@ -125,7 +133,11 @@ export default function SourcesPage() {
             上传后不会立刻重算；下一次计算会重新扫描全部历史文件。首次全量解析约 4-5 分钟。
           </p>
         </details>
+        <p className="muted" style={{ fontSize: 12, marginTop: 10 }}>
+          手工增删不做调拨明细，请进入 <Link to="/plan/no-transfer">不做调拨清单</Link>。
+        </p>
       </Panel>
     </div>
+    </>
   );
 }

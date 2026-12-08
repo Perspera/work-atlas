@@ -5,6 +5,7 @@ import { Empty, Kpi, KpiBand, Loading, PageHead, Panel } from "../../../componen
 import { api } from "../../../lib/api";
 import { num, pct } from "../../../lib/format";
 import { hasPerm, useApp } from "../../../lib/store";
+import PlanTabs from "../PlanTabs";
 import { errText } from "../shared";
 
 const METHODS: Record<string, string> = {
@@ -111,6 +112,7 @@ export default function ForecastPage() {
           {run.isPending ? "计算中…" : "生成预测与安全库存"}
         </button>
       </PageHead>
+      <PlanTabs />
 
       <Panel>
         <div className="form-row">

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { Empty, Loading, Panel, Seg } from "../../components/ui";
+import { Empty, Loading, PageHead, Panel, Seg } from "../../components/ui";
 import { api, download } from "../../lib/api";
 import { num } from "../../lib/format";
 import { hasPerm, useApp } from "../../lib/store";
 import { errText } from "./shared";
+import PlanTabs from "./PlanTabs";
 
 const PAGE_SIZE = 100;
 
@@ -90,7 +91,13 @@ export default function NoTransferPage() {
   };
 
   return (
-    <Panel
+    <>
+      <PageHead
+        title="不做调拨清单"
+        sub="自动派生自供应信息/价格销售状态；手工条目可增删，自动条目可排除或恢复。"
+      />
+      <PlanTabs />
+      <Panel
       title="清单明细"
       sub={`手工 ${num(list.data?.manual_count)} 条 · 自动派生 ${num(list.data?.derived_count)} 条 · 已排除 ${num(list.data?.hidden_count)} 条`}
       actions={
@@ -227,5 +234,6 @@ export default function NoTransferPage() {
         </button>
       </div>
     </Panel>
+    </>
   );
 }

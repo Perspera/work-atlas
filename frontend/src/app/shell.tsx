@@ -11,7 +11,6 @@ import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
 
 const LABOR_COLLAPSED_KEY = "nav-labor-collapsed";
-const PLAN_COLLAPSED_KEY = "nav-plan-collapsed";
 
 interface AlertRow {
   id: number;
@@ -135,7 +134,6 @@ export function Shell() {
       return true;
     }
   });
-  const [planOpen, setPlanOpen] = useState(() => location.pathname.startsWith("/plan"));
   const [dateOpen, setDateOpen] = useState(false);
   const [dateMonth, setDateMonth] = useState("");
   const [dateAnchor, setDateAnchor] = useState<{ left: number; top: number } | null>(null);
@@ -162,17 +160,6 @@ export function Shell() {
       // 忽略隐私模式下 sessionStorage 不可用
     }
     setLaborOpen(true);
-  }, [location.pathname]);
-
-  // 进入分仓调拨计划时自动展开；用户手动收起后本次会话保持收起。
-  useEffect(() => {
-    if (!location.pathname.startsWith("/plan")) return;
-    try {
-      if (sessionStorage.getItem(PLAN_COLLAPSED_KEY) === "1") return;
-    } catch {
-      // 忽略隐私模式下 sessionStorage 不可用
-    }
-    setPlanOpen(true);
   }, [location.pathname]);
 
   useEffect(() => {
@@ -251,7 +238,6 @@ export function Shell() {
 
   const groups = navGroups(PAGES.filter((page) => hasPerm(me, page.perm)));
 
-  const planActive = location.pathname.startsWith("/plan");
   const laborActive = location.pathname === "/labor";
   const laborTabParam = new URLSearchParams(location.search).get("tab") || "live";
   const laborTab = LABOR_TABS.some((item) => item.key === laborTabParam) ? laborTabParam : "live";
@@ -269,19 +255,6 @@ export function Shell() {
       return next;
     });
   };
-  const togglePlan = () => {
-    setPlanOpen((open) => {
-      const next = !open;
-      try {
-        if (next) sessionStorage.removeItem(PLAN_COLLAPSED_KEY);
-        else sessionStorage.setItem(PLAN_COLLAPSED_KEY, "1");
-      } catch {
-        // 忽略隐私模式下 sessionStorage 不可用
-      }
-      return next;
-    });
-  };
-
   return (
     <>
       <div className="app">
@@ -326,44 +299,14 @@ export function Shell() {
                         </div>
                       )}
                     </div>
-                  ) : page.key === "plan" ? (
-                    <div key={page.key} className={`nav-plan${planOpen ? " open" : ""}`}>
-                      <button
-                        type="button"
-                        className={`nav-parent${planActive && !planOpen ? " on" : ""}`}
-                        aria-expanded={planOpen}
-                        aria-controls="nav-plan-subs"
-                        onClick={togglePlan}
-                      >
-                        <span className="nav-parent-label">{page.title}</span>
-                        <span className="nav-caret" aria-hidden="true">
-                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                            strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M4 6.5 8 10.5l4-4" />
-                          </svg>
-                        </span>
-                      </button>
-                      {planOpen && (
-                        <div className="nav-subs nav-plan-subs" id="nav-plan-subs">
-                          {(page.children || [])
-                            .filter((childGroup) => !childGroup.perm || hasPerm(me, childGroup.perm))
-                            .map((childGroup) => (
-                              <div key={childGroup.key} className="nav-subgroup">
-                                <div className="nav-subhead">{childGroup.title}</div>
-                                {childGroup.children
-                                  .filter((child) => !child.perm || hasPerm(me, child.perm))
-                                  .map((child) => (
-                                    <NavLink key={child.key} to={child.path} end={child.end}>
-                                      {child.title}
-                                    </NavLink>
-                                  ))}
-                              </div>
-                            ))}
-                        </div>
-                      )}
-                    </div>
                   ) : (
-                    <NavLink key={page.key} to={`/${page.key}`} className={({ isActive }) => (isActive ? "active" : "")}>
+                    <NavLink
+                      key={page.key}
+                      to={page.path || `/${page.key}`}
+                      className={({ isActive }) =>
+                        isActive && !(page.key === "plan" && location.pathname.startsWith("/plan/v2")) ? "active" : ""
+                      }
+                    >
                       <span>{page.title}</span>
                       {page.note && <span className="nav-note">{page.note}</span>}
                     </NavLink>
@@ -558,7 +501,7 @@ export function Shell() {
             </div>
           </div>
 
-          <div className="page">
+          <div className={`page${location.pathname.startsWith("/plan") ? " page-wide" : ""}`}>
             <Outlet />
           </div>
         </div>
