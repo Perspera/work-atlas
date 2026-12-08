@@ -350,6 +350,16 @@ function ReviewSection({ run, quality }: { run: any; quality: any[] }) {
               <tr><th>创建备注</th><td>{run.note || "—"}</td></tr>
             </tbody>
           </table>
+          <div className="plan-section-title" style={{ marginTop: 12 }}>数据源基线</div>
+          <ul className="plan-checks">
+            {(run.sources || []).map((source: any) => (
+              <li key={`${source.kind}-${source.uploaded_at}`} className="ok">
+                <span className="plan-check-mark">✓</span>
+                <span>{source.label || source.kind}：{source.filename || "—"}（{source.uploaded_at || "—"}）</span>
+              </li>
+            ))}
+            {!(run.sources || []).length && <li className="warn"><span className="plan-check-mark">!</span><span>没有源文件记录</span></li>}
+          </ul>
         </div>
       </div>
 
