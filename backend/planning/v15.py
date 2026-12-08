@@ -25,7 +25,7 @@ LINE_COLUMNS = [
     "j6_avg", "current_est",
     "forecast_demand", "safety_stock", "target_stock",
     "forecast_method", "forecast_wape", "demand_class",
-    "alloc_priority", "dc_source", "network_gap",
+    "alloc_priority", "dc_source", "network_gap", "reason_code",
 ]
 
 
@@ -170,6 +170,22 @@ def compute_run(conn, run, config, progress=None):
         aa = 0.0
         if not (l_count < 2 or ag or price <= 0 or (monthly[-2] + monthly[-1]) <= 0 or fqty <= 0):
             aa = engine.ceil_div(gap, pack)
+        if aa > 0:
+            reason_code = ""
+        elif ag:
+            reason_code = "NO_TRANSFER"
+        elif l_count < 2:
+            reason_code = "LOW_FREQ"
+        elif price <= 0:
+            reason_code = "NO_PRICE"
+        elif (monthly[-2] + monthly[-1]) <= 0:
+            reason_code = "NO_DEMAND"
+        elif fqty <= 0:
+            reason_code = "NO_FORECAST"
+        elif gap <= 0:
+            reason_code = "STOCK_COVER"
+        else:
+            reason_code = "OTHER"
         ab = aa
         ad = ab / pack if pack > 0 else 0.0
         ae = vol
@@ -189,7 +205,7 @@ def compute_run(conn, run, config, progress=None):
             target, 0.0, aa, ab, pack, ad, ae, af, ag, prev, ai, aj, price, al, am, an,
             j6, current_est, fqty, ss, target,
             f.get("method") or "", f.get("wape"), f.get("demand_class") or "",
-            0.0, "", gap,
+            0.0, "", gap, reason_code,
         ))
     engine._progress(progress, 88, "写入 %d 个零件" % len(lines))
     with db.transaction(conn):

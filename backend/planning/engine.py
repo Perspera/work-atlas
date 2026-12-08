@@ -538,11 +538,25 @@ def compute_run(conn, run, config, progress=None):
         if q < 0 or o < 0 or p < 0:
             quality["negative_stock"] += 1
 
+        gap = y - q - u - v + w
         if l_count < 2 or ag or ak == 0 or (m[-2] + m[-1] if len(m) >= 2 else 0) == 0:
             aa = 0.0
         else:
-            gap = y - q - u - v + w
             aa = 0.0 if gap <= 0 else ceil_div(gap, ac)
+        if aa > 0:
+            reason_code = ""
+        elif ag:
+            reason_code = "NO_TRANSFER"
+        elif l_count < 2:
+            reason_code = "LOW_FREQ"
+        elif ak == 0:
+            reason_code = "NO_PRICE"
+        elif (m[-2] + m[-1] if len(m) >= 2 else 0) == 0:
+            reason_code = "NO_DEMAND"
+        elif gap <= 0:
+            reason_code = "STOCK_COVER"
+        else:
+            reason_code = "OTHER"
         ab = aa
         ad = (ab / ac) if ac > 0 else 0.0
         ae = float(item.get("volume") or 0)
@@ -561,7 +575,7 @@ def compute_run(conn, run, config, progress=None):
         lines.append((
             run_id, code, name, *m, i_order, j, k, l_count, nat_count, nat_qty,
             o, p, q, r, s, t, u, v, w, x, y, z, aa, ab, ac, ad, ae, af, ag, old, ai,
-            aj, ak, al, am, an, j6, current_est, db.now_str(),
+            aj, ak, al, am, an, j6, current_est, reason_code, db.now_str(),
         ))
         if aa > 0:
             suggest_parts += 1
@@ -576,8 +590,8 @@ def compute_run(conn, run, config, progress=None):
         "u_intransit, v_bo, w_dealer, x_months, y_std, z_std, aa_suggest, ab_final, "
         "ac_pack, ad_cartons, ae_volume, af_volume_total, ag_no_transfer, ah_prev, "
         "ai_prev_stock, aj_prev_count, ak_price, al_gap, am_avg, an_amount, "
-        "j6_avg, current_est, updated_at"
-        ") VALUES(" + ",".join("?" * 44) + ")"
+        "j6_avg, current_est, reason_code, updated_at"
+        ") VALUES(" + ",".join("?" * 45) + ")"
     )
     quality_rows = []
     if quality["missing_master"]:

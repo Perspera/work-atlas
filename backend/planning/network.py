@@ -176,6 +176,22 @@ def compute_run(conn, run, config, progress=None):
                     (row["monthly"][-2] + row["monthly"][-1]) <= 0 or row["fqty"] <= 0):
                 aa = int(alloc)
             ab = int(aa)
+            if aa > 0:
+                reason_code = ""
+            elif ag:
+                reason_code = "NO_TRANSFER"
+            elif l_count < 2:
+                reason_code = "LOW_FREQ"
+            elif price <= 0:
+                reason_code = "NO_PRICE"
+            elif (row["monthly"][-2] + row["monthly"][-1]) <= 0:
+                reason_code = "NO_DEMAND"
+            elif row["fqty"] <= 0:
+                reason_code = "NO_FORECAST"
+            elif row["gap"] <= 0:
+                reason_code = "STOCK_COVER"
+            else:
+                reason_code = "OTHER"
             ad = ab / pack if pack > 0 else 0.0
             af = (min(sum(dc.values()), ab) / pack * vol) if pack > 0 else 0.0
             an = price * ab / 10000.0
@@ -195,7 +211,7 @@ def compute_run(conn, run, config, progress=None):
                 price, engine.round_up(row["target"] - row["q"]), j6,
                 an, j6, 0.0, row["fqty"], row["safe"]["ss"], row["target"],
                 row["f"].get("method") or "", row["f"].get("wape"),
-                row["f"].get("demand_class") or "", row["coverage"], source, row["gap"],
+                row["f"].get("demand_class") or "", row["coverage"], source, row["gap"], reason_code,
             ))
     engine._progress(progress, 90, "写入 %d 条分仓建议" % len(lines))
     with db.transaction(conn):

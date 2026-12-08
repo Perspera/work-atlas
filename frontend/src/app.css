@@ -1,0 +1,9 @@
+﻿
+/* B: 质量分组 */
+.quality-group td {
+  background: var(--panel-strong, #f5f7fa);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: .04em;
+}

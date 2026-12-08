@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS plan_line (
   z_std REAL DEFAULT 0,
   aa_suggest REAL DEFAULT 0,
   ab_final REAL DEFAULT 0,
+  reason_code TEXT DEFAULT '',
   ac_pack REAL DEFAULT 1,
   ad_cartons REAL DEFAULT 0,
   ae_volume REAL DEFAULT 0,
@@ -406,6 +407,7 @@ CREATE TABLE plan_line (
   z_std REAL DEFAULT 0,
   aa_suggest REAL DEFAULT 0,
   ab_final REAL DEFAULT 0,
+  reason_code TEXT DEFAULT '',
   ac_pack REAL DEFAULT 1,
   ad_cartons REAL DEFAULT 0,
   ae_volume REAL DEFAULT 0,
@@ -550,6 +552,7 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_run", "network_json", "TEXT")
     _ensure_column(conn, "plan_run", "reject_reason", "TEXT")
     _ensure_column(conn, "plan_run", "reject_code", "TEXT")
+    _ensure_column(conn, "plan_line", "reason_code", "TEXT")
     _ensure_column(conn, "plan_run", "submitted_hash", "TEXT")
     _ensure_column(conn, "plan_run", "approved_hash", "TEXT")
     _ensure_column(conn, "plan_run", "published_hash", "TEXT")

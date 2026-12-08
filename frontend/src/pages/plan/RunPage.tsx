@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, NavLink, useLocation, useNavigate, useParams } from "react-router-dom";
 
@@ -17,6 +17,26 @@ const QUALITY_HINT: Record<string, string> = {
   no_transfer: "已在不做调拨清单中，确认是否符合本次计划。",
   current_capped: "当月折算已封顶，核对订单池是否异常放量。",
   old_code_missing: "补“替换件管理”，确认替代前编码存在。",
+};
+
+const REASON_LABEL: Record<string, string> = {
+  NO_TRANSFER: "不调拨",
+  LOW_FREQ: "采购频次不足",
+  NO_PRICE: "无批售价",
+  NO_DEMAND: "近两月无销量",
+  NO_FORECAST: "无预测量",
+  STOCK_COVER: "库存已覆盖",
+  OTHER: "其他",
+};
+
+const QUALITY_GROUPS: Record<string, string> = {
+  missing_master: "输入数据",
+  missing_price: "输入数据",
+  old_code_missing: "输入数据",
+  negative_stock: "输入数据",
+  no_transfer: "计划口径",
+  current_capped: "计划口径",
+  current_month_partial: "计划口径",
 };
 
 const MODE_LABEL: Record<string, string> = {
@@ -359,7 +379,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
   const rows = lines.data?.rows || [];
   const headers: string[] = columns.data?.headers || [];
   const fields: string[] = columns.data?.fields || [];
-  const compactColSpan = 2 + months.length + (run.plan_version === "v2.0" ? 1 : 0) + 6 + 4 + 6 + 1;
+  const compactColSpan = 2 + months.length + (run.plan_version === "v2.0" ? 1 : 0) + 6 + 4 + 6 + 2;
   const selectedLines = rows.filter((line: any) => selected.has(Number(line.id)));
   const baseQty = Number(adjustValue) || 0;
   const targets = selectedLines.map((line: any) => ({
@@ -503,6 +523,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
                     <th className="num">总仓合计</th>
                     <th className="num">{run.plan_version === "v1.0" ? "标准库存" : "目标库存"}</th>
                     <th className="num">建议</th>
+                    <th>未建议原因</th>
                     <th className="num">最终</th>
                     <th className="num">包装</th>
                     <th className="num">金额(万)</th>
@@ -567,6 +588,9 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
                       </td>
                       <td className="num">{num(line.y_std)}</td>
                       <td className="num">{num(line.aa_suggest)}</td>
+                      <td className="muted">
+                        {line.aa_suggest > 0 ? "—" : REASON_LABEL[line.reason_code] || (line.reason_code ? line.reason_code : "—")}
+                      </td>
                       <td className="num">
                         <FinalQtyCell line={line} editable={canEdit} />
                       </td>
@@ -787,6 +811,7 @@ function QualitySection({ rows }: { rows: any[] }) {
   if (!rows.length) return <Empty title="没有数据质量提醒" hint="主数据、价格、不做调拨清单均已匹配。" />;
   const codes: string[] = view?.codes || [];
   const shown = codes.filter((code) => !q.trim() || code.toLowerCase().includes(q.trim().toLowerCase()));
+  const groups = Array.from(new Set(rows.map((row) => QUALITY_GROUPS[row.code] || "其他")));
 
   const copyAll = async () => {
     const text = codes.join("\n");
@@ -818,22 +843,31 @@ function QualitySection({ rows }: { rows: any[] }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
-              <tr key={row.id}>
-                <td>
-                  <Badge kind={row.level === "error" ? "danger" : "warn"}>{row.title || row.code}</Badge>
-                </td>
-                <td>
-                  <button className="btn small" onClick={() => { setQ(""); setView(row); }}>
-                    查看编码（{num(row.codes_total || 0)}）
-                  </button>
-                </td>
-                <td>{row.message || row.detail || "—"}</td>
-                <td>
-                  <div>{QUALITY_HINT[row.code] || "核对对应数据源。"}</div>
-                  <Link to="/plan/sources" className="plan-hint">去数据源处理 →</Link>
-                </td>
-              </tr>
+            {groups.map((group) => (
+              <Fragment key={group}>
+                <tr className="quality-group">
+                  <td colSpan={4}>{group}</td>
+                </tr>
+                {rows
+                  .filter((row) => (QUALITY_GROUPS[row.code] || "其他") === group)
+                  .map((row) => (
+                    <tr key={row.id}>
+                      <td>
+                        <Badge kind={row.level === "error" ? "danger" : "warn"}>{row.title || row.code}</Badge>
+                      </td>
+                      <td>
+                        <button className="btn small" onClick={() => { setQ(""); setView(row); }}>
+                          查看编码（{num(row.codes_total || 0)}）
+                        </button>
+                      </td>
+                      <td>{row.message || row.detail || "—"}</td>
+                      <td>
+                        <div>{QUALITY_HINT[row.code] || "核对对应数据源。"}</div>
+                        <Link to="/plan/sources" className="plan-hint">去数据源处理 →</Link>
+                      </td>
+                    </tr>
+                  ))}
+              </Fragment>
             ))}
           </tbody>
         </table>
