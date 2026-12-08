@@ -91,7 +91,7 @@ export default function NoTransferPage() {
 
   return (
     <Panel
-      title="不做调拨清单"
+      title="清单明细"
       sub={`手工 ${num(list.data?.manual_count)} 条 · 自动派生 ${num(list.data?.derived_count)} 条 · 已排除 ${num(list.data?.hidden_count)} 条`}
       actions={
         <>

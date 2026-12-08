@@ -33,10 +33,11 @@ export default function PlanModule() {
   const location = useLocation();
   const isV2 = location.pathname.startsWith("/plan/v2");
   const isForecast = location.pathname === "/plan/forecast" || location.pathname === "/plan/forecast/";
+  const isRun = location.pathname.startsWith("/plan/runs/");
 
   return (
     <div className="plan-main">
-      {!isV2 && !isForecast && (
+      {!isV2 && !isForecast && !isRun && (
         <PageHead
           title={pageTitle(location.pathname)}
           sub="V1 计划：批次、预测、数据源、不做调拨与参数。"

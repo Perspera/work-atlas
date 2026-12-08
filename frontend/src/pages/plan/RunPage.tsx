@@ -10,6 +10,15 @@ import { errText, statusBadge } from "./shared";
 
 type Section = "lines" | "quality" | "overrides";
 
+const QUALITY_HINT: Record<string, string> = {
+  missing_master: "补“仓储备件主数据”，确认零件编码存在。",
+  missing_price: "补“销售价格表”，确认零件有批售价、销售状态不是“是”。",
+  negative_stock: "核对“供应链库存”，可用数不能为负。",
+  no_transfer: "已在不做调拨清单中，确认是否符合本次计划。",
+  current_capped: "当月折算已封顶，核对订单池是否异常放量。",
+  old_code_missing: "补“替换件管理”，确认替代前编码存在。",
+};
+
 const MODE_LABEL: Record<string, string> = {
   blend_current: "六月加权 + 当月折算（默认）",
   complete_months: "只看完整月份（6-11月）",
@@ -538,6 +547,7 @@ function QualitySection({ rows }: { rows: any[] }) {
               <th>类型</th>
               <th>查看</th>
               <th>说明</th>
+              <th>处理建议</th>
             </tr>
           </thead>
           <tbody>
@@ -552,6 +562,10 @@ function QualitySection({ rows }: { rows: any[] }) {
                   </button>
                 </td>
                 <td>{row.message || row.detail || "—"}</td>
+                <td>
+                  <div>{QUALITY_HINT[row.code] || "核对对应数据源。"}</div>
+                  <Link to="/plan/sources" className="plan-hint">去数据源处理 →</Link>
+                </td>
               </tr>
             ))}
           </tbody>

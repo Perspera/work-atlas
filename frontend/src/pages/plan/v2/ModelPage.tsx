@@ -7,6 +7,14 @@ import { num, pct } from "../../../lib/format";
 import { hasPerm, useApp } from "../../../lib/store";
 import { errText } from "../shared";
 
+function metricsOf(raw: unknown): any {
+  try {
+    return raw ? JSON.parse(String(raw)) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function ModelPage() {
   const toast = useApp((state) => state.toast);
   const me = useApp((state) => state.me);
@@ -36,6 +44,7 @@ export default function ModelPage() {
   const data = status.data || {};
   const models = data.models || [];
   const active = data.active;
+  const activeMetrics = metricsOf(active?.metrics_json);
 
   return (
     <>
@@ -55,7 +64,7 @@ export default function ModelPage() {
         <Kpi label="当前模型" value={active ? active.name : "—"} sub={active ? active.version : "回退统计预测"} />
         <Kpi
           label="回测 WAPE"
-          value={active?.metrics_json ? pct(JSON.parse(active.metrics_json).wape, 1) : "—"}
+          value={activeMetrics.wape == null ? "—" : pct(activeMetrics.wape, 1)}
           sub="启用模型最近一次"
         />
       </KpiBand>

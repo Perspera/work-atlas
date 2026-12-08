@@ -61,7 +61,7 @@ export const PAGES: PageDef[] = [
         perm: "page.plan.v2",
         children: [
           { key: "v2-overview", title: "网络总览", path: "/plan/v2", end: true },
-          { key: "v2-runs", title: "多仓计划", path: "/plan/v2/runs" },
+          { key: "v2-runs", title: "计划批次", path: "/plan/v2/runs" },
           { key: "v2-model", title: "模型与回测", path: "/plan/v2/model" },
           { key: "v2-params", title: "参数", path: "/plan/v2/params" },
         ],

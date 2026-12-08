@@ -25,7 +25,7 @@ export default function NetworkPage() {
 
   return (
     <>
-      <PageHead title="V2.0 多仓网络计划" sub="3 个总仓 → 10 个分仓，按覆盖率优先级分配；不做分仓间调拨，不回写 PMS/ERP。" />
+      <PageHead title="网络总览" sub="3 个总仓 → 10 个分仓，按覆盖率优先级分配；不做分仓间调拨，不回写 PMS/ERP。" />
       <KpiBand cols={4}>
         <Kpi label="最新批次" value={latest ? `${latest.period}` : "—"} sub={latest ? `${latest.warehouse} · ${latest.status}` : "还没有 V2.0 批次"} />
         <Kpi label="分仓行数" value={num(summary.lines || latest?.counts?.lines)} sub="每仓每零件一行" />
