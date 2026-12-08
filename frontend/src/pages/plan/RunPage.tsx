@@ -143,6 +143,14 @@ export default function RunPage({ section }: { section: Section }) {
         </Badge>
       </div>
 
+      {["v1.5", "v2.0"].includes(data.plan_version) && (
+        <div className="plan-warn" style={{ marginBottom: 12 }}>
+          <strong>预测绑定：</strong>本批次的目标库存/安全库存来自 {data.period} 的“预测与安全库存”。
+          <Link to="/plan/forecast" style={{ marginLeft: 6 }}>查看预测</Link>
+          ；预测重算后请重新计算本批次。
+        </div>
+      )}
+
       <div className="plan-run-head">
         <div>
           <h2 className="plan-run-title">

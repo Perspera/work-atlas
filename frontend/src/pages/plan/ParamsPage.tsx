@@ -78,6 +78,31 @@ const FIELDS: {
   { key: "keep_sources", label: "保留源文件天数", hint: "默认 90。", type: "number", step: "1" },
 ];
 
+const RULES: Record<string, [number, number, string]> = {
+  current_weight: [0, 0.5, "当月权重需在 0～0.5"],
+  current_cap_ratio: [1, 3, "当月折算封顶需在 1～3"],
+  service_level: [0.5, 0.99, "服务水平需在 0.5～0.99"],
+  lead_time_days: [1, 180, "提前期需在 1～180 天"],
+  review_period_days: [0, 90, "复核周期需在 0～90 天"],
+  min_safety_days: [0, 30, "最小安全库存天数需在 0～30"],
+  forecast_window_months: [3, 36, "预测回看月数需在 3～36"],
+  min_history_months: [1, 24, "最少历史月数需在 1～24"],
+  outlier_winsor_pct: [0.5, 0.999, "缩尾分位需在 0.5～0.999"],
+  max_transfer_ratio: [1, 3, "单次调拨上限倍数需在 1～3"],
+  dc_reserve_ratio: [0, 0.5, "总仓留存比例需在 0～0.5"],
+  keep_runs: [1, 120, "保留批次数需在 1～120"],
+  keep_sources: [7, 365, "保留源文件天数需在 7～365"],
+};
+
+function paramError(key: string, value: string | undefined): string {
+  const rule = RULES[key];
+  if (!rule) return "";
+  if (value === undefined || value === "" || Number.isNaN(Number(value))) return "请输入数字";
+  const number = Number(value);
+  if (number < rule[0] || number > rule[1]) return rule[2];
+  return "";
+}
+
 export default function ParamsPage() {
   const toast = useApp((state) => state.toast);
   const me = useApp((state) => state.me);
@@ -99,6 +124,11 @@ export default function ParamsPage() {
   useEffect(() => {
     if (params.data) setDraft({ ...params.data.values });
   }, [params.data]);
+
+  const errors = Object.fromEntries(
+    FIELDS.map((field) => [field.key, paramError(field.key, draft[field.key])]).filter(([, text]) => Boolean(text)),
+  );
+  const invalid = Object.keys(errors).length > 0;
 
   const save = useMutation({
     mutationFn: () =>
@@ -124,6 +154,9 @@ export default function ParamsPage() {
         sub="全局默认 + 分仓覆盖；保存后对新计算生效，已完成批次不自动变化。"
       />
       {!inV2 && <PlanTabs />}
+      {invalid && (
+        <div className="plan-warn">有参数超出允许范围，请按字段下方提示修正后再保存。</div>
+      )}
       <Panel
       title="计划参数"
       sub="保存后对新计算生效；已完成的计划批次不会自动变化。"
@@ -132,7 +165,7 @@ export default function ParamsPage() {
           <button className="btn" disabled={!canEdit} onClick={() => setDraft({ ...(params.data?.values || {}) })}>
             还原
           </button>
-          <button className="btn btn-primary" disabled={!canEdit || save.isPending} onClick={() => save.mutate()}>
+          <button className="btn btn-primary" disabled={!canEdit || invalid || save.isPending} onClick={() => save.mutate()}>
             {save.isPending ? "保存中…" : "保存参数"}
           </button>
         </>
@@ -185,6 +218,7 @@ export default function ParamsPage() {
               />
             )}
             {field.hint && <div className="plan-hint">{field.hint}</div>}
+            {errors[field.key] && <div className="plan-field-error">{errors[field.key]}</div>}
           </div>
         ))}
       </div>
