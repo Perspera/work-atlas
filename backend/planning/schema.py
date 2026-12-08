@@ -8,7 +8,7 @@ import json
 
 from backend.core import db
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 #: 参与计划的仓库（分仓 + 总仓）。code 与源文件里的仓库名保持一致。
 WAREHOUSES = [
@@ -93,6 +93,8 @@ CREATE TABLE IF NOT EXISTS plan_run (
   network_json TEXT,
   source_mode TEXT NOT NULL DEFAULT 'new',
   note TEXT,
+  reject_reason TEXT,
+  reject_code TEXT,
   summary_json TEXT,
   error TEXT,
   progress INTEGER DEFAULT 0,
@@ -490,6 +492,8 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_run", "strategy", "TEXT")
     _ensure_column(conn, "plan_run", "model_id", "INTEGER")
     _ensure_column(conn, "plan_run", "network_json", "TEXT")
+    _ensure_column(conn, "plan_run", "reject_reason", "TEXT")
+    _ensure_column(conn, "plan_run", "reject_code", "TEXT")
     _ensure_column(conn, "plan_line", "j6_avg", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_line", "current_est", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_model", "activated_at", "TEXT")

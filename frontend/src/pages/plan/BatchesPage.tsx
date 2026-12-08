@@ -130,7 +130,14 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5"] }: { versions?
                     </td>
                     <td>{run.warehouse}</td>
                     <td>{run.plan_version || "v1.0"}</td>
-                    <td>{statusBadge(run.status)}</td>
+                    <td>
+                      {statusBadge(run.status)}
+                      {run.error ? (
+                        <div className="muted plan-run-error" title={String(run.error)}>
+                          {run.error}
+                        </div>
+                      ) : null}
+                    </td>
                     <td className="num">{num(run.counts?.suggest_parts)}</td>
                     <td className="num">{num(run.counts?.suggest_qty)}</td>
                     <td className="num">{num(run.counts?.suggest_volume, 2)}</td>

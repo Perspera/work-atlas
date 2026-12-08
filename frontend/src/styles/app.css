@@ -1092,3 +1092,9 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 .plan-history-more { margin-top: 8px; }
 .plan-history-more summary { cursor: pointer; color: var(--muted); font-size: 12px; }
 .plan-history-more .plan-history { margin-top: 8px; }
+
+.plan-run-error {
+  margin-top: 4px; max-width: 220px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; font-size: 11px;
+}
+.plan-review { padding: 4px 4px 8px; }

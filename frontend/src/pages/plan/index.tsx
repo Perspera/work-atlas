@@ -23,7 +23,7 @@ function pageTitle(pathname: string) {
   return TITLES[pathname] || "分仓调拨计划";
 }
 
-function V15RunRedirect({ section }: { section?: "quality" | "overrides" }) {
+function V15RunRedirect({ section }: { section?: "quality" | "overrides" | "review" }) {
   const { runId } = useParams();
   return <Navigate to={`/plan/runs/${runId}${section ? `/${section}` : ""}`} replace />;
 }
@@ -59,6 +59,7 @@ export default function PlanModule() {
         <Route path="v15/runs/:runId" element={<V15RunRedirect />} />
         <Route path="v15/runs/:runId/quality" element={<V15RunRedirect section="quality" />} />
         <Route path="v15/runs/:runId/overrides" element={<V15RunRedirect section="overrides" />} />
+        <Route path="v15/runs/:runId/review" element={<V15RunRedirect section="review" />} />
 
         <Route path="v2" element={<NetworkPage />} />
         <Route path="v2/runs" element={<BatchesPage versions={["v2.0"]} />} />
@@ -67,6 +68,7 @@ export default function PlanModule() {
         <Route path="v2/runs/:runId" element={<RunPage section="lines" />} />
         <Route path="v2/runs/:runId/quality" element={<RunPage section="quality" />} />
         <Route path="v2/runs/:runId/overrides" element={<RunPage section="overrides" />} />
+        <Route path="v2/runs/:runId/review" element={<RunPage section="review" />} />
 
         <Route index element={<BatchesPage versions={["v1.0", "v1.5"]} />} />
         <Route path="sources" element={<SourcesPage />} />
@@ -75,6 +77,7 @@ export default function PlanModule() {
         <Route path="runs/:runId" element={<RunPage section="lines" />} />
         <Route path="runs/:runId/quality" element={<RunPage section="quality" />} />
         <Route path="runs/:runId/overrides" element={<RunPage section="overrides" />} />
+        <Route path="runs/:runId/review" element={<RunPage section="review" />} />
         <Route path="*" element={<Navigate to="/plan" replace />} />
       </Routes>
     </div>

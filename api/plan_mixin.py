@@ -255,7 +255,10 @@ class PlanMixin:
         body = self.read_json()
         try:
             run = repo.reject(
-                self.conn, _int(match.group(1)), self.user, body.get("note") or "", self.client_ip()
+                self.conn, _int(match.group(1)), self.user,
+                body.get("reason") or body.get("note") or "",
+                body.get("code") or "",
+                self.client_ip(),
             )
         except ValueError as exc:
             raise ApiError(400, str(exc))

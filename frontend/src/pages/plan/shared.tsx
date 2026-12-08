@@ -17,7 +17,7 @@ export const KIND_LABEL: Record<string, string> = Object.fromEntries(
 export const STATUS: Record<string, { label: string; kind: string }> = {
   draft: { label: "草稿", kind: "muted" },
   computing: { label: "计算中", kind: "warn" },
-  ready: { label: "待审核", kind: "info" },
+  ready: { label: "待提交", kind: "info" },
   reviewing: { label: "审核中", kind: "warn" },
   approved: { label: "已通过", kind: "ok" },
   published: { label: "已发布", kind: "pick" },

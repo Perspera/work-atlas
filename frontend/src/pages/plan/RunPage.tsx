@@ -8,7 +8,7 @@ import { money, num } from "../../lib/format";
 import { hasPerm, useApp } from "../../lib/store";
 import { errText, statusBadge } from "./shared";
 
-type Section = "lines" | "quality" | "overrides";
+type Section = "lines" | "quality" | "overrides" | "review";
 
 const QUALITY_HINT: Record<string, string> = {
   missing_master: "补“仓储备件主数据”，确认零件编码存在。",
@@ -61,8 +61,8 @@ export default function RunPage({ section }: { section: Section }) {
   const quality = data.quality || [];
   const status = String(data.status || "");
   const busy = action.isPending;
-  const canEdit =
-    hasPerm(me, "action.plan.override") && (status === "ready" || status === "reviewing");
+  const canEdit = hasPerm(me, "action.plan.override") && status === "ready";
+  const canSubmit = hasPerm(me, "action.plan.review") && status === "ready";
   const canRun = hasPerm(me, "action.plan.run");
   const canReview = hasPerm(me, "action.plan.review");
   const canPublish = hasPerm(me, "action.plan.publish");
@@ -128,7 +128,7 @@ export default function RunPage({ section }: { section: Section }) {
               {status === "draft" ? "开始计算" : "重新计算"}
             </button>
           )}
-          {canEdit && status === "ready" && (
+          {canSubmit && (
             <button className="btn" disabled={busy} onClick={submit}>
               提交审核
             </button>
@@ -176,7 +176,17 @@ export default function RunPage({ section }: { section: Section }) {
         </div>
       )}
       {status === "failed" && (
-        <div className="plan-error">计算失败：{data.progress_message || "请查看服务日志后重试"}</div>
+        <div className="plan-error">计算失败：{data.error || data.progress_message || "请查看服务日志后重试"}</div>
+      )}
+      {status === "ready" && data.reject_reason && (
+        <div className="plan-warn">
+          <strong>上次驳回：</strong>
+          {data.reject_reason}
+          {data.reject_code ? `（${data.reject_code}）` : ""}
+          {data.reviewed_by_name ? ` · ${data.reviewed_by_name}` : ""}
+          {data.reviewed_at ? ` · ${data.reviewed_at}` : ""}
+          。修改后重新提交审核。
+        </div>
       )}
       {summary.demand_mode && (
         <div className="plan-note">
@@ -201,12 +211,45 @@ export default function RunPage({ section }: { section: Section }) {
           </NavLink>
           <NavLink to={`${base}/quality`}>数据质量</NavLink>
           <NavLink to={`${base}/overrides`}>调整记录</NavLink>
+          <NavLink to={`${base}/review`}>审核记录</NavLink>
         </nav>
         {section === "lines" && <LinesSection run={data} canEdit={canEdit} />}
         {section === "quality" && <QualitySection rows={quality} />}
         {section === "overrides" && <OverridesSection runId={id} />}
+        {section === "review" && <ReviewSection run={data} />}
       </Panel>
     </>
+  );
+}
+
+function ReviewSection({ run }: { run: any }) {
+  const counts = run.counts || {};
+  return (
+    <div className="plan-review">
+      <div className="plan-note">
+        提交：{run.submitted_at || "—"}；审核：{run.reviewed_at || "—"}
+        {run.reviewed_by_name ? `（${run.reviewed_by_name}）` : ""}；发布：
+        {run.published_at || "—"}
+        {run.published_by_name ? `（${run.published_by_name}）` : ""}。
+      </div>
+      {run.reject_reason ? (
+        <div className="plan-warn">
+          <strong>驳回原因：</strong>
+          {run.reject_reason}
+          {run.reject_code ? `（${run.reject_code}）` : ""}
+        </div>
+      ) : (
+        <div className="muted">当前没有驳回记录。</div>
+      )}
+      <table className="tbl" style={{ marginTop: 12 }}>
+        <tbody>
+          <tr><th>人工调整</th><td>{num(counts.overrides)} 行</td></tr>
+          <tr><th>建议零件</th><td>{num(counts.suggest_parts)} 个</td></tr>
+          <tr><th>创建备注</th><td>{run.note || "—"}</td></tr>
+          <tr><th>计算错误</th><td>{run.error || "—"}</td></tr>
+        </tbody>
+      </table>
+    </div>
   );
 }
 

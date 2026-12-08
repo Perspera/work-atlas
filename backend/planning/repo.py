@@ -12,7 +12,7 @@ from backend.planning import engine, sources
 from backend.planning.schema import PARAM_DEFAULTS, summary_json
 
 STATUSES = ("draft", "computing", "ready", "reviewing", "approved", "published", "archived", "failed")
-EDITABLE = ("ready", "reviewing")
+EDITABLE = ("ready",)
 PERIOD_RE = re.compile(r"^20\d{2}-(0[1-9]|1[0-2])$")
 PARAM_KEYS = set(PARAM_DEFAULTS)
 
@@ -141,7 +141,7 @@ def get_lines(conn, run_id, q="", only_suggest=False, page=1, page_size=50, ware
         where.append("warehouse=?")
         args.append(warehouse)
     if only_suggest:
-        where.append("aa_suggest>0")
+        where.append("ab_final>0")
     clause = " AND ".join(where)
     total = conn.execute("SELECT COUNT(*) FROM plan_line WHERE " + clause, args).fetchone()[0]
     rows = [
@@ -275,20 +275,23 @@ def approve(conn, run_id, user, ip=""):
     return get_run(conn, run_id)
 
 
-def reject(conn, run_id, user, note="", ip=""):
+def reject(conn, run_id, user, reason="", code="", ip=""):
     run = get_run(conn, run_id)
     if not run or run["status"] != "reviewing":
         raise ValueError("只有“审核中”的计划可以驳回")
     stamp = db.now_str()
-    note = str(note or "").strip()
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("驳回必须填写原因")
+    code = str(code or "").strip()[:40]
     with db.transaction(conn):
         conn.execute(
             "UPDATE plan_run SET status='ready', reviewed_at=?, reviewed_by=?, "
-            "reviewed_by_name=?, note=? WHERE id=?",
-            (stamp, _uid(user), _uname(user),
-             ("驳回：%s" % note) if note else (run.get("note") or ""), run_id),
+            "reviewed_by_name=?, reject_reason=?, reject_code=? WHERE id=?",
+            (stamp, _uid(user), _uname(user), reason, code, run_id),
         )
-    db.audit(conn, user, ip, "plan.run.reject", str(run_id), note)
+    db.audit(conn, user, ip, "plan.run.reject", str(run_id),
+             ("[%s] %s" % (code, reason)) if code else reason)
     return get_run(conn, run_id)
 
 
