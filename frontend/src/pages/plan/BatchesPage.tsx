@@ -187,24 +187,37 @@ function CreateRunModal({
   const now = new Date();
   const [period, setPeriod] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
   const [note, setNote] = useState("");
-  const [warehouse, setWarehouse] = useState("华南分仓");
+  const [warehouses, setWarehouses] = useState<string[]>(["华南分仓"]);
   const [selectedVersion, setSelectedVersion] = useState<PlanVersion>(versions[0] || "v1.0");
   const isV2 = selectedVersion === "v2.0";
+  const targets = isV2 ? ["ALL"] : warehouses;
+  const toggleWarehouse = (name: string) => {
+    setWarehouses((current) =>
+      current.includes(name) ? current.filter((item) => item !== name) : [...current, name],
+    );
+  };
   const create = useMutation({
-    mutationFn: () =>
-      api<any>("/api/plan/runs", {
-        method: "POST",
-        body: {
-          period,
-          warehouse: isV2 ? "ALL" : warehouse,
-          note,
-          plan_version: selectedVersion,
-          strategy: isV2 ? "coverage" : selectedVersion === "v1.5" ? "forecast" : "",
-        },
-      }),
-    onSuccess: (run) => {
-      toast("计划批次已创建，请确认源文件后计算");
-      onDone(run.id);
+    mutationFn: async () => {
+      const created: any[] = [];
+      for (const warehouse of targets) {
+        created.push(
+          await api<any>("/api/plan/runs", {
+            method: "POST",
+            body: {
+              period,
+              warehouse,
+              note,
+              plan_version: selectedVersion,
+              strategy: isV2 ? "coverage" : selectedVersion === "v1.5" ? "forecast" : "",
+            },
+          }),
+        );
+      }
+      return created;
+    },
+    onSuccess: (runs) => {
+      toast(`已创建 ${runs.length} 个计划批次，请确认源文件后计算`);
+      onDone(runs[0].id);
       onClose();
     },
     onError: (error) => toast(errText(error), "err"),
@@ -219,7 +232,7 @@ function CreateRunModal({
           <button className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn btn-primary" disabled={create.isPending} onClick={() => create.mutate()}>
+          <button className="btn btn-primary" disabled={create.isPending || targets.length === 0} onClick={() => create.mutate()}>
             {create.isPending ? "创建中…" : "创建"}
           </button>
         </>
@@ -249,13 +262,27 @@ function CreateRunModal({
         {isV2 ? (
           <input value="全部分仓（10 个）" disabled />
         ) : (
-          <select value={warehouse} onChange={(event) => setWarehouse(event.target.value)}>
-            {BRANCHES.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
+          <>
+            <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
+              <button type="button" className="btn" onClick={() => setWarehouses([...BRANCHES])}>全选</button>
+              <button type="button" className="btn" onClick={() => setWarehouses([])}>清空</button>
+            </div>
+            <div className="plan-warehouse-picks">
+              {BRANCHES.map((name) => (
+                <label key={name} className="plan-warehouse-pick">
+                  <input
+                    type="checkbox"
+                    checked={warehouses.includes(name)}
+                    onChange={() => toggleWarehouse(name)}
+                  />
+                  {name}
+                </label>
+              ))}
+            </div>
+            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+              已选 {warehouses.length} 个仓；可一次创建多个分仓批次。
+            </div>
+          </>
         )}
       </div>
       <div className="form-row">

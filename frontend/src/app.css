@@ -17,3 +17,7 @@
 
 /* C: 参数分组校验 */
 .plan-field-error { color: var(--danger, #c0392b); font-size: 12px; margin-top: 3px; }
+
+/* D: 多仓批量建单 */
+.plan-warehouse-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px; }
+.plan-warehouse-pick { display: flex; align-items: center; gap: 6px; font-size: 13px; }
