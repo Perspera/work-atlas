@@ -7,3 +7,10 @@
   font-size: 12px;
   letter-spacing: .04em;
 }
+
+/* C: 数据源就绪度 */
+.plan-readiness { display: flex; flex-direction: column; gap: 8px; }
+.plan-readiness strong { font-size: 22px; margin-right: 4px; }
+.plan-readiness-ok { color: var(--ok, #157f3d); }
+.plan-readiness-warn { color: var(--warn, #b45309); }
+.plan-readiness-list { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--muted); }

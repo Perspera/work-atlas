@@ -52,6 +52,10 @@ export default function SourcesPage() {
   const data = meta.data || {};
   const latest = data.latest || {};
   const historyFiles = Number(data.history_files || 0);
+  const requiredKinds = KINDS.filter((kind) => (data.required || []).includes(kind.key));
+  const readinessKinds = requiredKinds.length ? requiredKinds : KINDS;
+  const missing = readinessKinds.filter((kind) => !latest[kind.key]);
+  const readyCount = readinessKinds.length - missing.length;
 
   return (
     <>
@@ -60,6 +64,31 @@ export default function SourcesPage() {
         sub="ASN、库存、订单池、供应信息与价格表；历史订单池只在首次或补历史时上传。"
       />
       <PlanTabs />
+      <Panel
+        title="数据源就绪度"
+        sub="每次计划前先确认必需数据；缺项会导致包装、价格或库存口径不完整。"
+      >
+        <div className="plan-readiness">
+          <div>
+            <strong className={missing.length ? "plan-readiness-warn" : "plan-readiness-ok"}>
+              {readyCount}/{readinessKinds.length}
+            </strong>
+            <span className="muted"> 项必需数据已就绪</span>
+          </div>
+          {missing.length > 0 ? (
+            <div className="plan-readiness-list">
+              待补：{missing.map((kind) => <span className="plan-tag" key={kind.key}>{kind.label}</span>)}
+            </div>
+          ) : (
+            <div className="muted" style={{ fontSize: 12 }}>必需数据齐全，可以新建或重算计划。</div>
+          )}
+          {historyFiles === 0 && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              历史订单池还没有文件；首次计算前需要上传，或在下方确认自动目录。
+            </div>
+          )}
+        </div>
+      </Panel>
       <div className="plan-two-col">
       <Panel title="基础数据（按需更新）" sub="主数据、替换件、价格表更新后也会刷新配置；不做调拨清单会随供应信息/价格自动派生。">
         <div className="plan-source-list">
