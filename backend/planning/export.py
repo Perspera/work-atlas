@@ -15,7 +15,11 @@ HEADERS = [
     "批售价", "计划差额", "月均销量", "金额(万元)",
     "分仓", "预测月需求", "安全库存", "目标库存", "预测方法", "回测WAPE",
     "人工调整量", "调整原因", "调整人", "调整时间",
+    "未建议原因",
 ]
+
+AUDIT_HEADERS = ["审核人", "审核时间", "发布人", "发布时间"]
+AUDIT_FIELDS = ["reviewed_by_name", "reviewed_at", "published_by_name", "published_at"]
 
 FIELDS = [
     "part_code", "part_name", "m1", "m2", "m3", "m4", "m5", "m6",
@@ -27,6 +31,7 @@ FIELDS = [
     "ak_price", "al_gap", "am_avg", "an_amount",
     "warehouse", "forecast_demand", "safety_stock", "target_stock", "forecast_method", "forecast_wape",
     "override_qty", "override_reason", "override_by_name", "override_at",
+    "reason_code",
 ]
 
 
@@ -54,7 +59,7 @@ def _run_and_lines(conn, run_id, only_suggest=False):
 def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
     run, lines = _run_and_lines(conn, run_id, only_suggest)
     spec = column_spec(run["period"])
-    header = spec["headers"]
+    header = spec["headers"] + AUDIT_HEADERS
     summary = summary_json(run.get("summary_json"))
     preamble = [
         ["计划期", run["period"]],
@@ -73,7 +78,7 @@ def run_export(conn, run_id, fmt="xlsx", only_suggest=False):
     ]
     rows = []
     for line in lines:
-        rows.append([line.get(field) for field in FIELDS])
+        rows.append([line.get(field) for field in FIELDS] + [run.get(field) or "" for field in AUDIT_FIELDS])
     filename = "分仓调拨计划_%s_%s%s" % (
         run["warehouse"], run["period"], "_建议明细" if only_suggest else ""
     )
