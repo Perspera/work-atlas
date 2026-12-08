@@ -86,7 +86,7 @@ export default function ParamsPage() {
   const [scope, setScope] = useState("");
   const [draft, setDraft] = useState<Record<string, string>>({});
 
-  const meta = useQuery<{ warehouses: { code: string; name: string }[] }>({
+  const meta = useQuery<{ warehouses: { code: string; name: string; kind: string }[] }>({
     queryKey: ["plan", "meta"],
     queryFn: () => api("/api/plan/meta"),
   });
@@ -140,14 +140,14 @@ export default function ParamsPage() {
         <label>参数作用域</label>
         <select className="input" disabled={!canEdit} value={scope} onChange={(event) => setScope(event.target.value)}>
           <option value="">全局默认（所有仓库）</option>
-          {(meta.data?.warehouses || []).map((warehouse) => (
+          {(meta.data?.warehouses || []).filter((warehouse) => warehouse.kind === "branch").map((warehouse) => (
             <option key={warehouse.code} value={warehouse.code}>
               {warehouse.name}（{warehouse.code}）
             </option>
           ))}
         </select>
         <div className="plan-hint">
-          建议先配全局默认，再只对提前期/服务水平确实不同的仓做单仓覆盖。当前查看：{scope || "全局默认"}。
+          建议先配全局默认，再只对提前期/服务水平确实不同的仓做单仓覆盖。当前查看：{scope || "全局默认"}；总仓作为上级仓库，不参与参数与预测。
         </div>
       </div>
       <div className="plan-params">

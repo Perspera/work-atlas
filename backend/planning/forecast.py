@@ -356,6 +356,9 @@ def series_for(conn, warehouse, period, max_months=36):
 
 def generate(conn, period, warehouse, progress=None, source="stat"):
     """生成某仓某计划期的统计预测，写 plan_forecast / plan_backtest。"""
+    wh = conn.execute("SELECT kind FROM plan_warehouse WHERE code=?", (warehouse,)).fetchone()
+    if not wh or wh["kind"] != "branch":
+        raise ValueError("总仓不参与需求预测：%s" % warehouse)
     params = schema.effective_params(conn, warehouse)
     try:
         min_history = max(3, int(params.get("min_history_months") or 6))

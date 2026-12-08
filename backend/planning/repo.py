@@ -436,8 +436,12 @@ def _validate_param(key, value):
 
 def save_params(conn, payload, user, ip="", warehouse=""):
     warehouse = str(warehouse or "").strip()
-    if warehouse and warehouse not in {row["code"] for row in conn.execute("SELECT code FROM plan_warehouse")}:
-        raise ValueError("未知仓库：%s" % warehouse)
+    if warehouse:
+        row = conn.execute(
+            "SELECT kind FROM plan_warehouse WHERE code=?", (warehouse,)
+        ).fetchone()
+        if not row or row["kind"] != "branch":
+            raise ValueError("总仓不参与计划参数配置：%s" % warehouse)
     clean = {}
     for key, value in (payload or {}).items():
         if key in PARAM_KEYS:

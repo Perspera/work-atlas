@@ -558,6 +558,8 @@ class PlanningTest(unittest.TestCase):
         self.assertNotEqual(repo.params(self.conn, "华南分仓")["lead_time_days"], "45")
         with self.assertRaises(ValueError):
             repo.save_params(self.conn, {"lead_time_days": "45"}, self.user, warehouse="不存在仓")
+        with self.assertRaises(ValueError):
+            repo.save_params(self.conn, {"lead_time_days": "45"}, self.user, warehouse="电商总仓")
 
     def test_pack_parity(self):
         item = {"transfer_snp": 3, "wrap_snp": 2}
