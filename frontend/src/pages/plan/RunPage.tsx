@@ -379,7 +379,7 @@ function LinesSection({ run, canEdit }: { run: any; canEdit: boolean }) {
   );
   const bulk = useMutation({
     mutationFn: () =>
-      api(`/api/plan/runs/${run.id}/overrides/batch`, {
+      api(`/api/plan/runs/${run.id}/bulk-override`, {
         method: "POST",
         body: {
           items: targets.map((item: any) => ({ line_id: item.line.id, qty: item.qty })),
@@ -714,12 +714,7 @@ function FinalQtyCell({ line, editable }: { line: any; editable: boolean }) {
       setEditing(false);
       return;
     }
-    const reason = window.prompt("请输入本次调整原因（会写入调整记录）", "页面内直接调整");
-    if (reason === null) {
-      setValue(String(initial));
-      setEditing(false);
-      return;
-    }
+    const reason = "页面内直接调整";
     savingRef.current = true;
     committedRef.current = true;
     setSaving(true);
