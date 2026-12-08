@@ -277,6 +277,11 @@ function ReviewSection({ run, quality }: { run: any; quality: any[] }) {
     enabled: Boolean(run.id),
     retry: false,
   });
+  const overrideRows = useQuery<{ rows: any[] }>({
+    queryKey: ["plan", "overrides", run.id],
+    queryFn: () => api(`/api/plan/overrides?run_id=${run.id}`),
+    enabled: Boolean(run.id),
+  });
   const blockers = publishCheck.data?.blocking || [];
   const warnings = publishCheck.data?.warnings || [];
   const checks = [
@@ -360,6 +365,28 @@ function ReviewSection({ run, quality }: { run: any; quality: any[] }) {
             ))}
             {!(run.sources || []).length && <li className="warn"><span className="plan-check-mark">!</span><span>没有源文件记录</span></li>}
           </ul>
+          <div className="plan-section-title" style={{ marginTop: 12 }}>全部改量行</div>
+          {overrideRows.isLoading ? (
+            <div className="muted" style={{ fontSize: 12 }}>正在加载改量记录…</div>
+          ) : (
+            <table className="tbl">
+              <thead><tr><th>零件</th><th>仓库</th><th>调整后</th><th>原因</th><th>操作人</th></tr></thead>
+              <tbody>
+                {(overrideRows.data?.rows || []).slice(0, 10).map((row: any) => (
+                  <tr key={row.id}>
+                    <td>{row.part_code}</td>
+                    <td>{row.warehouse}</td>
+                    <td>{num(row.new_qty ?? row.qty)}</td>
+                    <td>{row.reason}</td>
+                    <td>{row.created_by_name || "—"}</td>
+                  </tr>
+                ))}
+                {!(overrideRows.data?.rows || []).length && (
+                  <tr><td colSpan={5} className="muted">没有人工改量行</td></tr>
+                )}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
 
