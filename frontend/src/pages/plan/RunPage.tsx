@@ -257,6 +257,14 @@ function ReviewSection({ run, quality }: { run: any; quality: any[] }) {
   const counts = run.counts || {};
   const summary = run.summary || {};
   const selfReview = Boolean(run.created_by_name && run.reviewed_by_name && run.created_by_name === run.reviewed_by_name);
+  const publishCheck = useQuery({
+    queryKey: ["plan", "publish-check", run.id],
+    queryFn: () => api<any>(`/api/plan/runs/${run.id}/publish-check`),
+    enabled: Boolean(run.id),
+    retry: false,
+  });
+  const blockers = publishCheck.data?.blocking || [];
+  const warnings = publishCheck.data?.warnings || [];
   const checks = [
     {
       label: "数据质量",
@@ -301,6 +309,22 @@ function ReviewSection({ run, quality }: { run: any; quality: any[] }) {
               </li>
             ))}
           </ul>
+          <div className="plan-section-title" style={{ marginTop: 14 }}>发布前校验</div>
+          {publishCheck.isLoading ? (
+            <div className="muted" style={{ fontSize: 12 }}>正在校验…</div>
+          ) : (
+            <ul className="plan-checks">
+              {blockers.map((text: string) => (
+                <li key={text} className="warn"><span className="plan-check-mark">!</span><span>{text}</span></li>
+              ))}
+              {warnings.map((text: string) => (
+                <li key={text} className="warn"><span className="plan-check-mark">·</span><span>{text}</span></li>
+              ))}
+              {!blockers.length && !warnings.length && (
+                <li className="ok"><span className="plan-check-mark">✓</span><span>发布前校验通过</span></li>
+              )}
+            </ul>
+          )}
         </div>
         <div>
           <div className="plan-section-title">流程时间线</div>

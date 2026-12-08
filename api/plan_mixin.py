@@ -274,6 +274,10 @@ class PlanMixin:
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out(run)
 
+    def api_plan_run_publish_check(self, match, _query):
+        self.require("page.plan")
+        return self.json_out(repo.publish_checks(self.conn, _int(match.group(1))))
+
     def api_plan_run_archive(self, match, _query):
         self.require("action.plan.publish")
         try:

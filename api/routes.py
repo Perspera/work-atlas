@@ -154,6 +154,7 @@ ROUTES = [
             ("POST", r"^/api/plan/runs/(\d+)/approve$", "api_plan_run_approve"),
             ("POST", r"^/api/plan/runs/(\d+)/reject$", "api_plan_run_reject"),
             ("POST", r"^/api/plan/runs/(\d+)/publish$", "api_plan_run_publish"),
+            ("GET", r"^/api/plan/runs/(\d+)/publish-check$", "api_plan_run_publish_check"),
             ("POST", r"^/api/plan/runs/(\d+)/archive$", "api_plan_run_archive"),
             ("GET", r"^/api/plan/runs/(\d+)/export$", "api_plan_run_export"),
             ("GET", r"^/api/plan/runs/(\d+)/columns$", "api_plan_run_columns"),

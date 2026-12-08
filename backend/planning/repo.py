@@ -319,13 +319,47 @@ def reject(conn, run_id, user, reason="", code="", ip=""):
     return get_run(conn, run_id)
 
 
+def publish_checks(conn, run_id):
+    """发布前硬校验：状态、内容指纹、明细为空/负数。"""
+    run = get_run(conn, run_id)
+    if not run:
+        return {"ok": False, "blocking": ["计划不存在"], "warnings": [], "line_count": 0}
+    digest, count = content_hash(conn, run_id)
+    blocking = []
+    if run["status"] != "approved":
+        blocking.append("只有“审核通过”的计划可以发布")
+    if count <= 0:
+        blocking.append("计划没有建议明细")
+    if run.get("approved_hash") and digest != run["approved_hash"]:
+        blocking.append("审核通过后有明细被改动，请重新审核")
+    negative = conn.execute(
+        "SELECT COUNT(*) FROM plan_line WHERE run_id=? AND "
+        "(COALESCE(ab_final,0)<0 OR COALESCE(aa_suggest,0)<0)",
+        (run_id,),
+    ).fetchone()[0]
+    if negative:
+        blocking.append(f"{negative} 行数量为负数")
+    warnings = []
+    if not run.get("submitted_at"):
+        warnings.append("计划没有提交审核时间")
+    if not run.get("reviewed_at"):
+        warnings.append("计划没有审核时间")
+    return {
+        "ok": not blocking,
+        "blocking": blocking,
+        "warnings": warnings,
+        "content_hash": digest,
+        "line_count": count,
+    }
+
+
 def publish(conn, run_id, user, ip=""):
     run = get_run(conn, run_id)
-    if not run or run["status"] != "approved":
-        raise ValueError("只有“审核通过”的计划可以发布")
-    digest, count = content_hash(conn, run_id)
-    if run.get("approved_hash") and digest != run["approved_hash"]:
-        raise ValueError("审核通过后有明细被改动，请重新审核")
+    checks = publish_checks(conn, run_id)
+    if checks["blocking"]:
+        raise ValueError("；".join(checks["blocking"]))
+    digest = checks["content_hash"]
+    count = checks["line_count"]
     stamp = db.now_str()
     with db.transaction(conn):
         conn.execute(
