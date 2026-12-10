@@ -43,13 +43,8 @@ def _display_width(value):
     return sum(2 if ord(ch) > 127 else 1 for ch in text)
 
 
-def xlsx_bytes(sheet_name, rows, header=None, preamble=()):
-    """生成单 sheet XLSX 字节。
-
-    ``preamble`` 为表头前的说明行（如「业务日期 / 数据来源」），``header`` 为
-    表头（加粗 + 底色 + 冻结），``rows`` 为数据行（None 写成空单元格）。
-    """
-    from openpyxl import Workbook
+def _build_sheet(ws, rows, header=None, preamble=()):
+    """在已创建的 write_only worksheet 上写入说明行 / 表头 / 数据行并设置冻结与列宽。"""
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -57,9 +52,6 @@ def xlsx_bytes(sheet_name, rows, header=None, preamble=()):
     head_fill = PatternFill("solid", fgColor="EEF1F4")
     head_font = Font(bold=True)
     center = Alignment(vertical="center")
-
-    wb = Workbook(write_only=True)
-    ws = wb.create_sheet(title=str(sheet_name or "Sheet1")[:31])
 
     def head_cell(value):
         cell = WriteOnlyCell(ws, value=value)
@@ -92,6 +84,46 @@ def xlsx_bytes(sheet_name, rows, header=None, preamble=()):
         ws.append(cells)
     for idx, width in widths.items():
         ws.column_dimensions[get_column_letter(idx)].width = min(60, max(8, width + 2))
+
+
+def xlsx_bytes(sheet_name, rows, header=None, preamble=()):
+    """生成单 sheet XLSX 字节。
+
+    ``preamble`` 为表头前的说明行（如「业务日期 / 数据来源」），``header`` 为
+    表头（加粗 + 底色 + 冻结），``rows`` 为数据行（None 写成空单元格）。
+    """
+    from openpyxl import Workbook
+
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet(title=str(sheet_name or "Sheet1")[:31])
+    _build_sheet(ws, rows, header=header, preamble=preamble)
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+def xlsx_multi_sheet(sheets):
+    """生成多 sheet XLSX 字节。
+
+    ``sheets`` 为 [(sheet_name, rows, header, preamble), ...]；sheet_name 会
+    去掉 Excel 禁止字符并截到 31 字符，同名自动加序号去重。
+    """
+    import re
+
+    from openpyxl import Workbook
+
+    wb = Workbook(write_only=True)
+    seen = set()
+    for sheet_name, rows, header, preamble in sheets:
+        base = re.sub(r"[\[\]:*?/\\]", "_", str(sheet_name or "Sheet"))[:31] or "Sheet"
+        title = base
+        index = 2
+        while title in seen:
+            title = "%s(%d)" % (base, index)
+            index += 1
+        seen.add(title)
+        ws = wb.create_sheet(title=title)
+        _build_sheet(ws, rows, header=header, preamble=preamble)
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()

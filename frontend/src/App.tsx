@@ -117,7 +117,7 @@ export default function App() {
       <Routes>
         <Route element={<Shell />}>
           <Route index element={<Navigate to="/overview" replace />} />
-          {PAGES.filter((page) => page.key !== "plan-v2").map((page) => (
+          {PAGES.map((page) => (
             <Route
               key={page.key}
               path={page.key === "plan" ? "plan/*" : page.key}

@@ -3,7 +3,6 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-do
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
-import { clock } from "../lib/format";
 import { startEventStream, useMeta } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
 import { LABOR_TABS } from "../lib/labor-tabs";
@@ -11,6 +10,7 @@ import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
 
 const LABOR_COLLAPSED_KEY = "nav-labor-collapsed";
+const PLAN_COLLAPSED_KEY = "nav-plan-collapsed";
 
 interface AlertRow {
   id: number;
@@ -119,9 +119,6 @@ export function Shell() {
   const me = useApp((state) => state.me);
   const date = useApp((state) => state.date);
   const setDate = useApp((state) => state.setDate);
-  const online = useApp((state) => state.online);
-  const lastUpdate = useApp((state) => state.lastUpdate);
-  const touch = useApp((state) => state.touch);
   const meta = useMeta();
   const navigate = useNavigate();
   const location = useLocation();
@@ -134,6 +131,14 @@ export function Shell() {
       return true;
     }
   });
+  const [planOpen, setPlanOpen] = useState(() => {
+    try {
+      return sessionStorage.getItem(PLAN_COLLAPSED_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const [navOpen, setNavOpen] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
   const [dateMonth, setDateMonth] = useState("");
   const [dateAnchor, setDateAnchor] = useState<{ left: number; top: number } | null>(null);
@@ -162,10 +167,23 @@ export function Shell() {
     setLaborOpen(true);
   }, [location.pathname]);
 
+  // 进入分仓调拨计划任一页时自动展开；用户手动收起后本次会话保持收起。
   useEffect(() => {
-    touch(clock());
-    return startEventStream();
-  }, [touch]);
+    if (!location.pathname.startsWith("/plan")) return;
+    try {
+      if (sessionStorage.getItem(PLAN_COLLAPSED_KEY) === "1") return;
+    } catch {
+      // 忽略隐私模式下 sessionStorage 不可用
+    }
+    setPlanOpen(true);
+  }, [location.pathname]);
+
+  // 抽屉：路由变化后自动收起
+  useEffect(() => {
+    setNavOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => startEventStream(), []);
 
   useEffect(() => {
     if (!dateOpen) return;
@@ -239,6 +257,7 @@ export function Shell() {
   const groups = navGroups(PAGES.filter((page) => hasPerm(me, page.perm)));
 
   const laborActive = location.pathname === "/labor";
+  const planActive = location.pathname.startsWith("/plan");
   const laborTabParam = new URLSearchParams(location.search).get("tab") || "live";
   const laborTab = LABOR_TABS.some((item) => item.key === laborTabParam) ? laborTabParam : "live";
   const laborTabs = LABOR_TABS.filter((item) => !item.perm || hasPerm(me, item.perm));
@@ -255,10 +274,22 @@ export function Shell() {
       return next;
     });
   };
+  const togglePlan = () => {
+    setPlanOpen((open) => {
+      const next = !open;
+      try {
+        if (next) sessionStorage.removeItem(PLAN_COLLAPSED_KEY);
+        else sessionStorage.setItem(PLAN_COLLAPSED_KEY, "1");
+      } catch {
+        // 忽略隐私模式下 sessionStorage 不可用
+      }
+      return next;
+    });
+  };
   return (
     <>
       <div className="app">
-        <aside className="side">
+        <aside className={`side${navOpen ? " open" : ""}`}>
           <div className="brand">
             <span className="brand-mark">量</span>
             <span className="brand-text">{meta.data?.site_title || me?.site_title || "单量与作业进度看板"}</span>
@@ -269,43 +300,56 @@ export function Shell() {
                 <div className="grp">{group.name}</div>
                 {group.pages.map((page) =>
                   page.key === "labor" ? (
-                    <div key={page.key} className={`nav-labor${laborOpen ? " open" : ""}`}>
-                      <button
-                        type="button"
-                        className={`nav-parent${laborActive && !laborOpen ? " on" : ""}`}
-                        aria-expanded={laborOpen}
-                        aria-controls="nav-labor-subs"
-                        onClick={toggleLabor}
-                      >
-                        <span className="nav-parent-label">{page.title}</span>
-                        <span className="nav-caret" aria-hidden="true">
-                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
-                            strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M4 6.5 8 10.5l4-4" />
-                          </svg>
-                        </span>
-                      </button>
-                      {laborOpen && (
-                        <div className="nav-subs" id="nav-labor-subs">
-                          {laborTabs.map((item) => (
-                            <Link
-                              key={item.key}
-                              to={laborHref(item.key)}
-                              className={laborActive && laborTab === item.key ? "active" : ""}
-                            >
-                              {item.label}
-                            </Link>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <NavParent
+                      key={page.key}
+                      title={page.title}
+                      open={laborOpen}
+                      onToggle={toggleLabor}
+                      active={laborActive}
+                      id="nav-labor-subs"
+                    >
+                      {laborTabs.map((item) => (
+                        <Link
+                          key={item.key}
+                          to={laborHref(item.key)}
+                          className={laborActive && laborTab === item.key ? "active" : ""}
+                        >
+                          {item.label}
+                        </Link>
+                      ))}
+                    </NavParent>
+                  ) : page.children?.length ? (
+                    <NavParent
+                      key={page.key}
+                      title={page.title}
+                      open={planOpen}
+                      onToggle={togglePlan}
+                      active={planActive}
+                      id="nav-plan-subs"
+                    >
+                      {(page.children || [])
+                        .filter((child) => !child.perm || hasPerm(me, child.perm))
+                        .map((child) => (
+                          <NavLink
+                            key={child.key}
+                            to={child.path}
+                            end={child.end}
+                            className={({ isActive }) =>
+                              isActive ||
+                              (child.prefix ? location.pathname.startsWith(child.prefix) : false)
+                                ? "active"
+                                : ""
+                            }
+                          >
+                            <span className="nav-sub-title">{child.title}</span>
+                          </NavLink>
+                        ))}
+                    </NavParent>
                   ) : (
                     <NavLink
                       key={page.key}
                       to={page.path || `/${page.key}`}
-                      className={({ isActive }) =>
-                        isActive && !(page.key === "plan" && location.pathname.startsWith("/plan/v2")) ? "active" : ""
-                      }
+                      className={({ isActive }) => (isActive ? "active" : "")}
                     >
                       <span>{page.title}</span>
                       {page.note && <span className="nav-note">{page.note}</span>}
@@ -316,14 +360,23 @@ export function Shell() {
             ))}
           </nav>
           <div className="side-foot">
-            <span className={`dot${online ? "" : " off"}`} /> {lastUpdate || "--:--:--"}
-            <br />
             {date || ""}
           </div>
         </aside>
 
         <div className="main">
           <div className="mainbar">
+            <button
+              type="button"
+              className="nav-toggle"
+              aria-label="打开导航"
+              onClick={() => setNavOpen(true)}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+                strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                <path d="M2 4h12M2 8h12M2 12h12" />
+              </svg>
+            </button>
             <div className="topbar-right">
               <div style={{ position: "relative" }}>
                 <button
@@ -332,7 +385,7 @@ export function Shell() {
                   className="btn"
                   aria-haspopup="listbox"
                   aria-expanded={dateOpen}
-                  style={{ height: 30, minWidth: 170, justifyContent: "space-between", display: "inline-flex" }}
+                  style={{ minWidth: 170, justifyContent: "space-between", display: "inline-flex" }}
                   onClick={(event) => {
                     event.stopPropagation();
                     if (!dateOpen && dateBtnRef.current) {
@@ -458,19 +511,19 @@ export function Shell() {
                 )}
               </div>
               {date && today && date !== today && (
-                <button className="btn btn-sm" style={{ height: 26 }} onClick={() => setDate(today)}>
+                <button className="btn btn-sm" onClick={() => setDate(today)}>
                   回到今天
                 </button>
               )}
               {hasPerm(me, "page.screen") && (
-                <button className="btn btn-sm" style={{ height: 26 }} onClick={() => navigate("/screen")}>
+                <button className="btn btn-sm" onClick={() => navigate("/screen")}>
                   大屏
                 </button>
               )}
               {hasPerm(me, "page.alerts") && (
                 <button
                   className="btn btn-sm"
-                  style={{ height: 26, position: "relative" }}
+                  style={{ position: "relative" }}
                   title="预警消息"
                   aria-label="预警消息"
                   onClick={(event) => {
@@ -486,9 +539,6 @@ export function Shell() {
                   {badge > 0 && <span className="bell-dot">{badge > 99 ? "99+" : badge}</span>}
                 </button>
               )}
-              <span className="meta">
-                <span className={`dot${online ? "" : " off"}`} /> {lastUpdate || "--:--:--"}
-              </span>
               <div
                 className="user-chip"
                 onClick={(event) => {
@@ -505,6 +555,7 @@ export function Shell() {
             <Outlet />
           </div>
         </div>
+        {navOpen && <div className="side-backdrop" onClick={() => setNavOpen(false)} />}
       </div>
 
       {bellOpen && <BellMenu onClose={() => setBellOpen(false)} onViewAll={() => navigate("/alerts")} />}
@@ -535,3 +586,46 @@ export function Shell() {
     </>
   );
 }
+
+/** 可展开的导航父项：整行可点，样式与人工作业量统一。 */
+function NavParent({
+  title,
+  open,
+  onToggle,
+  active,
+  id,
+  children,
+}: {
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  active: boolean;
+  id: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={`nav-parent-wrap${open ? " open" : ""}`}>
+      <button
+        type="button"
+        className={`nav-parent${active && !open ? " on" : ""}`}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={onToggle}
+      >
+        <span className="nav-parent-label">{title}</span>
+        <span className="nav-caret" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+            strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M4 6.5 8 10.5l4-4" />
+          </svg>
+        </span>
+      </button>
+      {open && (
+        <div className="nav-subs" id={id}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+

@@ -533,6 +533,110 @@ def inspect_file(path):
         wb.close()
 
 
+#: 上传预校验：每个 kind 的必备列（表头归一化后命中任一候选名即可），与各 parse_* 的 need() 一致。
+PRECHECK_REQUIRED = {
+    "master": (("零件编码", "零件代码"),),
+    "price": (("零件编码", "零件代码"), ("批售价", "销售价(门店)")),
+    "supply": (("零件编码", "零件代码"),),
+    "stock": (("仓库", "仓库名称"), ("零件代码", "零件编码"), ("可用数", "在库数")),
+    "asn": (("单据类型",), ("零件编码", "零件代码"), ("记账数",), ("已上架数",)),
+    "orders": (("一级仓库", "仓库", "仓库名称"), ("状态",), ("单据类型",), ("业务类型",),
+               ("订单创建时间", "创建时间"), ("零件编码", "零件代码"), ("数量", "出库数量")),
+    "substitution": (("零件编码", "零件代码"),
+                     ("替换零件编码(新)", "替换零件编码（新）", "新零件编码")),
+}
+
+#: 上传预校验：每个 kind 的 sheet 偏好（与各 parse_* 的 _sheet() 调用一致）。
+PRECHECK_SHEETS = {
+    "master": ("备件主数据",),
+    "price": ("价格表", "货品管理-销售信息1"),
+    "supply": ("null1", "供应信息"),
+    "stock": ("供应链库存1", "库存汇总"),
+    "asn": ("ASN明细管理1", "ASN明细管理"),
+    "orders": ("null1", "订单池明细"),
+    "substitution": ("替代编码",),
+}
+
+
+def _preview_cell(value):
+    if value is None:
+        return ""
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return value
+
+
+def precheck(path, kind):
+    """上传前预校验：列齐全性 / 行数 / 日期范围 + 前 20 行预览。
+
+    不抛异常：无法打开、缺 sheet、缺列都收进 errors；缺数据行进 warnings。
+    返回 {ok, warnings, errors, rows, headers, preview, date_min, date_max, sheet}。
+    """
+    result = {
+        "ok": True,
+        "warnings": [],
+        "errors": [],
+        "rows": 0,
+        "headers": [],
+        "preview": [],
+        "date_min": "",
+        "date_max": "",
+        "sheet": "",
+    }
+    try:
+        wb = _load(path)
+    except PlanParseError as exc:
+        result["ok"] = False
+        result["errors"].append(str(exc))
+        return result
+    try:
+        ws = _sheet(wb, PRECHECK_SHEETS.get(kind, ()))
+        result["sheet"] = ws.title
+        hm = header_map(ws)
+        raw_header = []
+        for row in ws.iter_rows(min_row=1, max_row=1, values_only=True):
+            raw_header = list(row)
+            break
+        result["headers"] = [_preview_cell(v) for v in raw_header]
+        for candidates in PRECHECK_REQUIRED.get(kind, ()):
+            if not any(norm(name) in hm for name in candidates):
+                result["errors"].append("缺少列：%s" % " / ".join(candidates))
+        rows = list(_rows(ws))
+        result["rows"] = len(rows)
+        if not rows:
+            result["warnings"].append("没有数据行（可能是空模板）")
+        result["preview"] = [[_preview_cell(v) for v in row][:20] for row in rows[:20]]
+        if kind == "orders":
+            c_time = None
+            for name in ("订单创建时间", "创建时间"):
+                key = norm(name)
+                if key in hm:
+                    c_time = hm[key][0]
+                    break
+            dmin = dmax = None
+            if c_time is not None:
+                for row in rows:
+                    dt = date_of(_cell(row, c_time))
+                    if dt:
+                        if dmin is None or dt < dmin:
+                            dmin = dt
+                        if dmax is None or dt > dmax:
+                            dmax = dt
+            if dmin:
+                result["date_min"] = dmin.isoformat()
+                result["date_max"] = dmax.isoformat()
+            else:
+                result["warnings"].append("未识别到订单创建时间，无法校验日期范围")
+        result["ok"] = not result["errors"]
+        return result
+    except PlanParseError as exc:
+        result["ok"] = False
+        result["errors"].append(str(exc))
+        return result
+    finally:
+        wb.close()
+
+
 def monthly_keys(months, parts):
     """构造 (month, part) -> 0 的底座，避免引擎里反复 get。"""
     return {(month, part): 0.0 for month in months for part in parts}

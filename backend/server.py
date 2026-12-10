@@ -66,6 +66,7 @@ from api.startup import (
     ensure_zone_progress_widgets,
     ensure_zone_progress_values,
     flag_default_passwords,
+    purge_obsolete_permissions,
     scanner_loop,
 )
 
@@ -691,6 +692,12 @@ def main(argv):
         ensure_new_permissions(conn)
     except Exception:  # noqa: BLE001
         log_line("新权限点同步失败\n%s" % traceback.format_exc())
+    try:
+        removed = purge_obsolete_permissions(conn)
+        if removed:
+            log_line("已清理 %d 条下线权限点的残留授权" % removed)
+    except Exception:  # noqa: BLE001
+        log_line("下线权限点清理失败\n%s" % traceback.format_exc())
     ensure_chart_colors(conn)
     try:
         ensure_zone_progress_widgets(conn)

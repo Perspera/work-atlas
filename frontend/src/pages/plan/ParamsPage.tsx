@@ -6,7 +6,6 @@ import { Empty, Loading, PageHead, Panel } from "../../components/ui";
 import { api } from "../../lib/api";
 import { hasPerm, useApp } from "../../lib/store";
 import { errText } from "./shared";
-import PlanTabs from "./PlanTabs";
 
 const FIELDS: {
   key: string;
@@ -94,14 +93,51 @@ const RULES: Record<string, [number, number, string]> = {
   keep_sources: [7, 365, "保留源文件天数需在 7～365"],
 };
 
-function paramError(key: string, value: string | undefined): string {
+const FIELD_GROUPS: Record<string, string> = {
+  demand_mode: "需求口径",
+  current_weight: "需求口径",
+  current_cap_ratio: "需求口径",
+  forecast_method: "预测方法",
+  forecast_window_months: "预测方法",
+  min_history_months: "预测方法",
+  outlier_winsor_pct: "预测方法",
+  seasonality_enabled: "预测方法",
+  service_level: "安全库存",
+  lead_time_days: "安全库存",
+  review_period_days: "安全库存",
+  min_safety_days: "安全库存",
+  max_transfer_ratio: "调拨与多仓",
+  dc_reserve_ratio: "调拨与多仓",
+  pack_rule: "调拨与多仓",
+  plan_freq: "保留策略",
+  keep_runs: "保留策略",
+  keep_sources: "保留策略",
+};
+
+const GROUP_ORDER = ["需求口径", "预测方法", "安全库存", "调拨与多仓", "保留策略"];
+
+function paramError(key: string, value: string | undefined, draft: Record<string, string>): string {
+  if (value === undefined || value === "") return "必填";
   const rule = RULES[key];
-  if (!rule) return "";
-  if (value === undefined || value === "" || Number.isNaN(Number(value))) return "请输入数字";
-  const number = Number(value);
-  if (number < rule[0] || number > rule[1]) return rule[2];
+  if (rule) {
+    if (Number.isNaN(Number(value))) return "请输入数字";
+    const number = Number(value);
+    if (number < rule[0] || number > rule[1]) return rule[2];
+  }
+  if (key === "min_history_months") {
+    const window = Number(draft.forecast_window_months);
+    if (!Number.isNaN(window) && Number(value) > window) {
+      return "最少历史月数不能大于预测回看月数";
+    }
+  }
   return "";
 }
+
+const SOURCE_LABEL: Record<string, { text: string; className: string }> = {
+  default: { text: "默认", className: "badge" },
+  global: { text: "全局", className: "badge ok" },
+  warehouse: { text: "单仓", className: "badge warn" },
+};
 
 export default function ParamsPage() {
   const toast = useApp((state) => state.toast);
@@ -116,7 +152,7 @@ export default function ParamsPage() {
     queryKey: ["plan", "meta"],
     queryFn: () => api("/api/plan/meta"),
   });
-  const params = useQuery<{ warehouse: string; values: Record<string, string> }>({
+  const params = useQuery<{ warehouse: string; values: Record<string, string>; sources?: Record<string, string> }>({
     queryKey: ["plan", "params", scope],
     queryFn: () => api(`/api/plan/params?warehouse=${encodeURIComponent(scope)}`),
   });
@@ -126,7 +162,7 @@ export default function ParamsPage() {
   }, [params.data]);
 
   const errors = Object.fromEntries(
-    FIELDS.map((field) => [field.key, paramError(field.key, draft[field.key])]).filter(([, text]) => Boolean(text)),
+    FIELDS.map((field) => [field.key, paramError(field.key, draft[field.key], draft)]).filter(([, text]) => Boolean(text)),
   );
   const invalid = Object.keys(errors).length > 0;
 
@@ -144,6 +180,16 @@ export default function ParamsPage() {
     onError: (error) => toast(errText(error), "err"),
   });
 
+  const restore = useMutation({
+    mutationFn: (key: string) =>
+      api(`/api/plan/params?warehouse=${encodeURIComponent(scope)}&key=${encodeURIComponent(key)}`, { method: "DELETE" }),
+    onSuccess: () => {
+      toast("已恢复继承全局");
+      void queryClient.invalidateQueries({ queryKey: ["plan"] });
+    },
+    onError: (error) => toast(errText(error), "err"),
+  });
+
   if (params.isLoading) return <Loading text="正在加载参数" />;
   if (params.error) return <Empty title="参数加载失败" hint={errText(params.error)} />;
 
@@ -153,7 +199,6 @@ export default function ParamsPage() {
         title={inV2 ? "V2 参数" : "参数"}
         sub="全局默认 + 分仓覆盖；保存后对新计算生效，已完成批次不自动变化。"
       />
-      {!inV2 && <PlanTabs />}
       {invalid && (
         <div className="plan-warn">有参数超出允许范围，请按字段下方提示修正后再保存。</div>
       )}
@@ -191,36 +236,73 @@ export default function ParamsPage() {
         </div>
       </div>
       <div className="plan-params">
-        {FIELDS.map((field) => (
-          <div className="form-row" key={field.key}>
-            <label>{field.label}</label>
-            {field.type === "select" ? (
-              <select
-                className="input"
-                disabled={!canEdit}
-                value={draft[field.key] ?? ""}
-                onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
-              >
-                {(field.options || []).map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                className="input"
-                type={field.type === "number" ? "number" : "text"}
-                step={field.step}
-                disabled={!canEdit}
-                value={draft[field.key] ?? ""}
-                onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
-              />
-            )}
-            {field.hint && <div className="plan-hint">{field.hint}</div>}
-            {errors[field.key] && <div className="plan-field-error">{errors[field.key]}</div>}
-          </div>
-        ))}
+        {GROUP_ORDER.map((group) => {
+          const groupFields = FIELDS.filter((field) => FIELD_GROUPS[field.key] === group);
+          if (!groupFields.length) return null;
+          const groupErrors = groupFields.filter((field) => errors[field.key]);
+          return (
+            <div className="plan-params-group" key={group}>
+              <div className="plan-params-group-head">
+                <span>{group}</span>
+                {groupErrors.length > 0 && (
+                  <span className="badge danger">{groupErrors.length} 项未通过</span>
+                )}
+              </div>
+              {groupFields.map((field) => {
+                const source = params.data?.sources?.[field.key];
+                const sourceMeta = source ? SOURCE_LABEL[source] : undefined;
+                const overridden = Boolean(scope) && source === "warehouse";
+                return (
+                  <div className="form-row" key={field.key}>
+                    <label>
+                      {field.label}
+                      {sourceMeta && (
+                        <span className={sourceMeta.className} style={{ marginLeft: 8 }}>
+                          {sourceMeta.text}
+                        </span>
+                      )}
+                    </label>
+                    {field.type === "select" ? (
+                      <select
+                        className="input"
+                        disabled={!canEdit}
+                        value={draft[field.key] ?? ""}
+                        onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
+                      >
+                        {(field.options || []).map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        className="input"
+                        type={field.type === "number" ? "number" : "text"}
+                        step={field.step}
+                        disabled={!canEdit}
+                        value={draft[field.key] ?? ""}
+                        onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
+                      />
+                    )}
+                    {field.hint && <div className="plan-hint">{field.hint}</div>}
+                    {errors[field.key] && <div className="plan-field-error">{errors[field.key]}</div>}
+                    {overridden && (
+                      <button
+                        className="btn btn-sm"
+                        style={{ marginTop: 6 }}
+                        disabled={!canEdit || restore.isPending}
+                        onClick={() => restore.mutate(field.key)}
+                      >
+                        恢复继承
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
       </div>
       <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
         说明：安全库存 = 服务水平系数 × √(提前期 × 日需求方差 + 日均需求² × 提前期方差)。V1.5 按预测目标库存/安全库存计算；

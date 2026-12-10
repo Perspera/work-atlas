@@ -5,6 +5,8 @@ export interface NavChild {
   perm?: string;
   /** 精确匹配（版本首页/计划批次首页用） */
   end?: boolean;
+  /** 额外视为当前页的路径前缀：详情页归属到对应的列表页 */
+  prefix?: string;
 }
 
 export interface NavGroup {
@@ -25,7 +27,7 @@ export interface PageDef {
   /** 自定义导航地址；不填时使用 /<key> */
   path?: string;
   /** 可折叠子菜单；有值时主导航渲染为父项 + 二级入口 */
-  children?: NavGroup[];
+  children?: NavChild[];
 }
 
 /** 导航顺序与权限码，与原前端 PAGES 保持一致。 */
@@ -45,13 +47,14 @@ export const PAGES: PageDef[] = [
     perm: "page.plan",
     group: "分析",
     path: "/plan",
-  },
-  {
-    key: "plan-v2",
-    title: "分仓调拨 V2",
-    perm: "page.plan.v2",
-    group: "分析",
-    path: "/plan/v2",
+    children: [
+      { key: "plan-batches", title: "计划批次", path: "/plan", end: true, prefix: "/plan/runs/" },
+      { key: "plan-forecast", title: "预测", path: "/plan/forecast" },
+      { key: "plan-sources", title: "计划源文件", path: "/plan/sources" },
+      { key: "plan-no-transfer", title: "不调拨清单", path: "/plan/no-transfer" },
+      { key: "plan-params", title: "参数", path: "/plan/params" },
+      { key: "plan-network", title: "多仓网络", path: "/plan/v2/network", end: true },
+    ],
   },
   { key: "sources", title: "数据源", perm: "page.sources", group: "数据" },
   { key: "outbound", title: "出库归档", perm: "page.outbound", group: "数据" },

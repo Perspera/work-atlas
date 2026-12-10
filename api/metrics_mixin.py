@@ -109,7 +109,7 @@ class MetricsMixin:
             loaded = after.get("export_date") or ""
             tail = (
                 ""
-                if loaded == date.today().isoformat()
+                if loaded == pms_ingest.biz_today(CONFIG).isoformat()
                 else "；今天的数据还没到（最近导出 %s）" % (loaded or "-")
             )
             message = "没有发现新的导出文件，仍按库内 %s 行计算（%s）%s" % (
@@ -145,12 +145,21 @@ class MetricsMixin:
 
     # ---------------------------------------------------------- 页面直传
 
-    def api_metrics_pms_upload(self, _match, _query):
+    def api_metrics_pms_upload(self, _match, query):
         """上传当天《派单监控表.xlsx》：只存服务器本机 data/pms_upload，再重算。"""
         self.require("action.metrics.pms_upload")
         raw = self.read_body(limit=64 * 1024 * 1024)
+        # 导出日默认取上传当天；补录昨天的表时必须能显式指定，否则会被标成今天
+        day = (query.get("export_date") or [""])[0].strip() or None
+        if day:
+            try:
+                parsed = date.fromisoformat(day)
+            except ValueError:
+                raise ApiError(400, "export_date 格式应为 YYYY-MM-DD")
+            if parsed > pms_ingest.biz_today(CONFIG):
+                raise ApiError(400, "export_date 不能晚于今天")
         try:
-            path = pms_ingest.save_upload(CONFIG, raw)
+            path = pms_ingest.save_upload(CONFIG, raw, day=day)
         except ValueError as exc:
             raise ApiError(400, str(exc))
         try:
@@ -218,7 +227,7 @@ class MetricsMixin:
     def api_metrics_newpart_template(self, _match, _query):
         """下载新品明细 CSV 模板（带示例行与当月）。"""
         self.require("page.metrics")
-        month = date.today().strftime("%Y-%m")
+        month = pms_ingest.biz_today(CONFIG).strftime("%Y-%m")
         body = (
             "\ufeff备件编码,备件名称,清单月份\n"
             "C857F210714-0190,进水管总成,%s\n" % month
@@ -248,7 +257,9 @@ class MetricsMixin:
         "  UNION ALL"
         "  SELECT o.dealer_code, o.dealer_name, o.region_group, o.owner, 0 AS lines"
         "  FROM pms_dealer_owner o"
-        "  WHERE o.dealer_code NOT IN (SELECT dealer_code FROM seen)"
+        # 不能用 NOT IN：seen 里的 dealer_code 允许为 NULL，一旦有 NULL 分组，
+        # NOT IN 对所有不匹配的行返回 UNKNOWN，这个分支会整片变空。
+        "  WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.dealer_code = o.dealer_code)"
         ") "
     )
 
@@ -270,7 +281,15 @@ class MetricsMixin:
                 params.append(region)
         if unmapped:
             where.append("(owner IS NULL OR TRIM(owner) = '')")
-        sql = self._DEALER_UNIVERSE + "SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
+        sql = (
+            self._DEALER_UNIVERSE
+            + "SELECT dealer_code, dealer_name, region_group, owner, lines,"
+            # 窗口函数一次拿到过滤后的总数，省掉第三条展开同一 CTE 的查询
+            " COUNT(*) OVER () AS filtered_total,"
+            " SUM(CASE WHEN owner IS NULL OR TRIM(owner) = '' THEN 1 ELSE 0 END) OVER ()"
+            "   AS filtered_unmapped"
+            " FROM uni"
+        )
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY (owner IS NULL OR TRIM(owner) = '') DESC, lines DESC, dealer_code LIMIT 2000"
@@ -285,18 +304,26 @@ class MetricsMixin:
                 " FROM uni GROUP BY 1 ORDER BY 2 DESC"
             ).fetchall()
         ]
-        stat = self.conn.execute(
-            self._DEALER_UNIVERSE
-            + "SELECT COUNT(*) AS total,"
-            " SUM(CASE WHEN owner IS NULL OR TRIM(owner) = '' THEN 1 ELSE 0 END) AS unmapped"
-            " FROM uni"
-        ).fetchone()
+        # 每个 uni 行恰好落进一个区域组，所以分组求和就是全量口径
+        filtered_total = rows[0]["filtered_total"] if rows else 0
         return self.json_out(
             {
-                "rows": [dict(r) for r in rows],
+                "rows": [
+                    {
+                        "dealer_code": r["dealer_code"],
+                        "dealer_name": r["dealer_name"],
+                        "region_group": r["region_group"],
+                        "owner": r["owner"],
+                        "lines": r["lines"],
+                    }
+                    for r in rows
+                ],
                 "regions": regions,
-                "total": stat["total"] or 0,
-                "unmapped": stat["unmapped"] or 0,
+                "total": sum(r["total"] or 0 for r in regions),
+                "unmapped": sum(r["unmapped"] or 0 for r in regions),
+                "filtered_total": filtered_total,
+                "filtered_unmapped": rows[0]["filtered_unmapped"] if rows else 0,
+                "truncated": len(rows) < filtered_total,
             }
         )
 
@@ -309,7 +336,9 @@ class MetricsMixin:
             "VALUES (?,?,?,?,datetime('now')) "
             "ON CONFLICT(dealer_code) DO UPDATE SET "
             "dealer_name=COALESCE(NULLIF(excluded.dealer_name,''), pms_dealer_owner.dealer_name), "
-            "region_group=COALESCE(NULLIF(excluded.region_group,''), pms_dealer_owner.region_group), "
+            # region_group 按传入值原样落库：两个调用方都显式传值（批量路径传的是现值），
+            # 留 COALESCE 的话界面上清空区域组会静默失效。
+            "region_group=excluded.region_group, "
             "owner=excluded.owner, updated_at=excluded.updated_at",
             (
                 code,
@@ -320,14 +349,23 @@ class MetricsMixin:
         )
 
     def api_metrics_dealer_save(self, _match, _query):
-        self.require("page.metrics")
-        self._metrics_dealer_upsert(self.read_json() or {})
-        metrics.ensure_view(self.conn)
+        self.require("action.metrics.dealer_map")
+        body = self.read_json() or {}
+        self._metrics_dealer_upsert(body)
+        db.audit(
+            self.conn,
+            self.user,
+            self.client_ip(),
+            "metrics.dealer.save",
+            str(body.get("dealer_code") or ""),
+            "owner=%s" % ((body.get("owner") or "").strip() or "未分配"),
+        )
+        HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True})
 
     def api_metrics_dealer_bulk(self, _match, _query):
         """批量改负责人：按勾选的经销商（或整个区域组）一次性写入。"""
-        self.require("page.metrics")
+        self.require("action.metrics.dealer_map")
         body = self.read_json() or {}
         owner = (body.get("owner") or "").strip()
         region = (body.get("region") or "").strip()
@@ -357,14 +395,24 @@ class MetricsMixin:
             if where:
                 sql += " WHERE " + " AND ".join(where)
             rows = self.conn.execute(sql, params).fetchall()
-        for row in rows:
-            self._metrics_dealer_upsert(
-                {
-                    "dealer_code": row["dealer_code"],
-                    "dealer_name": row["dealer_name"],
-                    "region_group": row["region_group"],
-                    "owner": owner,
-                }
-            )
-        metrics.ensure_view(self.conn)
+        # 连接是 autocommit，不包事务的话中途失败会留下一半改完的状态
+        with db.transaction(self.conn):
+            for row in rows:
+                self._metrics_dealer_upsert(
+                    {
+                        "dealer_code": row["dealer_code"],
+                        "dealer_name": row["dealer_name"],
+                        "region_group": row["region_group"],
+                        "owner": owner,
+                    }
+                )
+        db.audit(
+            self.conn,
+            self.user,
+            self.client_ip(),
+            "metrics.dealer.bulk",
+            region or "codes=%d" % len(codes),
+            "owner=%s updated=%d" % (owner or "未分配", len(rows)),
+        )
+        HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True, "updated": len(rows), "owner": owner or "未分配"})

@@ -455,6 +455,7 @@ NEW_PERMISSION_GRANTS = (
     ("action.parts.import", "action.scan"),
     ("action.metrics.pms_upload", "action.scan"),
     ("action.metrics.newpart_import", "action.scan"),
+    ("action.metrics.dealer_map", "action.metrics.pms_upload"),
     # 指标监控页：已能看看板总台的人，一并看到指标监控
     ("page.metrics", "page.dashboard"),
     # 分仓调拨计划：沿用指标监控/扫描/导出的既有授权
@@ -462,16 +463,35 @@ NEW_PERMISSION_GRANTS = (
     ("action.plan.upload", "action.scan"),
     ("action.plan.run", "action.scan"),
     ("action.plan.override", "action.scan"),
-    ("action.plan.review", "action.scan"),
-    ("action.plan.publish", "action.dashboard.publish"),
     ("action.plan.params", "action.scan"),
     ("action.plan.no_transfer", "action.scan"),
-    ("page.plan.v15", "page.plan"),
-    ("page.plan.v2", "page.plan"),
-    ("action.plan.forecast", "action.plan.run"),
-    ("action.plan.v2_run", "action.plan.run"),
     ("action.plan.ml_train", "action.plan.run"),
 )
+
+#: 已下线的权限点。版本合并成一个策略后 V1.5/V2 的专属码不再存在；审批发布流程
+#: 取消后审核/发布码也不再有对应接口。删除不损失任何有效权限。
+OBSOLETE_PERMISSIONS = (
+    "page.plan.v15",
+    "page.plan.v2",
+    "action.plan.forecast",
+    "action.plan.v2_run",
+    "action.plan.review",
+    "action.plan.publish",
+)
+
+
+def purge_obsolete_permissions(conn):
+    """清掉已下线权限点在库里的残留授权（幂等）。"""
+    removed = 0
+    for table in ("group_permissions", "user_permissions"):
+        cur = conn.execute(
+            "DELETE FROM %s WHERE perm_code IN (%s)" % (table, ",".join("?" * len(OBSOLETE_PERMISSIONS))),
+            OBSOLETE_PERMISSIONS,
+        )
+        removed += cur.rowcount or 0
+    if removed:
+        conn.commit()
+    return removed
 
 
 def ensure_new_permissions(conn):

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""V2.0 多仓计划：3 个总仓 -> 10 个分仓，按覆盖率优先级分配。
+"""V2.0 多仓网络策略：3 个总仓 -> 10 个分仓，按覆盖率优先级分配。
 
 只做总仓到分仓，不做分仓间调拨；不写回 PMS/ERP。
 """
@@ -7,25 +7,14 @@ import calendar
 from collections import defaultdict
 
 from backend.core import db
-from backend.planning import engine, forecast, parsers, v15
+from backend.planning import engine, forecast, parsers, schema
+from backend.planning.strategies import forecast_single
+from backend.planning.common import param, to_float, zero_reason
 
-BRANCHES = (
-    "华南分仓", "华北分仓", "华东分仓", "华中分仓", "四川分仓",
-    "云南分仓", "贵州分仓", "重庆分仓", "西北分仓", "新疆前置仓",
-)
-DCS = ("电商总仓", "生态总仓", "生态空港仓")
-
-
-def _f(value, default=0.0):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _param(params, key, default):
-    value = params.get(key)
-    return default if value is None or value == "" else value
+#: 与 schema.WAREHOUSES 同源。顺序必须保持 —— dc 的插入顺序决定
+#: `max(dc, key=...)` 在并列时取哪个总仓。
+BRANCHES = tuple(code for code, _n, kind, _r, _a, _s in schema.WAREHOUSES if kind == "branch")
+DCS = tuple(code for code, _n, kind, _r, _a, _s in schema.WAREHOUSES if kind == "dc")
 
 
 def _sales_maps(conn, branches, months):
@@ -38,7 +27,7 @@ def _sales_maps(conn, branches, months):
         tuple(list(branches) + list(months)),
     )
     for row in rows:
-        result[row["warehouse"]][(row["part_code"], row["month"])] = _f(row["qty"])
+        result[row["warehouse"]][(row["part_code"], row["month"])] = to_float(row["qty"])
     return result
 
 
@@ -56,19 +45,19 @@ def compute_run(conn, run, config, progress=None):
     asn, _, _ = parsers.parse_asn(engine._require(paths, "asn"))
     stock, _, _ = parsers.parse_stock(engine._require(paths, "stock"))
     orders = parsers.parse_orders(engine._require(paths, "orders"))
-    cache = engine.load_cache(conn)
+    cache = engine.load_cache(conn, run.get("warehouse") or "")
     if not cache["derived_no_transfer"]:
         engine.refresh_no_transfer(conn, engine._require(paths, "supply"), engine._require(paths, "price"))
-        cache = engine.load_cache(conn)
+        cache = engine.load_cache(conn, run.get("warehouse") or "")
     engine.ensure_sales_panel(conn, config, months + nat_months, "华南分仓", progress)
 
     params = cache["params"]
-    reserve = max(0.0, min(1.0, _f(_param(params, "dc_reserve_ratio", 0.1), 0.1)))
-    max_ratio = max(0.0, _f(_param(params, "max_transfer_ratio", 1.5), 1.5))
-    service_level = _f(_param(params, "service_level", 0.95), 0.95)
-    lead_time = _f(_param(params, "lead_time_days", 7), 7)
-    review = _f(_param(params, "review_period_days", 3), 3)
-    pack_rule = _param(params, "pack_rule", "transfer_first")
+    reserve = max(0.0, min(1.0, to_float(param(params, "dc_reserve_ratio", 0.1), 0.1)))
+    max_ratio = max(0.0, to_float(param(params, "max_transfer_ratio", 1.5), 1.5))
+    service_level = to_float(param(params, "service_level", 0.95), 0.95)
+    lead_time = to_float(param(params, "lead_time_days", 7), 7)
+    review = to_float(param(params, "review_period_days", 3), 3)
+    pack_rule = param(params, "pack_rule", "transfer_first")
     pack_mode = "parity" if pack_rule == "wrap_first" else "new"
 
     # 每个分仓生成/读取预测；没有历史的仓跳过并在质量里标记。
@@ -100,7 +89,7 @@ def compute_run(conn, run, config, progress=None):
         parts |= set(fmap.get(branch) or {})
         parts |= {code for (wh, code) in orders["by_warehouse"] if wh == branch}
     for code, by_wh in stock.items():
-        if any(_f(by_wh.get(wh)) > 0 for wh in BRANCHES + DCS):
+        if any(to_float(by_wh.get(wh)) > 0 for wh in BRANCHES + DCS):
             parts.add(code)
     parts.discard("")
     if not parts:
@@ -113,38 +102,38 @@ def compute_run(conn, run, config, progress=None):
     for code in sorted(parts):
         item = cache["master"].get(code)
         price_item = cache["price"].get(code) or {}
-        price = _f(price_item.get("price"))
+        price = to_float(price_item.get("price"))
         if not item:
             quality["missing_master"].append(code)
         if not price_item:
             quality["missing_price"].append(code)
         pack = engine._pack(item, pack_mode)
-        vol = _f(item.get("volume")) if item else 0.0
-        dc = {wh: _f(stock.get(code, {}).get(wh)) for wh in DCS}
+        vol = to_float(item.get("volume")) if item else 0.0
+        dc = {wh: to_float(stock.get(code, {}).get(wh)) for wh in DCS}
         dc_total = max(0.0, sum(dc.values()) * (1 - reserve))
         ag = 1 if code in cache["no_transfer"] else 0
         if ag:
             quality["no_transfer"] += 1
         nat_count = sum(int(national_count.get((code, month), 0) or 0) for month in nat_months)
-        nat_qty = sum(_f(national.get((code, month))) for month in nat_months)
+        nat_qty = sum(to_float(national.get((code, month))) for month in nat_months)
 
         candidates = []
         for branch in BRANCHES:
-            monthly = [_f(sales[branch].get((code, month))) for month in months]
+            monthly = [to_float(sales[branch].get((code, month))) for month in months]
             f = fmap.get(branch, {}).get(code) or {}
-            fqty = _f(f.get("qty"))
-            if not fqty and not any(monthly) and not _f(stock.get(code, {}).get(branch)):
+            fqty = to_float(f.get("qty"))
+            if not fqty and not any(monthly) and not to_float(stock.get(code, {}).get(branch)):
                 continue
             safe = forecast.safety(monthly, fqty, service_level, lead_time, review)
-            target = _f(f.get("target_stock"))
-            ss = _f(f.get("safety_stock"))
+            target = to_float(f.get("target_stock"))
+            ss = to_float(f.get("safety_stock"))
             if target > 0:
                 safe = {"ss": ss}
             else:
                 target = safe["target"]
-            q = _f(stock.get(code, {}).get(branch))
+            q = to_float(stock.get(code, {}).get(branch))
             # ASN 目前只有本仓（华南）口径；其他分仓没有分仓在途字段，按 0 处理，避免每仓重复计入。
-            u = _f(asn.get(code)) if branch == "华南分仓" else 0.0
+            u = to_float(asn.get(code)) if branch == "华南分仓" else 0.0
             gap = max(0.0, target - q - u)
             need = min(gap, max_ratio * target) if target > 0 else 0.0
             if need <= 0:
@@ -176,22 +165,15 @@ def compute_run(conn, run, config, progress=None):
                     (row["monthly"][-2] + row["monthly"][-1]) <= 0 or row["fqty"] <= 0):
                 aa = int(alloc)
             ab = int(aa)
-            if aa > 0:
-                reason_code = ""
-            elif ag:
-                reason_code = "NO_TRANSFER"
-            elif l_count < 2:
-                reason_code = "LOW_FREQ"
-            elif price <= 0:
-                reason_code = "NO_PRICE"
-            elif (row["monthly"][-2] + row["monthly"][-1]) <= 0:
-                reason_code = "NO_DEMAND"
-            elif row["fqty"] <= 0:
-                reason_code = "NO_FORECAST"
-            elif row["gap"] <= 0:
-                reason_code = "STOCK_COVER"
-            else:
-                reason_code = "OTHER"
+            reason_code = zero_reason(
+                suggest=aa,
+                no_transfer=ag,
+                low_freq=l_count < 2,
+                no_price=price <= 0,
+                no_demand=(row["monthly"][-2] + row["monthly"][-1]) <= 0,
+                no_forecast=row["fqty"] <= 0,
+                stock_cover=row["gap"] <= 0,
+            )
             ad = ab / pack if pack > 0 else 0.0
             af = (min(sum(dc.values()), ab) / pack * vol) if pack > 0 else 0.0
             an = price * ab / 10000.0
@@ -202,7 +184,7 @@ def compute_run(conn, run, config, progress=None):
                 (item or {}).get("part_name") or price_item.get("part_name") or "",
                 row["monthly"][0], row["monthly"][1], row["monthly"][2],
                 row["monthly"][3], row["monthly"][4], row["monthly"][5],
-                _f(orders["by_warehouse"].get((row["branch"], code))), j6, 0.0, l_count,
+                to_float(orders["by_warehouse"].get((row["branch"], code))), j6, 0.0, l_count,
                 nat_count, nat_qty, 0.0, 0.0, row["q"],
                 dc.get("生态总仓", 0.0), dc.get("电商总仓", 0.0), dc.get("生态空港仓", 0.0),
                 row["u"], 0.0, 0.0,
@@ -219,10 +201,10 @@ def compute_run(conn, run, config, progress=None):
         for chunk in engine._chunks(lines, 1000):
             conn.executemany(
                 "INSERT INTO plan_line(%s) VALUES(%s)"
-                % (",".join(v15.LINE_COLUMNS), ",".join("?" * len(v15.LINE_COLUMNS))),
+                % (",".join(forecast_single.LINE_COLUMNS), ",".join("?" * len(forecast_single.LINE_COLUMNS))),
                 chunk,
             )
-    v15._write_quality(conn, run_id, quality)
+    forecast_single._write_quality(conn, run_id, quality)
     branch_summary = {}
     for line in lines:
         branch_summary[line[1]] = branch_summary.get(line[1], 0) + 1

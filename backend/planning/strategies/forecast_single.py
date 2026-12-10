@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""V1.5 预测版计划：用 forecast.py 的需求预测 + 安全库存生成调拨建议。
+"""V1.5 预测单仓策略：用 forecast.py 的需求预测 + 安全库存生成调拨建议。
 
 V1.0 的公式与口径保持不动；本模块只新增 plan_version='v1.5' 的批次。
 """
@@ -9,6 +9,7 @@ import math
 
 from backend.core import db
 from backend.planning import engine, forecast, parsers, sources
+from backend.planning.common import param, to_float, zero_reason
 
 DC_WAREHOUSES = ("电商总仓", "生态总仓", "生态空港仓")
 
@@ -29,18 +30,6 @@ LINE_COLUMNS = [
 ]
 
 
-def _float(value, default=0.0):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _param(params, key, default):
-    value = params.get(key)
-    return default if value is None or value == "" else value
-
-
 def compute_run(conn, run, config, progress=None):
     run = dict(run)
     run_id = run["id"]
@@ -59,29 +48,28 @@ def compute_run(conn, run, config, progress=None):
     orders = parsers.parse_orders(engine._require(paths, "orders"))
     engine._progress(progress, 15, "读取缓存与历史面板")
 
-    cache = engine.load_cache(conn)
+    cache = engine.load_cache(conn, warehouse)
     if not cache["derived_no_transfer"]:
         engine.refresh_no_transfer(conn, engine._require(paths, "supply"), engine._require(paths, "price"))
-        cache = engine.load_cache(conn)
+        cache = engine.load_cache(conn, warehouse)
     engine.ensure_sales_panel(conn, config, months + nat_months + ["2000-01"], warehouse, progress)
 
     sales = engine._sales_map(conn, warehouse, months)
     national, national_count = engine._national_map(conn, nat_months)
     params = cache["params"]
-    service_level = _float(_param(params, "service_level", 0.95), 0.95)
-    lead_time = _float(_param(params, "lead_time_days", 7), 7)
-    review = _float(_param(params, "review_period_days", 3), 3)
-    max_ratio = _float(_param(params, "max_transfer_ratio", 1.5), 1.5)
-    pack_rule = _param(params, "pack_rule", "transfer_first")
-    demand_mode = (_param(params, "demand_mode", "blend_current") or "blend_current").strip()
-    current_weight = max(0.0, min(0.5, _float(_param(params, "current_weight", 0.2), 0.2)))
-    cap_ratio = max(1.0, min(3.0, _float(_param(params, "current_cap_ratio", 1.5), 1.5)))
+    service_level = to_float(param(params, "service_level", 0.95), 0.95)
+    lead_time = to_float(param(params, "lead_time_days", 7), 7)
+    review = to_float(param(params, "review_period_days", 3), 3)
+    max_ratio = to_float(param(params, "max_transfer_ratio", 1.5), 1.5)
+    pack_rule = param(params, "pack_rule", "transfer_first")
+    demand_mode = (param(params, "demand_mode", "blend_current") or "blend_current").strip()
+    current_weight = max(0.0, min(0.5, to_float(param(params, "current_weight", 0.2), 0.2)))
+    cap_ratio = max(1.0, min(3.0, to_float(param(params, "current_cap_ratio", 1.5), 1.5)))
 
-    fmap = forecast.forecast_map(conn, period, warehouse, source="ml") or {}
-    if not fmap:
-        engine._progress(progress, 22, "生成 %s 的统计预测" % warehouse)
-        forecast.generate(conn, period, warehouse, progress)
-        fmap = forecast.forecast_map(conn, period, warehouse) or {}
+    # ML 预测从未落地（plan_forecast 无 source='ml' 行），一期只保留统计预测
+    engine._progress(progress, 22, "生成 %s 的统计预测" % warehouse)
+    forecast.generate(conn, period, warehouse, progress)
+    fmap = forecast.forecast_map(conn, period, warehouse) or {}
     if not fmap:
         raise engine.PlanError("没有可用预测：%s %s" % (warehouse, period))
 
@@ -94,7 +82,7 @@ def compute_run(conn, run, config, progress=None):
 
     stock_scope = {
         code for code, by_wh in stock.items()
-        if any(_float(by_wh.get(wh, 0)) > 0 for wh in engine.ANALYSIS_WAREHOUSES)
+        if any(to_float(by_wh.get(wh, 0)) > 0 for wh in engine.ANALYSIS_WAREHOUSES)
     }
     parts = stock_scope | set(asn) | set(fmap) | {
         code for (wh, code) in orders["by_warehouse"] if wh == warehouse
@@ -123,16 +111,16 @@ def compute_run(conn, run, config, progress=None):
     for code in sorted(parts):
         item = cache["master"].get(code)
         price_item = cache["price"].get(code) or {}
-        price = _float(price_item.get("price"))
+        price = to_float(price_item.get("price"))
         if not item:
             quality["missing_master"].append(code)
         if not price_item:
             quality["missing_price"].append(code)
         pack = engine._pack(item, "parity" if pack_rule == "wrap_first" else "new")
-        vol = _float(item.get("volume")) if item else 0.0
-        monthly = [_float(sales.get((code, month))) for month in months]
+        vol = to_float(item.get("volume")) if item else 0.0
+        monthly = [to_float(sales.get((code, month))) for month in months]
         j6 = sum((i + 1) * monthly[i] for i in range(6)) / 21.0
-        i_order = _float(orders["by_warehouse"].get((warehouse, code), 0))
+        i_order = to_float(orders["by_warehouse"].get((warehouse, code), 0))
         current_est = 0.0
         if observed_days > 0:
             current_est = i_order * days_in_month / float(observed_days)
@@ -140,23 +128,23 @@ def compute_run(conn, run, config, progress=None):
         j = (1 - demand_beta) * j6 + demand_beta * current_est
 
         f = fmap.get(code) or {}
-        fqty = _float(f.get("qty"))
-        target = _float(f.get("target_stock"))
-        ss = _float(f.get("safety_stock"))
+        fqty = to_float(f.get("qty"))
+        target = to_float(f.get("target_stock"))
+        ss = to_float(f.get("safety_stock"))
         if target <= 0:
             safe = forecast.safety(monthly, fqty, service_level, lead_time, review)
             target = safe["target"]
             ss = safe["ss"]
         sub = cache["sub_by_new"].get(code) or {}
         prev = sub.get("old_code") or ""
-        k_sub = _float(sub.get("monthly_avg"))
-        aj = old_counts.get(prev, 0) + (1 if prev and _float(orders["by_warehouse"].get((warehouse, prev), 0)) > 0 else 0)
+        k_sub = to_float(sub.get("monthly_avg"))
+        aj = old_counts.get(prev, 0) + (1 if prev and to_float(orders["by_warehouse"].get((warehouse, prev), 0)) > 0 else 0)
         l_count = sum(1 for value in monthly if value > 0) + aj
-        q = _float(stock.get(code, {}).get(warehouse))
-        r = _float(stock.get(code, {}).get("生态总仓"))
-        s = _float(stock.get(code, {}).get("电商总仓"))
-        t = _float(stock.get(code, {}).get("生态空港仓"))
-        u = _float(asn.get(code))
+        q = to_float(stock.get(code, {}).get(warehouse))
+        r = to_float(stock.get(code, {}).get("生态总仓"))
+        s = to_float(stock.get(code, {}).get("电商总仓"))
+        t = to_float(stock.get(code, {}).get("生态空港仓"))
+        u = to_float(asn.get(code))
         ag = 1 if code in cache["no_transfer"] else 0
         if ag:
             quality["no_transfer"] += 1
@@ -170,22 +158,15 @@ def compute_run(conn, run, config, progress=None):
         aa = 0.0
         if not (l_count < 2 or ag or price <= 0 or (monthly[-2] + monthly[-1]) <= 0 or fqty <= 0):
             aa = engine.ceil_div(gap, pack)
-        if aa > 0:
-            reason_code = ""
-        elif ag:
-            reason_code = "NO_TRANSFER"
-        elif l_count < 2:
-            reason_code = "LOW_FREQ"
-        elif price <= 0:
-            reason_code = "NO_PRICE"
-        elif (monthly[-2] + monthly[-1]) <= 0:
-            reason_code = "NO_DEMAND"
-        elif fqty <= 0:
-            reason_code = "NO_FORECAST"
-        elif gap <= 0:
-            reason_code = "STOCK_COVER"
-        else:
-            reason_code = "OTHER"
+        reason_code = zero_reason(
+            suggest=aa,
+            no_transfer=ag,
+            low_freq=l_count < 2,
+            no_price=price <= 0,
+            no_demand=(monthly[-2] + monthly[-1]) <= 0,
+            no_forecast=fqty <= 0,
+            stock_cover=gap <= 0,
+        )
         ab = aa
         ad = ab / pack if pack > 0 else 0.0
         ae = vol
@@ -195,7 +176,7 @@ def compute_run(conn, run, config, progress=None):
         am = j + k_sub
         an = price * ab / 10000.0
         nat_count = sum(int(national_count.get((code, month), 0) or 0) for month in nat_months)
-        nat_qty = sum(_float(national.get((code, month))) for month in nat_months)
+        nat_qty = sum(to_float(national.get((code, month))) for month in nat_months)
         lines.append((
             run_id, warehouse, code, (item or {}).get("part_name") or price_item.get("part_name") or "",
             monthly[0], monthly[1], monthly[2], monthly[3], monthly[4], monthly[5],
@@ -236,7 +217,7 @@ def compute_run(conn, run, config, progress=None):
         "amount_wan": round(stats["amount_wan"] or 0, 2),
         "suggest_volume": round(stats["suggest_volume"] or 0, 2),
         "forecast_parts": len(fmap),
-        "forecast_method": _param(params, "forecast_method", "auto"),
+        "forecast_method": param(params, "forecast_method", "auto"),
         "service_level": service_level,
         "lead_time_days": lead_time,
         "review_period_days": review,

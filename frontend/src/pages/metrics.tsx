@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
@@ -46,6 +46,9 @@ interface DailyRow {
   bo_denom: number;
   bo_numer: number;
   bo_rate: number | null;
+  /** 未成熟日的真实 BO 数：只用于逐日表展示，不进卡片与合计行 */
+  bo_denom_all: number;
+  bo_numer_all: number;
   mature: boolean;
 }
 
@@ -63,6 +66,8 @@ interface OwnerRow {
 interface ModeRow {
   mode: string;
   lines: number;
+  /** 拦截率分母：仅非新品且通过公共剔除项的行，不能拿 lines 顶替 */
+  denom: number;
   hit: number;
   /** 采购金额合计（元） */
   amount: number;
@@ -98,7 +103,10 @@ interface Summary {
     kc: BrandPack;
     mix_rate: number | null;
     mix_gap_pp: number | null;
-    mix_diff: number;
+    /** 两个品牌差额直接相加：真正还差多少行 */
+    mix_diff: number | null;
+    /** 75/25 合成后的加权缺口，量纲不是行数 */
+    mix_gap_lines: number | null;
     target: number;
   };
   newpart: Pack & {
@@ -178,13 +186,6 @@ function rateCell(
   );
 }
 
-/** 汇总拦截率 = 事业部与凯程的分子分母直接相加（不是 75/25 加权）。 */
-function sumRate(hqNumer: number, kcNumer: number, hqDenom: number, kcDenom: number) {
-  const denom = hqDenom + kcDenom;
-  if (!denom) return { rate: null as number | null, denom: 0 };
-  return { rate: (hqNumer + kcNumer) / denom, denom };
-}
-
 /* ------------------------------------------------------------------ 页面 */
 
 export default function MetricsPage() {
@@ -195,6 +196,12 @@ export default function MetricsPage() {
   const newpartRef = useRef<HTMLInputElement>(null);
   const [uploadingPms, setUploadingPms] = useState(false);
   const [importingNewpart, setImportingNewpart] = useState(false);
+  // 上传时用的导出日；补录昨天的表必须能改，否则会被记成今天
+  const [exportDate, setExportDate] = useState(() => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  });
   // 支持 /metrics?miss=1 深链直接打开未拦截明细（也方便自动化截图核对）
   const [detail, setDetail] = useState<{ owner?: string; miss: boolean } | null>(() => {
     const search = new URLSearchParams(window.location.search);
@@ -220,7 +227,7 @@ export default function MetricsPage() {
     try {
       const result = await api<{ lines?: number; export_date?: string; message?: string }>(
         "/api/metrics/pms/upload",
-        { method: "POST", rawBody: file }
+        { method: "POST", rawBody: file, query: { export_date: exportDate } }
       );
       toast(
         `已上传并重算：${num(result.lines || 0)} 行（导出日 ${result.export_date || "-"}）`
@@ -293,9 +300,11 @@ export default function MetricsPage() {
           : "非新品拦截率 · 新品拦截率 · BO 订单七天满足率"
       }
     >
-      <button className="btn" onClick={() => setMapping(true)}>
-        负责人映射
-      </button>
+      {me && hasPerm(me, "action.metrics.dealer_map") && (
+        <button className="btn" onClick={() => setMapping(true)}>
+          负责人映射
+        </button>
+      )}
       {me && hasPerm(me, "action.metrics.newpart_import") && (
         <>
           <input
@@ -329,6 +338,15 @@ export default function MetricsPage() {
               if (file) void uploadPms(file);
             }}
           />
+          <input
+            className="input"
+            type="date"
+            value={exportDate}
+            max={data?.today}
+            title="这份导出实际是哪天的数据（默认今天）"
+            onChange={(event) => setExportDate(event.target.value)}
+            style={{ width: 150 }}
+          />
           <button
             className="btn"
             onClick={() => pmsRef.current?.click()}
@@ -350,6 +368,25 @@ export default function MetricsPage() {
         {head}
         <Panel title="指标监控">
           <Loading text="正在读取 PMS 导出" />
+        </Panel>
+      </>
+    );
+  }
+
+  if (summary.isError) {
+    return (
+      <>
+        {head}
+        <Panel title="指标监控读取失败">
+          <Empty
+            title="接口报错，不是 pms_root 配置问题"
+            hint={(summary.error as Error)?.message || "请稍后重试或联系管理员。"}
+            action={
+              <button className="btn" onClick={() => void summary.refetch()}>
+                重试
+              </button>
+            }
+          />
         </Panel>
       </>
     );
@@ -377,9 +414,10 @@ export default function MetricsPage() {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(data.today || "");
     return m ? `${Number(m[2])}月${Number(m[3])}日` : "M月D日";
   })();
-  const regularOk = (regular.mix_rate ?? 0) >= regular.target;
-  const newOk = (newpart.rate ?? 0) >= newpart.target;
-  const boOk = (bo.rate ?? 0) >= bo.target;
+  // rate 为 null 表示分母为 0（本月无数据），不能当成 0% 判不达标
+  const regularOk = regular.mix_rate === null || regular.mix_rate >= regular.target;
+  const newOk = newpart.rate === null || newpart.rate >= newpart.target;
+  const boOk = bo.rate === null || bo.rate >= bo.target;
   const newPartBad = Boolean(newpart.stale) || !newpart.list_count;
 
   const totals = data.daily.reduce(
@@ -411,11 +449,12 @@ export default function MetricsPage() {
   const modeTotal = data.modes.reduce(
     (acc, row) => {
       acc.lines += row.lines;
+      acc.denom += row.denom;
       acc.hit += row.hit;
       acc.amount += row.amount || 0;
       return acc;
     },
-    { lines: 0, hit: 0, amount: 0 }
+    { lines: 0, denom: 0, hit: 0, amount: 0 }
   );
 
   return (
@@ -431,6 +470,9 @@ export default function MetricsPage() {
               目标 {pct(regular.target, 1)} · {diffText(regular.mix_diff)} 行　
               <span className="muted">
                 （事业部 {pct(regular.hq.rate, 2)}｜凯程 {pct(regular.kc.rate, 2)}）
+              </span>
+              　<span className="muted" title="75/25 合成后的加权缺口，量纲不是行数">
+                加权缺口 {diffText(regular.mix_gap_lines)}
               </span>
             </>
           }
@@ -537,7 +579,7 @@ export default function MetricsPage() {
 
       <Panel
         title="按负责人"
-        sub={`点负责人查看其未拦截明细；分母 < 30（BO < 10）的行不参与达标判定。BO 只统计提交日 ≤ ${data.mature_until} 的成熟订单`}
+        sub={`点负责人查看其未拦截明细；分母 < 30（BO < 10）的行照常算拦截率，但置灰且不参与达标判定。BO 只统计提交日 ≤ ${data.mature_until} 的成熟订单`}
         flush
       >
         <div className="table-wrap">
@@ -563,12 +605,14 @@ export default function MetricsPage() {
                   <td>{row.owner}</td>
                   <td className="num">{num(row.e_denom)}</td>
                   <td className="num">{num(row.f_hit)}</td>
-                  {row.e_denom < 30 ? (
-                    <td className="num muted" title="分母 < 30，不参与达标判定">
-                      样本不足
-                    </td>
-                  ) : (
-                    rateCell(row.f_hit / row.e_denom, row.e_denom, regular.target)
+                  {rateCell(
+                    row.f_hit / row.e_denom,
+                    row.e_denom,
+                    regular.target,
+                    row.e_denom < 30
+                      ? `分母 ${num(row.e_denom)} < 30，样本不足，不参与达标判定`
+                      : undefined,
+                    row.e_denom < 30
                   )}
                   <td className={"num" + (newPartBad ? " muted" : "")}>
                     {num(row.new_denom)}
@@ -576,27 +620,25 @@ export default function MetricsPage() {
                   <td className={"num" + (newPartBad ? " muted" : "")}>
                     {num(row.new_hit)}
                   </td>
-                  {row.new_denom < 30 ? (
-                    <td className="num muted" title="分母 < 30，不参与达标判定">
-                      样本不足
-                    </td>
-                  ) : (
-                    rateCell(
-                      row.new_hit / row.new_denom,
-                      row.new_denom,
-                      newpart.target,
-                      undefined,
-                      newPartBad
-                    )
+                  {rateCell(
+                    row.new_hit / row.new_denom,
+                    row.new_denom,
+                    newpart.target,
+                    row.new_denom < 30
+                      ? `分母 ${num(row.new_denom)} < 30，样本不足，不参与达标判定`
+                      : undefined,
+                    newPartBad || row.new_denom < 30
                   )}
                   <td className="num">{num(row.bo_denom)}</td>
                   <td className="num">{num(row.bo_hit)}</td>
-                  {row.bo_denom < 10 ? (
-                    <td className="num muted" title="分母 < 10，不参与达标判定">
-                      样本不足
-                    </td>
-                  ) : (
-                    rateCell(row.bo_hit / row.bo_denom, row.bo_denom, bo.target)
+                  {rateCell(
+                    row.bo_hit / row.bo_denom,
+                    row.bo_denom,
+                    bo.target,
+                    row.bo_denom < 10
+                      ? `分母 ${num(row.bo_denom)} < 10，样本不足，不参与达标判定`
+                      : undefined,
+                    row.bo_denom < 10
                   )}
                   <td>
                     <button
@@ -615,9 +657,9 @@ export default function MetricsPage() {
 
       <Panel
         title="每日指标（按提交日期）"
-        sub={`非新品 事业部/凯程分列，汇总拦截率 = 两品牌分子分母直接相加；考核口径仍按 ${Math.round(
+        sub={`非新品 事业部/凯程分列，汇总拦截率按 ${Math.round(
           data.weights.hq * 100
-        )}/${Math.round(data.weights.kc * 100)} 合成。BO 只统计提交日 ≤ ${data.mature_until} 的成熟订单`}
+        )}/${Math.round(data.weights.kc * 100)} 考核口径合成。BO 逐日照常计算，未成熟日（提交日 > ${data.mature_until}）置灰且不计入卡片与合计`}
         flush
         actions={
           <>
@@ -641,7 +683,12 @@ export default function MetricsPage() {
                 <th className="num">凯程·分母</th>
                 <th className="num">凯程·拦截</th>
                 <th className="num">凯程·拦截率</th>
-                <th className="num" title="事业部与凯程分子分母直接相加">
+                <th
+                  className="num"
+                  title={`事业部与凯程按 ${Math.round(data.weights.hq * 100)}/${Math.round(
+                    data.weights.kc * 100
+                  )} 合成`}
+                >
                   汇总拦截率
                 </th>
                 <th className="num">新品·分母</th>
@@ -654,7 +701,6 @@ export default function MetricsPage() {
             </thead>
             <tbody>
               {data.daily.map((row) => {
-                const sum = sumRate(row.hq_numer, row.kc_numer, row.hq_denom, row.kc_denom);
                 return (
                   <tr key={row.date}>
                     <td>{row.date}</td>
@@ -664,7 +710,7 @@ export default function MetricsPage() {
                     <td className="num">{num(row.kc_denom)}</td>
                     <td className="num">{num(row.kc_numer)}</td>
                     {rateCell(row.kc_rate, row.kc_denom, regular.target)}
-                    {rateCell(sum.rate, sum.denom, regular.target)}
+                    {rateCell(row.mix_rate, row.hq_denom + row.kc_denom, regular.target)}
                     <td className={"num" + (newPartBad ? " muted" : "")}>
                       {num(row.new_denom)}
                     </td>
@@ -680,9 +726,15 @@ export default function MetricsPage() {
                       </>
                     ) : (
                       <>
-                        <td className="num muted">-</td>
-                        <td className="num muted">-</td>
-                        <td className="num muted">待成熟</td>
+                        <td className="num muted">{num(row.bo_denom_all)}</td>
+                        <td className="num muted">{num(row.bo_numer_all)}</td>
+                        {rateCell(
+                          row.bo_denom_all ? row.bo_numer_all / row.bo_denom_all : null,
+                          row.bo_denom_all,
+                          bo.target,
+                          `未成熟（提交日 > ${data.mature_until}），不计入 BO 卡片与合计`,
+                          true
+                        )}
                       </>
                     )}
                   </tr>
@@ -699,7 +751,7 @@ export default function MetricsPage() {
                 <td className="num">{num(totals.kc_numer)}</td>
                 {rateCell(regular.kc.rate, regular.kc.denom, regular.target)}
                 {rateCell(
-                  sumRate(totals.hq_numer, totals.kc_numer, totals.hq_denom, totals.kc_denom).rate,
+                  regular.mix_rate,
                   totals.hq_denom + totals.kc_denom,
                   regular.target
                 )}
@@ -734,7 +786,9 @@ export default function MetricsPage() {
                 <th className="num">金额（万元）</th>
                 <th className="num">金额占比</th>
                 <th className="num">算作拦截</th>
-                <th className="num">占本方式</th>
+                <th className="num" title="分母只含非新品且通过公共剔除项的行">
+                  分母内拦截率
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -750,7 +804,7 @@ export default function MetricsPage() {
                     {modeTotal.amount ? pct(row.amount / modeTotal.amount, 2) : "-"}
                   </td>
                   <td className="num">{num(row.hit)}</td>
-                  <td className="num muted">{row.lines ? pct(row.hit / row.lines, 1) : "-"}</td>
+                  <td className="num muted">{row.denom ? pct(row.hit / row.denom, 1) : "-"}</td>
                 </tr>
               ))}
             </tbody>
@@ -763,7 +817,7 @@ export default function MetricsPage() {
                 <td className="num">100.00%</td>
                 <td className="num">{num(modeTotal.hit)}</td>
                 <td className="num">
-                  {modeTotal.lines ? pct(modeTotal.hit / modeTotal.lines, 1) : "-"}
+                  {modeTotal.denom ? pct(modeTotal.hit / modeTotal.denom, 1) : "-"}
                 </td>
               </tr>
             </tfoot>
@@ -906,6 +960,16 @@ function LineDetail({
       </div>
       {rows.isLoading ? (
         <Loading />
+      ) : rows.isError ? (
+        <Empty
+          title="明细读取失败"
+          hint={(rows.error as Error)?.message || "请稍后重试。"}
+          action={
+            <button className="btn" onClick={() => void rows.refetch()}>
+              重试
+            </button>
+          }
+        />
       ) : !data || !data.rows.length ? (
         <Empty text="没有符合条件的明细" />
       ) : (
@@ -967,25 +1031,43 @@ interface RegionStat {
 function DealerMapping({ onClose }: { onClose: () => void }) {
   const toast = useApp((state) => state.toast);
   const [keyword, setKeyword] = useState("");
+  const [debouncedKeyword, setDebouncedKeyword] = useState("");
   const [region, setRegion] = useState("");
   const [onlyUnmapped, setOnlyUnmapped] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [regionDraft, setRegionDraft] = useState<Record<string, string>>({});
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [bulkOwner, setBulkOwner] = useState("");
 
+  // 搜索框每敲一个字符都会触发一次全表扫的 CTE 查询，必须防抖
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedKeyword(keyword), 300);
+    return () => clearTimeout(timer);
+  }, [keyword]);
+
+  // 筛选条件变了就清空勾选：picked 跨条件残留会让批量操作提交到看不见的行
+  useEffect(() => {
+    setPicked({});
+  }, [debouncedKeyword, region, onlyUnmapped]);
+
   const list = useQuery({
-    queryKey: ["metrics", "dealers", keyword, region, onlyUnmapped],
+    queryKey: ["metrics", "dealers", debouncedKeyword, region, onlyUnmapped],
     queryFn: () =>
-      api<{ rows: DealerRow[]; regions: RegionStat[]; total: number; unmapped: number }>(
-        "/api/metrics/dealers",
-        {
-          query: {
-            q: keyword,
-            region,
-            unmapped: onlyUnmapped ? "1" : "0",
-          },
-        }
-      ),
+      api<{
+        rows: DealerRow[];
+        regions: RegionStat[];
+        total: number;
+        unmapped: number;
+        filtered_total: number;
+        filtered_unmapped: number;
+        truncated: boolean;
+      }>("/api/metrics/dealers", {
+        query: {
+          q: debouncedKeyword,
+          region,
+          unmapped: onlyUnmapped ? "1" : "0",
+        },
+      }),
   });
 
   const rows = list.data?.rows ?? [];
@@ -995,13 +1077,14 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
 
   const save = async (row: DealerRow) => {
     const owner = (draft[row.dealer_code] ?? row.owner ?? "").trim();
+    const regionGroup = (regionDraft[row.dealer_code] ?? row.region_group ?? "").trim();
     try {
       await api("/api/metrics/dealers", {
         method: "PUT",
         body: {
           dealer_code: row.dealer_code,
           dealer_name: row.dealer_name,
-          region_group: row.region_group,
+          region_group: regionGroup,
           owner,
         },
       });
@@ -1025,6 +1108,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       toast(`已把 ${res.updated} 家经销商设为「${res.owner}」`);
       setPicked({});
       setDraft({});
+      setRegionDraft({});
       await list.refetch();
     } catch (err) {
       toast((err as Error).message || "批量保存失败", "err");
@@ -1044,6 +1128,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       toast(`已把该区域组 ${res.updated} 家经销商设为「${res.owner}」`);
       setPicked({});
       setDraft({});
+      setRegionDraft({});
       await list.refetch();
     } catch (err) {
       toast((err as Error).message || "批量保存失败", "err");
@@ -1102,7 +1187,12 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
           />
           只看未映射
         </label>
-        <span className="muted">共 {num(rows.length)} 家</span>
+        <span className="muted">
+          共 {num(list.data?.filtered_total ?? 0)} 家
+          {list.data?.truncated
+            ? `（仅列出前 ${num(rows.length)} 家，请用搜索或区域组缩小范围）`
+            : ""}
+        </span>
       </div>
 
       <div
@@ -1139,11 +1229,28 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
 
       {list.isLoading ? (
         <Loading />
+      ) : list.isError ? (
+        <Empty
+          title="经销商列表读取失败"
+          hint={(list.error as Error)?.message || "请稍后重试。"}
+          action={
+            <button className="btn" onClick={() => void list.refetch()}>
+              重试
+            </button>
+          }
+        />
       ) : !rows.length ? (
         <Empty text="没有匹配的经销商" />
       ) : (
         <div className="table-wrap" style={{ maxHeight: 420 }}>
-          <table className="tbl" style={{ minWidth: 780 }}>
+          <datalist id="metrics-region-options">
+            {regions
+              .filter((item) => item.region_group !== "__blank__")
+              .map((item) => (
+                <option key={item.region_group} value={item.region_group} />
+              ))}
+          </datalist>
+          <table className="tbl" style={{ minWidth: 920 }}>
             <thead>
               <tr>
                 <th style={{ width: 36 }}>
@@ -1183,12 +1290,26 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                     </td>
                     <td>{row.dealer_code}</td>
                     <td>{row.dealer_name}</td>
-                    <td className="muted">{row.region_group || "-"}</td>
+                    <td>
+                      <input
+                        className="input"
+                        list="metrics-region-options"
+                        value={regionDraft[row.dealer_code] ?? row.region_group ?? ""}
+                        placeholder="未归组"
+                        onChange={(event) =>
+                          setRegionDraft((prev) => ({
+                            ...prev,
+                            [row.dealer_code]: event.target.value,
+                          }))
+                        }
+                        style={{ width: 130 }}
+                      />
+                    </td>
                     <td className="num muted">{row.lines ? num(row.lines) : "-"}</td>
                     <td>
                       <input
                         className="input"
-                        defaultValue={row.owner || ""}
+                        value={draft[row.dealer_code] ?? row.owner ?? ""}
                         placeholder={missing ? "未映射" : ""}
                         onChange={(event) =>
                           setDraft((prev) => ({ ...prev, [row.dealer_code]: event.target.value }))

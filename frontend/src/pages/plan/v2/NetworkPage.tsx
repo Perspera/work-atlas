@@ -20,7 +20,7 @@ export default function NetworkPage() {
   if (runs.isLoading) return <Loading text="正在加载多仓计划" />;
   if (runs.error) return <Empty title="多仓计划加载失败" hint={errText(runs.error)} />;
   const rows = runs.data?.rows || [];
-  const latest = rows.find((row: any) => row.status === "ready" || row.status === "published") || rows[0];
+  const latest = rows.find((row: any) => row.status === "ready") || rows[0];
   const summary = latest?.summary || {};
 
   return (
@@ -55,7 +55,11 @@ export default function NetworkPage() {
 
       <Panel title="最近 V2.0 批次" flush>
         {rows.length === 0 ? (
-          <Empty title="还没有 V2.0 批次" hint="到“多仓计划”新建 2026-12 全部分仓批次，再回详情计算。" />
+          <Empty
+            title="还没有 V2.0 批次"
+            hint="到“多仓计划”新建 2026-12 全部分仓批次，再回详情计算。"
+            action={<Link className="btn" to="/plan/v2/runs">去新建</Link>}
+          />
         ) : (
           <div className="tbl-wrap">
             <table className="tbl">

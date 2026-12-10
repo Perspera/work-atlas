@@ -7,7 +7,9 @@
 - PMS 导出的 xlsx **没有 sharedStrings**，字符串一律是 inlineStr，只处理
   ``t="s"`` 会把整表读成 None。
 - 同一个 sheet 内**列名会重复**（出库时间 ×3、销售单号 ×2、销售时间 ×2），
-  必须按列序号取值：销售时间取 AM（38），空了再退 AH（33）。
+  必须按列序号取值：销售时间只取 AM（38）。AH（33）虽然表头也是「销售时间」，
+  但那是另一张单据的时间，兜底会把「在途满足」这类尚未实际销售的行错算成已拦截，
+  与指标监控表口径不一致，因此不再回退。
 - ``(订单号, 备件编码, 提交日期)`` **不是唯一键**：一个订单行会被"部分满足"
   拆成多行（如数量 5 → 满足 1 本地库存 + 4 总部BO）。因此主键用整行快照
   ``line_key = sha1(...)``，绝不去重。
@@ -60,9 +62,6 @@ COL = {
     "brand": 44,
 }
 
-#: 销售时间有两列：AM(38) 优先，AH(33) 兜底。
-SALES_TIME_FALLBACK = 33
-
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pms_line (
   line_key     TEXT PRIMARY KEY,
@@ -97,6 +96,7 @@ CREATE TABLE IF NOT EXISTS pms_line (
 CREATE INDEX IF NOT EXISTS idx_pms_line_submit ON pms_line(submit_date);
 CREATE INDEX IF NOT EXISTS idx_pms_line_order  ON pms_line(order_no);
 CREATE INDEX IF NOT EXISTS idx_pms_line_dealer ON pms_line(dealer_code);
+CREATE INDEX IF NOT EXISTS idx_pms_line_export ON pms_line(export_date);
 
 CREATE TABLE IF NOT EXISTS pms_meta (
   k TEXT PRIMARY KEY,
@@ -286,9 +286,9 @@ def parse_file(path, export_date):
         part_code = (cells.get(COL["part_code"]) or "").strip()
         if not order_no and not part_code:
             continue
-        sales_time = _dt(cells.get(COL["sales_time"])) or _dt(
-            cells.get(SALES_TIME_FALLBACK)
-        )
+        # 只取 AM(38)。AH(33) 表头同为「销售时间」但属另一张单据，回退会让
+        # 「本地配送中心在途满足」这类尚未实际销售的行被错算成已拦截。
+        sales_time = _dt(cells.get(COL["sales_time"]))
         # 指标全部按自然日算（源表用 LEFT(Q,10)），提交日期只保留到日。
         submit = _day(cells.get(COL["submit_date"]))
         satisfy_time = _dt(cells.get(COL["satisfy_time"]))
@@ -359,6 +359,32 @@ UPLOAD_KEEP_DAYS = 14
 def pms_root(config):
     root = (config or {}).get("pms_root") or ""
     return root if root and os.path.isdir(root) else ""
+
+
+_BIZ_TZ_WARNED = set()
+
+
+def biz_today(config=None):
+    """业务日：优先用 config 的 biz_tz（IANA 时区名），否则退回服务器本地时区。
+
+    服务器跑在 UTC 时 date.today() 在北京时间 08:00 前会算成昨天，
+    discover_source 会把已放好的当天导出当成「未来文件」直接忽略掉。
+    """
+    name = str((config or {}).get("biz_tz") or "").strip()
+    if not name:
+        return date.today()
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo(name)).date()
+    except Exception as exc:  # noqa: BLE001  缺 tzdata 或时区名写错
+        if name not in _BIZ_TZ_WARNED:
+            _BIZ_TZ_WARNED.add(name)
+            db._log(
+                "biz_tz=%s 不生效，仍用服务器本地时区（%s: %s）。"
+                "Windows/精简容器需先 pip install tzdata。" % (name, type(exc).__name__, exc)
+            )
+        return date.today()
 
 
 def upload_root(config):
@@ -436,9 +462,10 @@ def discover_source(config, today=None):
     """扫 Z 盘 pms_root 与本机 upload 根，返回应入库的那一份导出（或 None）。
 
     选优顺序：当天日期优先 → 当天里 mtime 最新 → Z 盘优先；当天没有则
-    回退最近一次（日期 ≤ 今天）。
+    回退最近一次（日期 ≤ 今天）。候选全部晚于今天时返回 None —— 不能回退
+    到未来日期的导出，那会让 data_date 跳到未来、month_bounds 跟着跳月。
     """
-    today = today or date.today().isoformat()
+    today = today or biz_today(config).isoformat()
     pool = _candidates(pms_root(config), "pms") + _candidates(upload_root(config), "upload")
     if not pool:
         return None
@@ -447,7 +474,9 @@ def discover_source(config, today=None):
         pool = todays
     else:
         past = [c for c in pool if c["export_date"] <= today]
-        pool = past or pool
+        if not past:
+            return None
+        pool = past
     return max(
         pool,
         key=lambda c: (c["export_date"], c["mtime"], 1 if c["source"] == "pms" else 0),
@@ -459,7 +488,7 @@ def discover_source(config, today=None):
 
 def upload_target(config, day=None):
     """上传文件的落点：<upload>/<YYYY>年/<M>月/<M月D日>/派单监控表.xlsx。"""
-    day = day or date.today().isoformat()
+    day = day or biz_today(config).isoformat()
     y, m, d = (int(x) for x in day.split("-"))
     return os.path.join(
         upload_root(config), "%04d年" % y, "%d月" % m, "%d月%d日" % (m, d), TARGET_FILE
@@ -508,7 +537,7 @@ def prune_uploads(config, keep_days=None):
     root = upload_root(config)
     if not os.path.isdir(root):
         return 0
-    cutoff = date.today() - timedelta(days=keep)
+    cutoff = biz_today(config) - timedelta(days=keep)
     removed = 0
     try:
         years = [d for d in os.listdir(root) if YEAR_DIR_RE.match(d)]
@@ -652,7 +681,8 @@ def load_file(conn, path, export_date, chunk=2000):
 
 
 def meta(conn, key, default=""):
-    ensure_schema(conn)
+    # 不调 ensure_schema：那是 8 条 DDL，会拿写锁。调用方（summary / scan /
+    # import_newpart）都已先建好表。
     row = conn.execute("SELECT v FROM pms_meta WHERE k = ?", (key,)).fetchone()
     return (row["v"] if row else None) or default
 
@@ -851,24 +881,24 @@ def import_newpart(conn, path, month=None, source_name=None):
         (code, name, imp_month or fallback, stamp)
         for code, name, imp_month in rows_by_code.values()
     ]
-    conn.execute("BEGIN IMMEDIATE")
-    try:
+    all_months = sorted({row[2] for row in imported})
+    meta_rows = [
+        ("newpart_month", all_months[-1]),
+        ("newpart_months", ",".join(all_months)),
+        ("newpart_count", str(len(imported))),
+        ("newpart_imported_at", stamp),
+        ("newpart_source_name", source_name or os.path.basename(path)),
+    ]
+    with db.transaction(conn):
         conn.execute("DELETE FROM pms_newpart")
         conn.executemany(
             "INSERT OR REPLACE INTO pms_newpart (part_code, part_name, list_month, updated_at) "
             "VALUES (?, ?, ?, ?)",
             imported,
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
-    all_months = sorted({row[2] for row in imported})
-    set_meta(conn, "newpart_month", all_months[-1])
-    set_meta(conn, "newpart_months", ",".join(all_months))
-    set_meta(conn, "newpart_count", str(len(imported)))
-    set_meta(conn, "newpart_imported_at", stamp)
-    set_meta(conn, "newpart_source_name", source_name or os.path.basename(path))
+        # 直接写 pms_meta：set_meta() 会先 ensure_schema()，而 executescript() 会隐式
+        # 提交当前事务，meta 就不再和清单替换同生共死了。
+        conn.executemany("INSERT OR REPLACE INTO pms_meta (k, v) VALUES (?, ?)", meta_rows)
     return {
         "count": len(imported),
         "list_month": all_months[-1],
@@ -879,7 +909,8 @@ def import_newpart(conn, path, month=None, source_name=None):
 
 def newpart_status(conn):
     """当前库里的新品清单：条数 / 清单月份 / 最近导入时间。"""
-    ensure_schema(conn)
+    # 不调 ensure_schema：summary() 是只读接口，跑 9 条 DDL 会去抢写锁。
+    # 调用方（metrics.summary）已通过 ensure_view 建好表。
     row = conn.execute(
         "SELECT COUNT(*) AS c, MAX(list_month) AS month FROM pms_newpart"
     ).fetchone()

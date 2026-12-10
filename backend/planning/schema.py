@@ -93,11 +93,6 @@ CREATE TABLE IF NOT EXISTS plan_run (
   network_json TEXT,
   source_mode TEXT NOT NULL DEFAULT 'new',
   note TEXT,
-  reject_reason TEXT,
-  reject_code TEXT,
-  submitted_hash TEXT,
-  approved_hash TEXT,
-  published_hash TEXT,
   summary_json TEXT,
   error TEXT,
   progress INTEGER DEFAULT 0,
@@ -106,14 +101,7 @@ CREATE TABLE IF NOT EXISTS plan_run (
   created_by_name TEXT,
   created_at TEXT,
   started_at TEXT,
-  finished_at TEXT,
-  submitted_at TEXT,
-  reviewed_at TEXT,
-  reviewed_by INTEGER,
-  reviewed_by_name TEXT,
-  published_at TEXT,
-  published_by INTEGER,
-  published_by_name TEXT
+  finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_plan_run_period ON plan_run(period, id DESC);
 CREATE INDEX IF NOT EXISTS ix_plan_run_status ON plan_run(status, id DESC);
@@ -208,17 +196,18 @@ CREATE TABLE IF NOT EXISTS plan_override (
 );
 CREATE INDEX IF NOT EXISTS ix_plan_override_run ON plan_override(run_id, id DESC);
 
-CREATE TABLE IF NOT EXISTS plan_run_snapshot (
+CREATE TABLE IF NOT EXISTS plan_export_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id INTEGER NOT NULL,
-  content_hash TEXT,
+  exported_by INTEGER,
+  exported_by_name TEXT,
+  scope TEXT,
   line_count INTEGER DEFAULT 0,
-  summary_json TEXT,
-  created_by INTEGER,
-  created_by_name TEXT,
+  filename TEXT,
+  fmt TEXT,
   created_at TEXT
 );
-CREATE INDEX IF NOT EXISTS ix_plan_snapshot_run ON plan_run_snapshot(run_id, id DESC);
+CREATE INDEX IF NOT EXISTS ix_plan_export_log_run ON plan_export_log(run_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS plan_quality_issue (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -247,6 +236,8 @@ CREATE TABLE IF NOT EXISTS plan_no_transfer_manual (
   part_name TEXT,
   reason TEXT,
   active INTEGER DEFAULT 1,
+  deleted_at TEXT,
+  deleted_by TEXT,
   created_by INTEGER,
   created_by_name TEXT,
   created_at TEXT,
@@ -370,6 +361,24 @@ CREATE TABLE IF NOT EXISTS plan_model (
   error TEXT,
   trained_at TEXT,
   trained_by TEXT
+);
+
+-- 卡片改量的字段配置：每人一份，前端按此渲染卡片上显示哪些列
+CREATE TABLE IF NOT EXISTS plan_card_prefs (
+  user_id INTEGER PRIMARY KEY,
+  fields_json TEXT,
+  sort TEXT,
+  decision_json TEXT,
+  updated_at TEXT
+);
+
+-- 明细表的列配置：每人一份。fields_json 是显示哪些字段及顺序，
+-- widths_json 是用户手工覆盖的列宽（未覆盖的走按数据算出的默认宽）
+CREATE TABLE IF NOT EXISTS plan_lines_prefs (
+  user_id INTEGER PRIMARY KEY,
+  fields_json TEXT,
+  widths_json TEXT,
+  updated_at TEXT
 );
 """
 
@@ -541,6 +550,20 @@ def effective_params(conn, warehouse=""):
     return values
 
 
+def param_sources(conn, warehouse=""):
+    """每个参数项的实际来源：default（代码默认）/ global（全局覆盖）/ warehouse（单仓覆盖）。"""
+    sources = {key: "default" for key in PARAM_DEFAULTS}
+    for row in conn.execute("SELECT key FROM plan_param WHERE scope_warehouse=''"):
+        if row["key"] in sources:
+            sources[row["key"]] = "global"
+    scope = str(warehouse or "")
+    if scope:
+        for row in conn.execute("SELECT key FROM plan_param WHERE scope_warehouse=?", (scope,)):
+            if row["key"] in sources:
+                sources[row["key"]] = "warehouse"
+    return sources
+
+
 def ensure_schema(conn):
     """幂等建表 + 种子数据。"""
     conn.executescript(SCHEMA)
@@ -550,12 +573,7 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_run", "strategy", "TEXT")
     _ensure_column(conn, "plan_run", "model_id", "INTEGER")
     _ensure_column(conn, "plan_run", "network_json", "TEXT")
-    _ensure_column(conn, "plan_run", "reject_reason", "TEXT")
-    _ensure_column(conn, "plan_run", "reject_code", "TEXT")
     _ensure_column(conn, "plan_line", "reason_code", "TEXT")
-    _ensure_column(conn, "plan_run", "submitted_hash", "TEXT")
-    _ensure_column(conn, "plan_run", "approved_hash", "TEXT")
-    _ensure_column(conn, "plan_run", "published_hash", "TEXT")
     _ensure_column(conn, "plan_line", "j6_avg", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_line", "current_est", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_model", "activated_at", "TEXT")
@@ -563,6 +581,13 @@ def ensure_schema(conn):
     _ensure_column(conn, "plan_forecast", "safety_stock", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_forecast", "target_stock", "REAL DEFAULT 0")
     _ensure_column(conn, "plan_part", "lead_time_days", "REAL DEFAULT 30")
+    _ensure_column(conn, "plan_no_transfer_manual", "deleted_at", "TEXT")
+    _ensure_column(conn, "plan_no_transfer_manual", "deleted_by", "TEXT")
+    # 卡片改量：已看标记（遍历时跳过）
+    _ensure_column(conn, "plan_line", "seen_at", "TEXT")
+    _ensure_column(conn, "plan_line", "seen_by", "INTEGER")
+    _ensure_column(conn, "plan_line", "seen_by_name", "TEXT")
+    _ensure_column(conn, "plan_card_prefs", "decision_json", "TEXT")
     _migrate_plan_line(conn)
     conn.execute(
         "INSERT INTO meta(key, value) VALUES('plan_schema_version', ?) "

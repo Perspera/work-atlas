@@ -20,7 +20,9 @@ BO 七天满足率（复刻源表 I/J 列）：
     成熟窗口 = 提交日期 ≤ 数据日 − 7（数据日 = 最近一次导出日）。
 """
 
+import hashlib
 import os
+import sqlite3
 from datetime import datetime, timedelta
 
 from backend.collect import pms_ingest
@@ -107,9 +109,30 @@ FROM flagged
 )
 
 
+_VIEW_VERSION = hashlib.sha1(VIEW_SQL.encode("utf-8")).hexdigest()[:16]
+
+
 def ensure_view(conn):
+    """视图只在缺失或口径变更时重建。
+
+    读接口绝不能每次跑 DROP VIEW + CREATE VIEW：那要拿写锁，会和 load_file
+    的长写事务抢锁，且 DROP 与 CREATE 之间存在视图不存在的窗口。
+    """
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='view' AND name='v_pms_calc'"
+    ).fetchone():
+        try:
+            row = conn.execute("SELECT v FROM pms_meta WHERE k='view_version'").fetchone()
+        except sqlite3.Error:
+            row = None
+        if row and row["v"] == _VIEW_VERSION:
+            return
     pms_ingest.ensure_schema(conn)
     conn.executescript(VIEW_SQL)
+    conn.execute(
+        "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('view_version', ?)",
+        (_VIEW_VERSION,),
+    )
 
 
 # ------------------------------------------------------------------ 小工具
@@ -164,7 +187,11 @@ def data_date(conn):
 # ------------------------------------------------------------------ 聚合
 
 def daily(conn, start, end, mature_until):
-    """按提交日期一行，三段指标全在里面。BO 只统计成熟窗口内的提交日。"""
+    """按提交日期一行，三段指标全在里面。
+
+    BO 有两套口径：bo_i/bo_j 只统计成熟窗口内的提交日（卡片与合计行用），
+    bo_i_all/bo_j_all 不过滤（未成熟日展示用，不进卡片）。
+    """
     rows = conn.execute(
         """
         SELECT submit_date,
@@ -175,6 +202,8 @@ def daily(conn, start, end, mature_until):
                SUM(g_denom) AS new_g, SUM(h_hit) AS new_h,
                SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS bo_i,
                SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS bo_j,
+               SUM(i_denom) AS bo_i_all,
+               SUM(j_hit)   AS bo_j_all,
                COUNT(*) AS lines
         FROM v_pms_calc
         WHERE submit_date >= ? AND submit_date <= ?
@@ -215,7 +244,8 @@ def modes(conn, start, end):
     rows = conn.execute(
         """
         SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode,
-               COUNT(*) AS lines, SUM(f_hit) AS hit, SUM(amount) AS amount
+               COUNT(*) AS lines, SUM(e_denom) AS denom, SUM(f_hit) AS hit,
+               SUM(amount) AS amount
         FROM v_pms_calc
         WHERE submit_date >= ? AND submit_date <= ?
         GROUP BY 1 ORDER BY lines DESC
@@ -226,6 +256,8 @@ def modes(conn, start, end):
         {
             "mode": r["mode"],
             "lines": _i(r["lines"]),
+            # 拦截率的分母（仅非新品且通过公共剔除项的行），不能拿 lines 顶替
+            "denom": _i(r["denom"]),
             "hit": _i(r["hit"]),
             # 采购金额合计（元），展示端换算成万元
             "amount": round(float(r["amount"] or 0), 2),
@@ -295,14 +327,19 @@ def quality(conn, start, end):
         {
             "code": "Q07",
             "name": "无销售时间但有分母",
-            "value": one("days_to_sale IS NULL AND mode_blank = 0 AND is_new = 0"),
+            "value": one("days_to_sale IS NULL AND e_denom = 1"),
             "note": "源表 IFERROR 语义：进拦截率分母但永远不算拦截成功，会压低约 0.5pp",
             "level": "WARN",
         },
         {
             "code": "Q08",
             "name": "提交日期晚于数据日",
-            "value": one("submit_date > ?", (data_date(conn) or "9999-12-31",)),
+            # 不能套 one()：它的窗口上界 end 就是数据日，加了 submit_date > end 恒为 0。
+            "value": _i(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM pms_line WHERE submit_date > ?", (end,)
+                ).fetchone()["c"]
+            ),
             "note": "导出里混进了未来日期的行（时区/补录），已于窗口外不参与统计",
             "level": "WARN",
         },
@@ -355,13 +392,20 @@ def summary(conn, config=None):
     mix_rate = None
     if hq["rate"] is not None and kc["rate"] is not None:
         mix_rate = WEIGHT_HQ * hq["rate"] + WEIGHT_KC * kc["rate"]
-    mix_diff = int(
-        round(
-            WEIGHT_HQ * gap_diff(hq["numer"], hq["denom"], TARGET_REGULAR)
-            * 1.0
-            + WEIGHT_KC * gap_diff(kc["numer"], kc["denom"], TARGET_REGULAR)
+    mix_diff = None
+    mix_gap_lines = None
+    if mix_rate is not None:
+        # 考核口径的加权缺口（75/25 合成后还差多少），量纲是「加权行数」，不能当行数读
+        mix_gap_lines = int(
+            round(
+                WEIGHT_HQ * gap_diff(hq["numer"], hq["denom"], TARGET_REGULAR)
+                + WEIGHT_KC * gap_diff(kc["numer"], kc["denom"], TARGET_REGULAR)
+            )
         )
-    )
+        # 真正缺多少行：两个品牌的差额直接相加
+        mix_diff = gap_diff(hq["numer"], hq["denom"], TARGET_REGULAR) + gap_diff(
+            kc["numer"], kc["denom"], TARGET_REGULAR
+        )
 
     new_numer = sum(_i(v.get("h_hit")) for v in per_brand.values())
     new_denom = sum(_i(v.get("g_denom")) for v in per_brand.values())
@@ -396,6 +440,9 @@ def summary(conn, config=None):
                 "bo_denom": _i(r["bo_i"]),
                 "bo_numer": _i(r["bo_j"]),
                 "bo_rate": _rate(_i(r["bo_j"]), _i(r["bo_i"])),
+                # 未成熟日的真实 BO 数，仅供逐日表展示，不参与卡片与合计行
+                "bo_denom_all": _i(r["bo_i_all"]),
+                "bo_numer_all": _i(r["bo_j_all"]),
                 "mature": r["submit_date"] <= mature_until,
             }
         )
@@ -408,7 +455,7 @@ def summary(conn, config=None):
     )
 
     export_date = pms_ingest.meta(conn, "export_date")
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = pms_ingest.biz_today(config).isoformat()
     list_status = pms_ingest.newpart_status(conn)
     list_stale = bool(list_status["list_month"]) and list_status["list_month"] != day[:7]
 
@@ -436,6 +483,7 @@ def summary(conn, config=None):
             "mix_rate": mix_rate,
             "mix_gap_pp": _pp(mix_rate, TARGET_REGULAR),
             "mix_diff": mix_diff,
+            "mix_gap_lines": mix_gap_lines,
             "target": TARGET_REGULAR,
         },
         "newpart": {
@@ -487,14 +535,21 @@ def line_page(conn, start, end, owner=None, brand=None, only_miss=False, page=1,
     total = _i(
         conn.execute("SELECT COUNT(*) AS c FROM v_pms_calc WHERE " + clause, params).fetchone()["c"]
     )
-    size = max(1, min(int(size or 50), 500))
-    page = max(1, int(page or 1))
+    try:
+        size = max(1, min(int(size or 50), 500))
+    except (TypeError, ValueError):
+        size = 50
+    try:
+        page = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page = 1
     rows = conn.execute(
         "SELECT submit_date, order_no, dealer_name, owner_name, part_code, part_name, "
         "order_type, satisfy_mode, satisfy_qty, qty, days_to_sale, brand_group, is_new, "
         "f_hit, h_hit "
         "FROM v_pms_calc WHERE " + clause +
-        " ORDER BY submit_date DESC, order_no LIMIT ? OFFSET ?",
+        # line_key 兜底：同一订单号会有「部分满足」拆出的多行，排序键不唯一时翻页会重复/漏行
+        " ORDER BY submit_date DESC, order_no, line_key LIMIT ? OFFSET ?",
         params + [size, (page - 1) * size],
     ).fetchall()
     return {
@@ -511,11 +566,63 @@ def _src_db():
     return None
 
 
+def _write_daily_snapshot(conn, export_date):
+    """把当期汇总写进 pms_metric_daily。
+
+    pms_line 每次整表替换，历史指标只能从这里回溯，所以入库成功就必须落一份快照。
+    """
+    if not export_date:
+        return
+    ensure_view(conn)
+    start, end = month_bounds(export_date)
+    mature_until = shift_day(export_date, -MATURE_DAYS)
+    rows = conn.execute(
+        """
+        SELECT brand_group,
+               SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
+               SUM(g_denom) AS g_denom, SUM(h_hit) AS h_hit,
+               SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS i_denom,
+               SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS j_hit
+        FROM v_pms_calc
+        WHERE submit_date >= ? AND submit_date <= ?
+        GROUP BY brand_group
+        """,
+        (mature_until, mature_until, start, end),
+    ).fetchall()
+    per_brand = {r["brand_group"]: dict(r) for r in rows}
+    snap = {}
+    for brand, key in (("品牌事业部", "hq"), ("凯程汽车", "kc")):
+        d = per_brand.get(brand) or {}
+        snap["regular_" + key] = (_i(d.get("e_denom")), _i(d.get("f_hit")))
+    snap["newpart"] = (
+        sum(_i(v.get("g_denom")) for v in per_brand.values()),
+        sum(_i(v.get("h_hit")) for v in per_brand.values()),
+    )
+    snap["bo"] = (
+        sum(_i(v.get("i_denom")) for v in per_brand.values()),
+        sum(_i(v.get("j_hit")) for v in per_brand.values()),
+    )
+    conn.executemany(
+        "INSERT OR REPLACE INTO pms_metric_daily "
+        "(stat_month, stat_date, metric, denom, numer) VALUES (?,?,?,?,?)",
+        [
+            (export_date[:7], export_date, metric, denom, numer)
+            for metric, (denom, numer) in snap.items()
+        ],
+    )
+
+
 def scan(conn, config, force=False):
     """采集一次（供接口与后台线程共用）。"""
-    return pms_ingest.scan(conn, config, force=force, src_db=_src_db())
+    report = pms_ingest.scan(conn, config, force=force, src_db=_src_db())
+    if not report.get("skipped"):
+        _write_daily_snapshot(conn, report.get("export_date"))
+    return report
 
 
 def maybe_scan(conn, config):
     """后台线程调用，自带 10 分钟节流，避免频繁扫网络盘。"""
-    return pms_ingest.maybe_scan(conn, config, src_db=_src_db())
+    report = pms_ingest.maybe_scan(conn, config, src_db=_src_db())
+    if not report.get("skipped"):
+        _write_daily_snapshot(conn, report.get("export_date"))
+    return report

@@ -1,5 +1,7 @@
 /** 统一请求封装：同源 Cookie、写操作带 X-Dashboard-Client、401/428 交给上层处理。 */
 
+import { useApp } from "./store";
+
 export class ApiError extends Error {
   status: number;
 
@@ -72,7 +74,60 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   return data as T;
 }
 
-/** 下载导出文件：直接用浏览器打开，复用服务端的 Content-Disposition。 */
-export function download(path: string, query?: Record<string, QueryValue>) {
-  window.location.href = buildUrl(path, query);
+type DownloadResult = { ok: true; filename: string } | { ok: false; message: string };
+
+/** 下载导出文件并返回结果（成功已触发浏览器下载；失败返回错误信息，由调用方就地展示）。 */
+export async function downloadResult(
+  path: string,
+  query?: Record<string, QueryValue>,
+): Promise<DownloadResult> {
+  const url = buildUrl(path, query);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "GET", credentials: "same-origin" });
+  } catch {
+    return { ok: false, message: "网络异常，导出失败" };
+  }
+  if (!res.ok) {
+    let message = `导出失败（${res.status}）`;
+    if (res.status === 403) message = "无导出权限";
+    const type = res.headers.get("content-type") || "";
+    if (type.includes("json")) {
+      try {
+        const data: unknown = await res.json();
+        if (data && typeof data === "object" && "error" in data) {
+          message = String((data as { error: unknown }).error);
+        }
+      } catch {
+        /* 忽略响应体解析失败 */
+      }
+    }
+    if (res.status === 401 || res.status === 428) {
+      window.dispatchEvent(new CustomEvent(AUTH_EVENT));
+    }
+    return { ok: false, message };
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") || "";
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  const plain = /filename="?([^";]+)"?/i.exec(disposition);
+  const fallback = path.split("/").filter(Boolean).pop() || "download";
+  let filename = fallback;
+  if (utf8) filename = decodeURIComponent(utf8[1]);
+  else if (plain) filename = plain[1];
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+  return { ok: true, filename };
+}
+
+/** 下载导出文件：失败停留当前页并 toast 报错（兼容旧调用）。 */
+export async function download(path: string, query?: Record<string, QueryValue>): Promise<void> {
+  const result = await downloadResult(path, query);
+  if (!result.ok) useApp.getState().toast(result.message, "err");
 }
