@@ -45,12 +45,14 @@ def _display_width(value):
 
 def _build_sheet(ws, rows, header=None, preamble=()):
     """在已创建的 write_only worksheet 上写入说明行 / 表头 / 数据行并设置冻结与列宽。"""
+    from itertools import islice
+
     from openpyxl.cell import WriteOnlyCell
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     head_fill = PatternFill("solid", fgColor="EEF1F4")
-    head_font = Font(bold=True)
+    head_font = Font(bold=True, size=13)
     center = Alignment(vertical="center")
 
     def head_cell(value):
@@ -60,30 +62,45 @@ def _build_sheet(ws, rows, header=None, preamble=()):
         cell.alignment = center
         return cell
 
+    # write_only 模式下写出第一行时列宽/冻结/行高就已定稿，之后再设置不会保存；
+    # 所以先取前 100 行样本算宽度，再开始写。
+    rows_iter = iter(rows)
+    sample = list(islice(rows_iter, 100))
     widths = {}
-    # write_only 模式下必须在写入任何行之前设置冻结窗格，否则保存后丢失
+    if header:
+        for idx, value in enumerate(header, start=1):
+            # 表头比数据大 2 号（13 vs 11），宽度按 1.3 倍预留，避免表头文字被截断
+            widths[idx] = max(widths.get(idx, 0), _display_width(value) * 1.3)
+    for row in sample:
+        for idx, value in enumerate(row, start=1):
+            widths[idx] = max(widths.get(idx, 0), _display_width(value))
+    for idx, width in widths.items():
+        ws.column_dimensions[get_column_letter(idx)].width = min(60, max(8, width + 2))
+
     head_rows = (len(preamble) if preamble else 0) + (1 if header else 0)
+    # write_only 模式下必须在写入任何行之前设置冻结窗格与表头行高，否则保存后丢失
     ws.freeze_panes = "A%d" % (head_rows + 1)
+    if header:
+        ws.row_dimensions[head_rows].height = 32
 
     if preamble:
         for line in preamble:
             ws.append(list(line))
     if header:
         ws.append([head_cell(value) for value in header])
-        for idx, value in enumerate(header, start=1):
-            widths[idx] = max(widths.get(idx, 0), _display_width(value))
-    for count, row in enumerate(rows):
+
+    def append_row(row):
         cells = []
         for value in row:
             if isinstance(value, str) and len(value) > MAX_CELL_TEXT:
                 value = value[:MAX_CELL_TEXT]
             cells.append(value)
-            # 宽度只采样前 100 行，避免几万行时做无谓的字符串宽度计算
-            if count < 100:
-                widths[len(cells)] = max(widths.get(len(cells), 0), _display_width(value))
         ws.append(cells)
-    for idx, width in widths.items():
-        ws.column_dimensions[get_column_letter(idx)].width = min(60, max(8, width + 2))
+
+    for row in sample:
+        append_row(row)
+    for row in rows_iter:
+        append_row(row)
 
 
 def xlsx_bytes(sheet_name, rows, header=None, preamble=()):
