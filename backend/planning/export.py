@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """计划建议的导出（XLSX/CSV）。"""
 from backend.exporting import csv_bytes, xlsx_bytes, xlsx_multi_sheet
 from backend.planning import engine
@@ -41,9 +41,9 @@ FIXED_WIDTH_PX = {"part_code": 120, "part_name": 140, "ab_final": 96, "menu": 40
 #: 宽度夹取范围与字号假设（px）
 MIN_COL_WIDTH = 28
 MAX_COL_WIDTH = 120
-HEADER_FONT_PX = 10
+HEADER_FONT_PX = 12
 BODY_FONT_PX = 11.5
-CELL_PADDING = 8
+CELL_PADDING = 12
 
 #: 文本列：没有数值最大值，按表头宽度定
 TEXT_FIELDS = frozenset({
@@ -55,6 +55,38 @@ TEXT_FIELDS = frozenset({
 def _text_px(text, font_px):
     """粗估文本像素宽：中文按字号，ASCII 按 0.55 倍字号。"""
     return sum(font_px if ord(ch) > 127 else font_px * 0.55 for ch in text)
+
+
+def _header_text_px(text, font_px):
+    """表头是 600 粗体，ASCII 比正文宽：大写/数字/标点分别取不同倍率。"""
+    total = 0.0
+    for ch in text:
+        if ord(ch) > 127:
+            total += font_px
+        elif ch.isupper():
+            total += font_px * 0.78
+        elif ch.isdigit():
+            total += font_px * 0.60
+        elif ch.islower():
+            total += font_px * 0.55
+        else:
+            total += font_px * 0.42
+    return total
+
+
+def _header_width_px(header, font_px):
+    """表头最多折两行时所需的单行像素宽。
+
+    有空格（如「2026-06 销量」）优先在空格处断行；无空格时枚举两行折点，
+    取「较长一行最短」的折法，避免「回测WAPE」这类中英混排折成三行。
+    """
+    parts = header.split()
+    if len(parts) > 1:
+        return max(_header_text_px(part, font_px) for part in parts)
+    best = _header_text_px(header, font_px)
+    for index in range(1, len(header)):
+        best = min(best, max(_header_text_px(header[:index], font_px), _header_text_px(header[index:], font_px)))
+    return best
 
 
 def _display_text(value, decimals):
@@ -83,15 +115,25 @@ def _value_texts(field, max_abs, max_frac, min_value):
     return texts
 
 
-def column_widths(conn, run_id):
+def column_widths(conn, run_id, period=None):
     """按本批实际数据的最大显示宽度逐列算宽（px）。
 
     宽度 = max(本列最宽的显示文本, 表头折成两行后的宽度) + 内边距，
     再夹到 [MIN_COL_WIDTH, MAX_COL_WIDTH]。这样 4,849.14 的列会比只有 6 的列宽，
     不会再出现「值挤成一片」。
 
+    表头要按页面渲染的文本算：月份列会替换成「2026-06 销量」，
+    不能沿用静态的「销量1」。未传 period 时从 plan_run 反查。
+
     一次聚合查询扫一遍 plan_line，不按列循环。
     """
+    if period is None and conn is not None and run_id is not None:
+        row = conn.execute("SELECT period FROM plan_run WHERE id=?", (run_id,)).fetchone()
+        period = row[0] if row else None
+    headers = list(HEADERS)
+    months = engine.months_before(period, engine.MONTHS) if period else []
+    for index, month in enumerate(months):
+        headers[2 + index] = "%s 销量" % month
     numeric = [f for f in FIELDS if f not in TEXT_FIELDS and f not in FIXED_WIDTH_PX]
     text = [f for f in FIELDS if f in TEXT_FIELDS]
     agg = []
@@ -115,11 +157,11 @@ def column_widths(conn, run_id):
     text_len = {f: (row[cursor + i] if row else None) for i, f in enumerate(text)}
 
     widths = dict(FIXED_WIDTH_PX)
-    for field, header in zip(FIELDS, HEADERS):
+    for field, header in zip(FIELDS, headers):
         if field in widths:
             continue
-        # 表头允许折两行：取一半字符数
-        header_px = _text_px(header, HEADER_FONT_PX) / 2 if header else 0
+        # 表头最多折两行：有空格时优先在空格处断行，否则按一半字符数折行
+        header_px = _header_width_px(header, HEADER_FONT_PX) if header else 0
         if field in TEXT_FIELDS:
             # 文本值不折行，按最长字符数估（中文按字号算）
             value_px = float(text_len.get(field) or 0) * BODY_FONT_PX
@@ -350,3 +392,4 @@ def no_transfer_export(conn):
     rows = [merged[code] for code in sorted(merged)]
     header = ["零件编码", "零件名称", "来源", "类型", "原因"]
     return xlsx_bytes("不做调拨清单", rows, header=header), "不做调拨清单.xlsx"
+
