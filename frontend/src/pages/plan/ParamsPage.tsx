@@ -256,7 +256,7 @@ export default function ParamsPage() {
                 const overridden = Boolean(scope) && source === "warehouse";
                 return (
                   <div className="form-row" key={field.key}>
-                    <label>
+                    <label title={field.hint || undefined}>
                       {field.label}
                       {sourceMeta && (
                         <span className={sourceMeta.className} style={{ marginLeft: 8 }}>
@@ -287,7 +287,6 @@ export default function ParamsPage() {
                         onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value })}
                       />
                     )}
-                    {field.hint && <div className="plan-hint">{field.hint}</div>}
                     {errors[field.key] && <div className="plan-field-error">{errors[field.key]}</div>}
                     {overridden && (
                       <button
