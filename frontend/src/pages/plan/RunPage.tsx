@@ -479,7 +479,7 @@ function ExportDialog({ run, onClose }: { run: any; onClose: () => void }) {
       scope,
       fmt,
       split,
-      content: JSON.stringify(selectedGroups),
+      content: JSON.stringify(content),
     });
     setBusy(false);
     if (!result.ok) setError(result.message);
@@ -498,7 +498,12 @@ function ExportDialog({ run, onClose }: { run: any; onClose: () => void }) {
           <button className="btn" onClick={onClose}>
             取消
           </button>
-          <button className="btn btn-primary" disabled={busy || unsupported} onClick={() => void submit()}>
+          <button
+            className="btn btn-primary"
+            disabled={busy || unsupported || selectedGroups.length === 0}
+            title={selectedGroups.length === 0 ? "至少勾选一个内容组" : undefined}
+            onClick={() => void submit()}
+          >
             {busy ? "导出中…" : "导出"}
           </button>
         </>

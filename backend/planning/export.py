@@ -199,11 +199,21 @@ def resolve_split(split="none"):
 
 
 def resolve_content(content=None):
-    """把前端 content 组开关归一为 {group: bool}，缺省全开。"""
+    """把前端 content 组开关归一为 {group: bool}，缺省全开。
+
+    兼容两种写法：对象 {values: true, ...}（显式开关）与数组 ["values", "calc"]
+    （只列启用的组，未列出的视为关闭）。
+    """
     if content is None:
         content = {}
+    if isinstance(content, (list, tuple)):
+        for key in content:
+            if key not in CONTENT_GROUPS:
+                raise ValueError("未知导出内容组：%s" % key)
+        enabled = set(content)
+        return {group: group in enabled for group in CONTENT_GROUPS}
     if not isinstance(content, dict):
-        raise ValueError("content 参数需为对象")
+        raise ValueError("content 参数需为对象或数组")
     for key in content:
         if key not in CONTENT_GROUPS:
             raise ValueError("未知导出内容组：%s" % key)
