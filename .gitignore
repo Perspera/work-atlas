@@ -59,3 +59,7 @@ dist/
 .scratch/
 .workbuddy-ai/
 .archify/
+
+# 前端构建临时目录（esbuild 中转文件）
+frontend/.build-tmp/
+
