@@ -401,9 +401,7 @@ export default function BoardPage() {
             <span className={`board-source${isPage && pageQuery.data?.source === "personal" ? " personal" : ""}`}>
               {sourceLabel}
             </span>
-            {canEdit
-              ? "拖动卡片移动（KPI 卡整张可拖），从任意边/角拉伸改变大小；Ctrl+Z 撤销 / Ctrl+Y 重做。"
-              : "当前账号对该看板只有查看权限"}
+            {canEdit ? "拖动卡片移动，边缘拉伸改尺寸；Ctrl+Z/Y 撤销/重做。" : "当前账号对该看板只有查看权限"}
           </div>
           {canEdit && isPage && pageQuery.data?.source === "personal" && canPublish && (
             <div className="page-hint">

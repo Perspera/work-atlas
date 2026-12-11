@@ -59,7 +59,6 @@ export function ZoneNamesPanel({ bare = false }: { bare?: boolean }) {
     <Panel
       bare={bare}
       title={bare ? undefined : "库区名称"}
-      sub="给库区代码配中文名，图表/表格显示为“F 散件区”；留空只显示代码"
       actions={data?.can_edit ? (
         <button className="btn btn-sm btn-primary" disabled={save.isPending}
           onClick={() => save.mutate()}>
@@ -77,7 +76,7 @@ export function ZoneNamesPanel({ bare = false }: { bare?: boolean }) {
               <tr>
                 <th>库区代码</th>
                 <th className="num">行数</th>
-                <th>中文名</th>
+                <th title="留空只显示代码；图表/表格显示为“F 散件区”">中文名</th>
                 <th>显示效果</th>
               </tr>
             </thead>

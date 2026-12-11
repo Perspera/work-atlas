@@ -179,15 +179,17 @@ export default function NoTransferPage() {
 
   return (
     <>
-      <PageHead
-        title="不做调拨清单"
-        sub="自动派生自供应信息/价格销售状态；手工条目可增删，自动条目只能“本次排除”。"
-      />
+      <PageHead title="不做调拨清单" />
       <Panel
         title="清单明细"
         actions={
           <>
-            <button className="btn" disabled={!canManage || refresh.isPending} onClick={() => refresh.mutate()}>
+            <button
+              className="btn"
+              disabled={!canManage || refresh.isPending}
+              title="按供应信息/价格销售状态重建自动条目；手工条目不受影响"
+              onClick={() => refresh.mutate()}
+            >
               {refresh.isPending ? "重建中…" : "重建派生清单"}
             </button>
             <button className="btn" onClick={() => download("/api/plan/no-transfer/export")}>

@@ -410,8 +410,7 @@ function CardFieldConfig({
   return (
     <Modal title="配置卡片字段" onClose={onClose}>
       <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-        字段名与明细表「全列视图」一致。左边调卡片上的显示顺序，右边增删。
-        备件编码 / 名称 / 仓固定在最前。
+        字段名与明细表一致；左侧排序、右侧增删；备件编码 / 名称 / 仓固定在最前。
       </div>
       <div className="plan-card-cfg">
         <div>
@@ -444,7 +443,7 @@ function CardFieldConfig({
           决策区右侧的附加字段（{pickedDecision.length}）
         </div>
         <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
-          显示在「偏离」右边，改数量时箱数/金额/体积会跟着预览。可以全不选。
+          显示在「偏离」右侧，改数量时预览箱数 / 金额 / 体积。
         </div>
         <div className="plan-card-add">
           {pool.map((f) => (

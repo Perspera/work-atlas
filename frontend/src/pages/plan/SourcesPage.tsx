@@ -87,10 +87,7 @@ export default function SourcesPage() {
 
   return (
     <>
-      <PageHead
-        title="数据源"
-        sub="ASN、库存、订单池、供应信息与价格表；历史订单池只在首次或补历史时上传。"
-      />
+      <PageHead title="数据源" />
 
       <input
         ref={fileInput}
@@ -119,10 +116,7 @@ export default function SourcesPage() {
         </div>
       )}
 
-      <Panel
-        title="数据源就绪度"
-        sub="每次计划前先确认必需数据；缺项会导致包装、价格或库存口径不完整。"
-      >
+      <Panel title="数据源就绪度">
         <div className="plan-readiness">
           <div className="plan-readiness-bar" aria-hidden="true">
             {readinessKinds.map((kind) => (
@@ -154,7 +148,7 @@ export default function SourcesPage() {
         </div>
       </Panel>
       <div className="plan-two-col">
-      <Panel title="基础数据（按需更新）" sub="主数据、替换件、价格表更新后也会刷新配置；不做调拨清单会随供应信息/价格自动派生。">
+      <Panel title="基础数据（按需更新）">
         <div className="plan-source-list">
           {KINDS.map((kind) => {
             const required = (data.required || []).includes(kind.key);
@@ -179,10 +173,7 @@ export default function SourcesPage() {
         </div>
       </Panel>
 
-      <Panel
-        title="历史数据维护"
-        sub="历史订单池只用于生成 6-11 月销量与全国月度面板，通常只需上传一次；之后每次计划不用重复上传。"
-      >
+      <Panel title="历史数据维护">
         <div className="plan-history-count">
           已发现 <strong>{num(historyFiles)}</strong> 个历史文件
           {historyFiles > 0 && <span className="muted"> · 已有历史数据，无需重复上传</span>}

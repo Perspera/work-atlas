@@ -154,10 +154,7 @@ export default function SourcesPage() {
 
   return (
     <>
-      <PageHead
-        title="数据源"
-        sub="WMS 自动下载、手动投放文件与扫描台账都集中在这里；日常只需要看「数据源与扫描」和「文件台账」"
-      />
+      <PageHead title="数据源" />
 
       {isLoading && <Loading />}
       {error && <Empty text={(error as Error).message} />}
@@ -211,7 +208,6 @@ export default function SourcesPage() {
 
           <Panel
             title="备件主数据（调拨价）"
-            sub="收货/上架金额 = 报表数量 × 主数据调拨价；主数据取自 Z 盘「备件主数据*.xlsx」，解析在后台进行，完成后自动刷新"
             actions={
               canPartsImport ? (
                 <>
@@ -231,6 +227,7 @@ export default function SourcesPage() {
                   <button
                     className="btn btn-sm btn-primary"
                     disabled={partsBusy || partsImport?.state === "running"}
+                    title="主数据取自 Z 盘「备件主数据*.xlsx」；收货/上架金额 = 报表数量 × 主数据调拨价"
                     onClick={() => void importParts()}
                   >
                     {partsImport?.state === "running" ? "导入中…" : "导入 Z 盘最新主数据"}
@@ -247,7 +244,7 @@ export default function SourcesPage() {
               <>
                 <KpiBand cols={4}>
                   <Kpi label="SKU 总数" value={num(partsData.total_skus)} sub={`零价 ${num(partsData.zero_price_skus)} 个`} />
-                  <Kpi label="有单价" value={num(partsData.priced_skus)} sub="按调拨价" />
+                  <Kpi label="有单价" value={num(partsData.priced_skus)} />
                   <Kpi
                     label="单据缺价 SKU"
                     value={num(partsData.unmatched_parts)}

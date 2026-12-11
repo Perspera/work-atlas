@@ -347,10 +347,14 @@ export default function OutboundPage() {
     <>
       <PageHead
         title="出库归档"
-        sub="读取【出库】出库流程节点时间跟踪(配送中心)文件；按业务日保存归档，可按日期、表头筛选和导出"
       >
         {canScan && (
-          <button className="btn btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
+          <button
+            className="btn btn-primary"
+            disabled={scan.isPending}
+            title="读取【出库】出库流程节点时间跟踪(配送中心) 文件；按业务日保存归档"
+            onClick={() => scan.mutate()}
+          >
             {scan.isPending ? "扫描中…" : "立即扫描"}
           </button>
         )}
@@ -362,7 +366,7 @@ export default function OutboundPage() {
             sub={`业务日 ${archive.biz_date || date}`} />
           <Kpi label="文件大小" value={num((archive.stored_bytes || 0) / 1024 / 1024, 2)} unit="MB"
             sub={`${num(archive.sheets.reduce((sum, sheet) => sum + sheet.rows, 0))} 行 · ${num(archive.sheets.length)} 个工作表`} />
-          <Kpi label="字段数" value={num(archive.headers.length)} unit="列" sub="横向滚动 · 前 3 列冻结" />
+          <Kpi label="字段数" value={num(archive.headers.length)} unit="列" />
           <Kpi label="归档日期" value={num(dates.length)} unit="天"
             sub={dates[0]?.biz_date ? `最新 ${dates[0].biz_date}` : "—"} />
         </KpiBand>

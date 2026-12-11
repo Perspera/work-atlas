@@ -45,7 +45,7 @@ export default function ExportsPage() {
 
   return (
     <div className="page">
-      <PageHead title="导出中心" sub={`批次 ${run.data?.period || "—"} 的导出记录`}>
+      <PageHead title="导出中心" sub={run.data?.period ? `批次 ${run.data.period}` : undefined}>
         <Link className="btn" to={`/plan/runs/${id}`}>返回批次</Link>
       </PageHead>
       <Panel>

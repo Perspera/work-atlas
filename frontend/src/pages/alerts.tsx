@@ -278,7 +278,6 @@ export default function AlertsPage() {
     <>
       <PageHead
         title="预警中心"
-        sub="按模板里各线路的预警时间提醒，超时按下班时间；临近/超时自动通知线路负责人（复核完成率 100% 视为完成）"
       >
         <button className="btn" onClick={markAll}>全部已读</button>
         <button className="btn" onClick={refresh}>刷新</button>
@@ -343,7 +342,6 @@ export default function AlertsPage() {
         <div style={{ marginTop: 14 }}>
           <Panel
             title="今日仓库下班时间"
-            sub="下班时间每天可变（正常 17:30，加班可改），用于超时判定；预警时间由所选模板决定"
             flush
           >
             <div className="table-wrap">
@@ -352,7 +350,7 @@ export default function AlertsPage() {
                   <tr>
                     <th>仓库</th>
                     <th className="num">今日行数</th>
-                    <th>下班时间</th>
+                    <th title="下班时间每天可变（正常 17:30，加班可改），用于超时判定；预警时间由模板决定">下班时间</th>
                     <th>预警模板</th>
                     <th>操作</th>
                   </tr>
@@ -410,7 +408,7 @@ export default function AlertsPage() {
           <div style={{ marginTop: 14 }}>
             <Panel
               title="线路下班时间与负责人"
-              sub={`按模板里每条线路的预警时间提醒（到点提醒，不随下班时间换算）；超时后每 ${routes.data.repeat_minutes} 分钟重复`}
+              sub={`超时后每 ${routes.data.repeat_minutes} 分钟重复`}
               actions={
                 <button
                   className="btn btn-sm"

@@ -6,8 +6,6 @@ import { download } from "../lib/api";
 import { useBizDate } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
 
-const SUB = "今日订单量 / 登记 / 拣货 / 复核 / 出库 / 完成率；布局统一在「看板总台」编辑发布";
-
 export default function OverviewPage() {
   const date = useBizDate();
   const navigate = useNavigate();
@@ -17,7 +15,7 @@ export default function OverviewPage() {
 
   return (
     <>
-      <PageHead title="今日总览" sub={SUB}>
+      <PageHead title="今日总览">
         {canExport && (
           <>
             <button className="btn" onClick={() => download("/api/export/summary", { date })}>

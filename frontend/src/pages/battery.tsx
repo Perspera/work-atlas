@@ -250,7 +250,6 @@ export default function BatteryPage() {
     <>
       <PageHead
         title="动力电池登记"
-        sub="按订单组号自动列出动力电池候选，人工确认登记；数量/金额只取该组该备件编码的动力电池行"
       >
         {canManage && mode !== "monthly" && (
           <label className="btn" style={{ cursor: "pointer" }}>

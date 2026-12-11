@@ -160,8 +160,7 @@ function LinesColumnsConfig({
       ) : (
         <>
           <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
-            零件号 / 零件名称固定在最前，不能取消。列宽留空 = 按本批数据自动算
-            （{limits.min}–{limits.max}px）。
+            零件号 / 名称固定在最前；列宽留空 = 按本批数据自动算（{limits.min}–{limits.max}px）。
           </div>
           <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
             <button className="btn btn-sm" onClick={() => setPicked(defaultFields)}>载入精简列</button>
@@ -311,9 +310,8 @@ export default function RunPage({ section }: { section: Section }) {
 
       {["v1.5", "v2.0"].includes(data.plan_version) && (
         <div className="plan-warn" style={{ marginBottom: 8 }}>
-          <strong>预测绑定：</strong>本批次的目标库存/安全库存来自 {data.period} 的“预测与安全库存”。
+          <strong>预测绑定</strong>：目标/安全库存来自 {data.period} 预测；重算预测后请重算本批。
           <Link to="/plan/forecast" style={{ marginLeft: 6 }}>查看预测</Link>
-          ；预测重算后请重新计算本批次。
         </div>
       )}
 
@@ -422,7 +420,6 @@ export default function RunPage({ section }: { section: Section }) {
           {summary.demand_mode === "blend_current" ? `（当月权重 ${Math.round(weight * 100)}%）` : ""}
           {days ? `；当月覆盖 ${observed}/${days} 天` : ""}
           {summary.current_cap_ratio ? `；折算上限 ${summary.current_cap_ratio}×` : ""}
-          。建议量按“标准库存 − 可用库存 − 在途”计算，不直接等于月均销量。
         </div>
       )}
       {quality.length > 0 && (
@@ -492,8 +489,8 @@ function ExportDialog({ run, onClose }: { run: any; onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <span className="muted" style={{ marginRight: "auto", fontSize: 12 }}>
-            将导出 {num(rowCount)} 行（= 屏幕可见行）
+          <span className="muted" style={{ marginRight: "auto", fontSize: 12 }} title="与屏幕当前筛选后的可见行一致">
+            将导出 {num(rowCount)} 行
           </span>
           <button className="btn" onClick={onClose}>
             取消

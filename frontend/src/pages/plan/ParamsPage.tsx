@@ -116,6 +116,11 @@ const FIELD_GROUPS: Record<string, string> = {
 
 const GROUP_ORDER = ["需求口径", "预测方法", "安全库存", "调拨与多仓", "保留策略"];
 
+/** 分组口径说明：悬浮可见，避免在表单底部常驻一段方法论。 */
+const GROUP_HINT: Record<string, string> = {
+  安全库存: "安全库存 = 服务水平系数 × √(提前期 × 日需求方差 + 日均需求² × 提前期方差)。V1.5 按预测目标库存/安全库存计算；V1.0 按“标准库存 − 可用 − 在途”计算。",
+};
+
 function paramError(key: string, value: string | undefined, draft: Record<string, string>): string {
   if (value === undefined || value === "") return "必填";
   const rule = RULES[key];
@@ -195,16 +200,12 @@ export default function ParamsPage() {
 
   return (
     <>
-      <PageHead
-        title={inV2 ? "V2 参数" : "参数"}
-        sub="全局默认 + 分仓覆盖；保存后对新计算生效，已完成批次不自动变化。"
-      />
+      <PageHead title={inV2 ? "V2 参数" : "参数"} />
       {invalid && (
         <div className="plan-warn">有参数超出允许范围，请按字段下方提示修正后再保存。</div>
       )}
       <Panel
       title="计划参数"
-      sub="保存后对新计算生效；已完成的计划批次不会自动变化。"
       actions={
         <>
           <button className="btn" disabled={!canEdit} onClick={() => setDraft({ ...(params.data?.values || {}) })}>
@@ -243,7 +244,7 @@ export default function ParamsPage() {
           return (
             <div className="plan-params-group" key={group}>
               <div className="plan-params-group-head">
-                <span>{group}</span>
+                <span title={GROUP_HINT[group]}>{group}</span>
                 {groupErrors.length > 0 && (
                   <span className="badge danger">{groupErrors.length} 项未通过</span>
                 )}
@@ -304,10 +305,6 @@ export default function ParamsPage() {
           );
         })}
       </div>
-      <p className="muted" style={{ fontSize: 12, marginBottom: 0 }}>
-        说明：安全库存 = 服务水平系数 × √(提前期 × 日需求方差 + 日均需求² × 提前期方差)。V1.5 按预测目标库存/安全库存计算；
-        V1.0 仍按“标准库存 − 可用 − 在途”计算。
-      </p>
     </Panel>
     </>
   );

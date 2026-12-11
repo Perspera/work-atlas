@@ -141,10 +141,7 @@ export default function ForecastPage() {
 
   return (
     <>
-      <PageHead
-        title="预测与安全库存"
-        sub="按 ADI/CV² 分类选择统计方法并滚动回测；同时给出预测月需求、安全库存与目标库存。"
-      >
+      <PageHead title="预测与安全库存">
         <button
           className="btn"
           disabled={forecast.isFetching}
@@ -170,7 +167,7 @@ export default function ForecastPage() {
             <>
               <span className="muted">预测绑定：</span>
               <strong>{methodLabel(boundMethod)}</strong>
-              <span className="muted"> · V1.5 · {warehouse}（单仓）</span>
+              <span className="muted"> · V1.5 · {warehouse}</span>
               <Link to="/plan/params" className="plan-hint">去绑定 / 重新绑定 →</Link>
             </>
           ) : (
@@ -207,7 +204,6 @@ export default function ForecastPage() {
             </label>
             <button className="btn btn-sm" onClick={resetFilters} disabled={!activeFilters && sort === "ss"}>重置</button>
           </div>
-          <span className="muted">共 {num(filtered.length)} 个零件</span>
         </div>
         <div className="plan-chips" style={{ margin: "4px 0 0" }}>
           <button
@@ -244,24 +240,20 @@ export default function ForecastPage() {
       </Panel>
 
       <KpiBand cols={5}>
-        <Kpi label="预测零件" value={num(rows.length)} sub="有预测结果的零件" />
-        <Kpi label="预测月需求" value={num(total)} sub="件/月" />
-        <Kpi label="安全库存合计" value={num(ss)} sub="件" />
-        <Kpi label="目标库存合计" value={num(target)} sub="件" />
+        <Kpi label="预测零件" value={num(rows.length)} unit="个" />
+        <Kpi label="预测月需求" value={num(total)} unit="件/月" />
+        <Kpi label="安全库存合计" value={num(ss)} unit="件" />
+        <Kpi label="目标库存合计" value={num(target)} unit="件" />
         <Kpi
-          label="高误差零件"
+          label="高误差零件 WAPE>50%"
           value={num(highWape)}
-          sub={`WAPE > 50% · 占 ${pct(highPct, 1)}`}
+          sub={`占 ${pct(highPct, 1)}`}
           warn={highPct > 0.3}
         />
       </KpiBand>
 
       <div className="plan-detail-cols">
-        <Panel
-          title="预测与安全库存明细"
-          sub={`${period} / ${warehouse} / 共 ${num(filtered.length)} 个零件`}
-          flush
-        >
+        <Panel title="预测与安全库存明细" flush>
           {forecast.isLoading ? (
             <Loading text="正在加载预测" />
           ) : forecast.error ? (
@@ -269,7 +261,7 @@ export default function ForecastPage() {
           ) : rows.length === 0 ? (
             <Empty
               title="还没有预测"
-              hint="选择计划期与分仓后点“生成预测与安全库存”；需要先导入历史订单池。"
+              hint="点“生成预测与安全库存”生成；需先导入历史订单池。"
               action={hasPerm(me, "action.plan.run") ? (
                 <button className="btn btn-primary" disabled={run.isPending} onClick={() => run.mutate()}>
                   {run.isPending ? "计算中…" : "生成预测"}
@@ -339,15 +331,14 @@ export default function ForecastPage() {
         </Panel>
 
         <aside className="plan-side">
-          <Panel title="回测质量" sub="最近一次生成的滚动回测">
+          <Panel title="回测质量">
             <div className="plan-wape">{avgWape == null ? "—" : pct(avgWape, 1)}</div>
-            <div className="muted" style={{ fontSize: 12 }}>平均回测 WAPE（越低越好）</div>
-            <div className="progress" style={{ margin: "8px 0 10px" }}>
-              <span style={{ width: `${avgWape == null ? 0 : Math.min(100, avgWape * 100).toFixed(1)}%` }} />
-            </div>
-            <div className="plan-stat-row">
-              <span className="muted">高误差零件（WAPE &gt; 50%）</span>
-              <span className="num">{num(highWape)}（{pct(highPct, 1)}）</span>
+            <div className="muted" style={{ fontSize: 12 }}>平均回测 WAPE</div>
+            <div className="plan-meter">
+              <div className="progress">
+                <span style={{ width: `${avgWape == null ? 0 : Math.min(100, avgWape * 100).toFixed(1)}%` }} />
+              </div>
+              <i className="plan-meter-tick"><span>50%</span></i>
             </div>
             <div className="plan-stat-row">
               <span className="muted">有回测零件</span>
@@ -362,14 +353,13 @@ export default function ForecastPage() {
               </span>
             </div>
             <p className="muted" style={{ margin: "10px 0 0", fontSize: 12 }}>
-              生成时间 {latestBacktest?.created_at || "—"}。WAPE 偏高时，可到
-              <Link to="/plan/params" style={{ marginLeft: 4 }}>参数</Link> 调整 forecast_method 或最小历史月数。
+              生成于 {latestBacktest?.created_at || "—"}
             </p>
           </Panel>
 
-          <Panel title="方法分布" sub="按零件数统计" flush>
+          <Panel title="方法分布" flush>
             {methodCounts.length === 0 ? (
-              <Empty title="暂无预测数据" hint="生成预测后这里显示各方法的零件数。" />
+              <Empty title="暂无预测数据" hint="生成预测后显示。" />
             ) : (
               <div style={{ padding: "10px 14px" }}>
                 {methodCounts.map(({ key, count }) => (

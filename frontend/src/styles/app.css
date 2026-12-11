@@ -1859,6 +1859,16 @@ table.tbl.plan-table tbody tr:hover .plan-row-menu { background: #f7f9fb; }
 .plan-side > .panel { margin: 0; }
 .plan-detail-cols .plan-scroll { max-height: calc(100vh - 430px); }
 .plan-wape { font-size: 26px; font-weight: 600; line-height: 1.15; color: var(--text); font-variant-numeric: tabular-nums; }
+.plan-meter { position: relative; margin: 12px 0 10px; }
+.plan-meter .progress { margin: 0; }
+.plan-meter-tick {
+  position: absolute; top: -3px; bottom: -3px; left: 50%;
+  border-left: 1px dashed var(--muted); opacity: .65; pointer-events: none;
+}
+.plan-meter-tick > span {
+  position: absolute; top: -13px; left: -12px;
+  font-size: 10px; line-height: 1; color: var(--muted); background: var(--panel, #fff); padding: 0 2px;
+}
 .plan-stat-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 12px; border-top: 1px dashed var(--rule); }
 .plan-stat-row:first-of-type { border-top: 0; }
 .plan-method-row { display: grid; grid-template-columns: minmax(0, 1fr) 52px 84px; align-items: center; gap: 8px; padding: 4px 0; font-size: 12px; }

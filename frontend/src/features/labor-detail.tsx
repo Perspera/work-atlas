@@ -238,11 +238,11 @@ export default function LaborDetailPanel({ date }: { date: string }) {
 
   return (
     <>
-      <Panel title="筛选" sub="同一组组员排在一起：按 分组 → 合计行数 → 姓名 排序">
+      <Panel title="筛选">
         <div className="toolbar" style={{ flexWrap: "wrap", gap: 10 }}>
           <label className="small">
             分组{" "}
-            <select className="input" value={group} onChange={(event) => setGroup(event.target.value as "all" | LaborGroup)}>
+            <select className="input" title="同一组组员排在一起：按 分组 → 合计行数 → 姓名" value={group} onChange={(event) => setGroup(event.target.value as "all" | LaborGroup)}>
               <option value="all">全部（{data?.rows.length ?? 0} 人）</option>
               {GROUPS.map((key) => (
                 <option key={key} value={key}>
@@ -284,7 +284,6 @@ export default function LaborDetailPanel({ date }: { date: string }) {
 
       <Panel
         title="人员明细"
-        sub="每类作业的「校正」输入框留空 = 用自动工时；填入数字 = 按实际工时（0~24）。表头和前两列已冻结"
         flush
       >
         {isLoading && <Loading />}
@@ -304,7 +303,7 @@ export default function LaborDetailPanel({ date }: { date: string }) {
                     <Fragment key={kind.key}>
                       <th className="num">{kind.label}行</th>
                       <th className="num">{kind.label}工时</th>
-                      <th className="num">{kind.label}校正</th>
+                      <th className="num" title="留空 = 用自动工时；填数字 = 按实际工时（0~24）">{kind.label}校正</th>
                       <th className="num">{kind.label}人效</th>
                       {withAmount && <th className="num">{kind.label}金额</th>}
                     </Fragment>

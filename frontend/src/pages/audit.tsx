@@ -60,13 +60,13 @@ export default function AuditPage() {
 
   return (
     <>
-      <PageHead title="审计日志" sub="登录、改数据、发布看板等关键动作全部留痕，按时间倒序">
+      <PageHead title="审计日志">
         <span className="small muted">共 {data ? num(data.total) : "-"} 条</span>
       </PageHead>
 
       {data && (
         <KpiBand cols={4}>
-          <Kpi label="日志条数" value={num(data.total)} unit="条" sub="按时间倒序" />
+          <Kpi label="日志条数" value={num(data.total)} unit="条" />
           <Kpi label="本页条数" value={num(rows.length)} unit="条"
             sub={
               filters.user || filters.action || filters.target

@@ -12,6 +12,10 @@ const BRANCHES = [
 ];
 const DCS = ["电商总仓", "生态总仓", "生态空港仓"];
 
+/** 分配规则只作为「分仓」标题的悬浮说明，不在面板里常驻成段。 */
+const ALLOC_RULE = (summary: any) =>
+  `分配规则：先算每个分仓的缺口与目标库存，按覆盖率（现有库存+在途）/目标库存升序；总仓可分配量先扣除 ${Math.round((summary.dc_reserve_ratio ?? 0.1) * 100)}% 留存，包装取整后顺延。`;
+
 export default function NetworkPage() {
   const runs = useQuery({
     queryKey: ["plan", "runs", "v2.0"],
@@ -25,18 +29,18 @@ export default function NetworkPage() {
 
   return (
     <>
-      <PageHead title="网络总览" sub="3 个总仓 → 10 个分仓，按覆盖率优先级分配；不做分仓间调拨，不回写 PMS/ERP。" />
+      <PageHead title="网络总览" />
       <KpiBand cols={4}>
         <Kpi label="最新批次" value={latest ? `${latest.period}` : "—"} sub={latest ? `${latest.warehouse} · ${latest.status}` : "还没有 V2.0 批次"} />
-        <Kpi label="分仓行数" value={num(summary.lines || latest?.counts?.lines)} sub="每仓每零件一行" />
+        <Kpi label="分仓行数" value={num(summary.lines || latest?.counts?.lines)} />
         <Kpi label="建议零件" value={num(latest?.counts?.suggest_parts)} sub={`${num(latest?.counts?.suggest_qty)} 件`} />
-        <Kpi label="金额" value={money(latest?.counts?.amount_wan)} sub="万元" />
+        <Kpi label="金额" value={money(latest?.counts?.amount_wan)} unit="万元" />
       </KpiBand>
 
-      <Panel title="网络范围" sub="分仓与总仓">
+      <Panel title="网络范围">
         <div className="plan-two-col">
           <div>
-            <h4>分仓（10）</h4>
+            <h4 title={ALLOC_RULE(summary)}>分仓（10）</h4>
             <div className="plan-chips">
               {BRANCHES.map((name) => <span key={name} className="badge">{name}</span>)}
             </div>
@@ -48,9 +52,6 @@ export default function NetworkPage() {
             </div>
           </div>
         </div>
-        <p className="muted">
-          分配规则：先算每个分仓的缺口与目标库存，按覆盖率（现有库存+在途）/目标库存升序；总仓可分配量先扣除 {num((summary.dc_reserve_ratio ?? 0.1) * 100)}% 留存，包装取整后顺延。
-        </p>
       </Panel>
 
       <Panel title="最近 V2.0 批次" flush>

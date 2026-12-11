@@ -16,6 +16,13 @@ const VERSION_LABEL: Record<PlanVersion, string> = {
   "v2.0": "V2.0 多仓版",
 };
 
+/** 版本口径说明：只作为下拉的悬浮提示，不在表单里常驻成段。 */
+const VERSION_HINT: Record<PlanVersion, string> = {
+  "v1.0": "沿用现行 6 个月加权口径。",
+  "v1.5": "历史需求预测 + 安全库存计算目标库存，再生成调拨建议。",
+  "v2.0": "按 3 个总仓 → 10 个分仓统一分配，按覆盖率优先级；不做分仓间调拨。",
+};
+
 const BRANCHES = [
   "华南分仓", "华北分仓", "华东分仓", "华中分仓", "四川分仓",
   "云南分仓", "贵州分仓", "重庆分仓", "西北分仓", "新疆前置仓",
@@ -70,10 +77,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5", "v2.0"] }: { v
   const hasFilter = Boolean(keyword) || statusFilter !== "all" || versionFilter !== "all" || scopeFilter !== "all";
   return (
     <>
-      <PageHead
-        title="计划批次"
-        sub="按计划期管理批次；新建后进入详情计算、改量，完成后归档。"
-      />
+      <PageHead title="计划批次" />
 
       <div className="todo-strip">
           <button type="button" className={`todo${statusFilter === "all" ? " is-active" : ""}`} onClick={() => setStatusFilter("all")}>
@@ -138,7 +142,6 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5", "v2.0"] }: { v
             value={q}
             onChange={(event) => setQ(event.target.value)}
           />
-          <span className="muted">共 {num(filtered.length)} 批</span>
           <button
             className="btn"
             onClick={() => toast("列配置：计划期、范围、版本、状态、建议零件、金额、更新时间（演示）")}
@@ -312,6 +315,7 @@ function CreateRunModal({
           <label>计划版本</label>
           <select
             value={selectedVersion}
+            title={VERSION_HINT[selectedVersion]}
             onChange={(event) => setSelectedVersion(event.target.value as PlanVersion)}
           >
             {versions.map((version) => (
@@ -349,7 +353,7 @@ function CreateRunModal({
               ))}
             </div>
             <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-              已选 {warehouses.length} 个仓；可一次创建多个分仓批次。
+              已选 {warehouses.length} 个仓
             </div>
           </>
         )}
@@ -358,13 +362,6 @@ function CreateRunModal({
         <label>备注</label>
         <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="可选" />
       </div>
-      <p className="muted" style={{ fontSize: 12 }}>
-        {isV2
-          ? "V2.0 按 3 个总仓 → 10 个分仓统一分配，按覆盖率优先级；不做分仓间调拨。"
-          : selectedVersion === "v1.5"
-            ? "V1.5 用历史需求预测 + 安全库存计算目标库存，再生成调拨建议。"
-            : "V1.0 沿用现行 6 个月加权口径。"}
-      </p>
     </Modal>
   );
 }

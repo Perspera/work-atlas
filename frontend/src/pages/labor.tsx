@@ -120,7 +120,6 @@ function SettingsPanel({
   return (
     <Panel
       title="作业设置 · 工时口径与存档"
-      sub="相邻作业间隔、休息时段与人效存档；保存后对新计算生效"
       actions={
         <button className="btn btn-primary" disabled={busy || !loaded} onClick={save}>
           保存并生效
@@ -179,14 +178,6 @@ function SettingsPanel({
     </Panel>
   );
 }
-
-const TAB_SUBS: Record<LaborTab, string> = {
-  live: "一人一组、拣货/复核/收货/上架四类作业都计入 · 人效 = 行数 ÷ 有效作业工时",
-  summary: "仅统计名单内人员 · 周 / 月 / 季度汇总（含金额与上期对比）",
-  detail: "名单内全部人员的四类作业行数 / 工时 / 人效 / 金额；工时可直接校正，并填写当天备注",
-  groups: "人员按拣货 / 复核 / 收货 / 机动分组；一人只能归一个组，名单外作业不计入",
-  settings: "工时口径、休息时段与人效存档",
-};
 
 export default function LaborPage() {
   const date = useBizDate();
@@ -252,7 +243,7 @@ export default function LaborPage() {
     <>
       <PageHead
         title="人工作业量"
-        sub={tab === "live" ? `按作业日期统计 ${data?.date || date} · ${TAB_SUBS.live}` : TAB_SUBS[tab]}
+        sub={tab === "live" ? `按作业日期 ${data?.date || date}` : undefined}
       >
         <button className="btn" onClick={refresh}>刷新</button>
       </PageHead>
@@ -311,7 +302,7 @@ export default function LaborPage() {
           {error && <Empty text={(error as Error).message} />}
 
           {data && configured && ungrouped && (
-            <Panel title="被排除人员（不在名单内）" sub="这些人的作业量不计入上方与汇总；若属于某个组请加入名单">
+            <Panel title="被排除人员（不在名单内）">
               <div className="small" style={{ lineHeight: 1.9 }}>
                 共 <b>{ungrouped.people}</b> 人：
                 拣货 {ungrouped.pick.people} 人 / {num(ungrouped.pick.rows)} 行；

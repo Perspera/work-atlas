@@ -243,7 +243,6 @@ export default function DashboardPage() {
     <>
       <PageHead
         title="看板总台"
-        sub="管理各导航页看板与专题看板：点「编辑」改布局，改完「发布」就更新到对应页面"
       >
         {data?.can_create && (
           <button className="btn btn-primary" onClick={() => setCreateOpen(true)}>新建专题看板</button>
@@ -270,12 +269,12 @@ export default function DashboardPage() {
               sub={`${data.screen.interval}s/页 · ${AUDIO_LABELS[data.screen.audio.mode] || data.screen.audio.mode} · 刷新 ${data.screen.refresh_seconds}s`} />
           </KpiBand>
 
-          <Panel title="页面看板" sub="编辑后发布，所有人打开该页就是新样式">
+          <Panel title="页面看板">
             <div className="hub-grid">{data.pages.map(card)}</div>
           </Panel>
 
           <div style={{ marginTop: 14 }}>
-            <Panel title="专题看板" sub="自由画布，可发布成公共看板或设为大屏播放">
+            <Panel title="专题看板">
               {data.dashboards.length === 0 ? (
                 <div className="small muted">还没有专题看板，点右上「新建专题看板」</div>
               ) : (

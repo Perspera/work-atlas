@@ -563,23 +563,17 @@ export default function MetricsPage() {
         </div>
       )}
 
-      <div className="muted" style={{ margin: "-4px 2px 12px", lineHeight: 1.75 }}>
-        当天取数：把 PMS 导出的《派单监控表.xlsx》放进 Z 盘当天文件夹{" "}
-        <code>
-          {`${data.pms_root || "配置里的 pms_root"}\\${monthDir}\\${todayDir}\\`}
-        </code>
-        ，或点右上「上传派单监控表」（只存服务器本机，不写 Z 盘）→ 点「重新计算」入库。
+      <div
+        className="muted"
+        style={{ margin: "-4px 2px 12px" }}
+        title={`当天取数：把 PMS 导出的《派单监控表.xlsx》放进 Z 盘 ${data.pms_root || "pms_root"}\\${monthDir}\\${todayDir}\\，或点右上「上传派单监控表」（只存服务器本机）后点「重新计算」入库。`}
+      >
         当前数据源：<code>{data.source_file || "-"}</code>
-        {data.source_kind === "upload"
-          ? "（本机上传）"
-          : data.source_kind === "z"
-          ? "（Z 盘）"
-          : ""}
+        {data.source_kind === "upload" ? "（本机上传）" : data.source_kind === "z" ? "（Z 盘）" : ""}
       </div>
 
       <Panel
         title="按负责人"
-        sub={`点负责人查看其未拦截明细；分母 < 30（BO < 10）的行照常算拦截率，但置灰且不参与达标判定。BO 只统计提交日 ≤ ${data.mature_until} 的成熟订单`}
         flush
       >
         <div className="table-wrap">
@@ -589,13 +583,13 @@ export default function MetricsPage() {
                 <th>负责人</th>
                 <th className="num">非新品·分母</th>
                 <th className="num">拦截</th>
-                <th className="num">拦截率</th>
+                <th className="num" title="分母 < 30 的行照常算拦截率，但置灰且不参与达标判定">拦截率</th>
                 <th className="num">新品·分母</th>
                 <th className="num">新品·拦截</th>
-                <th className="num">新品·拦截率</th>
-                <th className="num">BO·分母</th>
+                <th className="num" title="分母 < 30 的行照常算拦截率，但置灰且不参与达标判定">新品·拦截率</th>
+                <th className="num" title={`只统计提交日 ≤ ${data.mature_until} 的成熟订单；分母 < 10 置灰且不参与达标判定`}>BO·分母</th>
                 <th className="num">BO·分子</th>
-                <th className="num">BO·七天满足率</th>
+                <th className="num" title={`只统计提交日 ≤ ${data.mature_until} 的成熟订单`}>BO·七天满足率</th>
                 <th />
               </tr>
             </thead>
@@ -657,9 +651,6 @@ export default function MetricsPage() {
 
       <Panel
         title="每日指标（按提交日期）"
-        sub={`非新品 事业部/凯程分列，汇总拦截率按 ${Math.round(
-          data.weights.hq * 100
-        )}/${Math.round(data.weights.kc * 100)} 考核口径合成。BO 逐日照常计算，未成熟日（提交日 > ${data.mature_until}）置灰且不计入卡片与合计`}
         flush
         actions={
           <>
@@ -773,7 +764,6 @@ export default function MetricsPage() {
 
       <Panel
         title="满足方式分布"
-        sub="决定分母归属：中心库/总部BO 算未拦截，空白不进分母；占比按本表合计现算"
         flush
       >
         <div className="table-wrap">
@@ -785,7 +775,7 @@ export default function MetricsPage() {
                 <th className="num">行数占比</th>
                 <th className="num">金额（万元）</th>
                 <th className="num">金额占比</th>
-                <th className="num">算作拦截</th>
+                <th className="num" title="中心库/总部BO 算未拦截，空白不进分母">算作拦截</th>
                 <th className="num" title="分母只含非新品且通过公共剔除项的行">
                   分母内拦截率
                 </th>

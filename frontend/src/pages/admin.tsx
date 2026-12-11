@@ -1307,7 +1307,7 @@ export default function AdminPage() {
 
   return (
     <>
-      <PageHead title="用户与权限" sub="按导航功能授权：页面 + 页面动作，组件/字段与数据范围单独配置">
+      <PageHead title="用户与权限">
         <Seg items={TABS.map((item) => ({ key: item.key, label: item.label }))} value={tab} onChange={setTab} />
       </PageHead>
 

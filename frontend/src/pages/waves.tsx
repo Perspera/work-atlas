@@ -184,7 +184,7 @@ export default function WavesPage() {
     <>
       <PageHead
         title="波次登记"
-        sub={`业务日期 ${date} · 当天要发运的波次在这里登记，系统自动带出订单组、行数、金额与进度`}
+        sub={`业务日期 ${date}`}
       >
         {canCreate && <button className="btn btn-primary" onClick={() => setAddOpen(true)}>新增波次</button>}
         <button className="btn" onClick={() => void waves.refetch()}>刷新</button>
