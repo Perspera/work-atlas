@@ -209,6 +209,18 @@ def list_dates(conn):
     return [dict(r) for r in rows]
 
 
+def latest_updated(conn):
+    """最近一次出库流程节点文件归档（数据更新）时间；没有归档时返回空串。"""
+    try:
+        row = conn.execute("SELECT updated_at FROM outbound_archive WHERE id=1").fetchone()
+        if row and row["updated_at"]:
+            return row["updated_at"]
+        row = conn.execute("SELECT MAX(archived_at) AS t FROM outbound_archive_snapshots").fetchone()
+    except Exception:
+        return ""
+    return (row["t"] if row and row["t"] else "") or ""
+
+
 def get_meta(conn, biz_date=None):
     row = _snapshot_row(conn, biz_date)
     if not row:

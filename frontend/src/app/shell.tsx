@@ -230,6 +230,8 @@ export function Shell() {
   };
 
   const today = meta.data?.today || date;
+  // 侧栏底部展示「出库数据更新」：最近一次出库流程节点(配送中心)文件归档时间
+  const outboundUpdated = (meta.data?.outbound_updated_at || "").slice(0, 16);
   const dates = meta.data?.biz_dates || [];
   const monthGroups: { month: string; items: typeof dates }[] = [];
   for (const item of dates) {
@@ -360,7 +362,14 @@ export function Shell() {
             ))}
           </nav>
           <div className="side-foot">
-            {date || ""}
+            {outboundUpdated ? (
+              <>
+                <div>出库数据更新</div>
+                <div className="mono">{outboundUpdated}</div>
+              </>
+            ) : (
+              "出库数据更新 —"
+            )}
           </div>
         </aside>
 

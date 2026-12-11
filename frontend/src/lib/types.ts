@@ -30,6 +30,8 @@ export interface Meta {
   biz_dates: BizDate[];
   default_biz_date: string;
   today: string;
+  /** 最近一次出库流程节点(配送中心)文件归档时间，侧栏展示；无归档时为空串 */
+  outbound_updated_at: string;
   cutoff: string;
   last_scan: string;
   source_dirs: string[];

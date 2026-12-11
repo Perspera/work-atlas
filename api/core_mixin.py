@@ -10,6 +10,7 @@ import json
 import os
 import re
 from backend.domain import rules
+from backend.archives import outbound_archive
 from backend.archives import source_archive
 import traceback
 
@@ -29,6 +30,8 @@ class CoreMixin:
                 "biz_dates": rules.biz_dates(self.conn),
                 "default_biz_date": rules.default_biz_date(self.conn),
                 "today": db.today_str(),
+                # 侧栏「出库数据更新」：最近一次出库流程节点(配送中心)文件归档时间
+                "outbound_updated_at": outbound_archive.latest_updated(self.conn),
                 "cutoff": CONFIG.get("cutoff_time", "16:00"),
                 "last_scan": db.get_meta(self.conn, "last_scan_at", ""),
                 "source_dirs": ingest.resolve_dirs(CONFIG),
