@@ -49,16 +49,19 @@ export default function SourcesPage() {
   });
 
   const historyUpload = useMutation({
-    mutationFn: async (files: FileList) => {
-      for (const file of Array.from(files)) {
+    // FileList 是活动对象：onChange 里清空 input.value 后它就变空，
+    // 必须先快照成 File[] 再提交，否则异步 mutationFn 遍历到的是空列表（上传静默丢失）。
+    mutationFn: async (files: File[]) => {
+      for (const file of files) {
         await api<any>(
           `/api/plan/history/upload?name=${encodeURIComponent(file.name)}`,
           { method: "POST", rawBody: file },
         );
       }
+      return files.length;
     },
-    onSuccess: () => {
-      toast("历史订单池已上传，下次计算会重新生成月度面板");
+    onSuccess: (count) => {
+      toast(`已上传 ${count} 个历史订单池文件，下次计算会重新生成月度面板`);
       void queryClient.invalidateQueries({ queryKey: ["plan"] });
     },
     onError: (error) => toast(errText(error), "err"),
@@ -201,9 +204,9 @@ export default function SourcesPage() {
                 hidden
                 disabled={!canUpload}
                 onChange={(event) => {
-                  const files = event.target.files;
-                  if (files && files.length) historyUpload.mutate(files);
+                  const files = Array.from(event.target.files || []);
                   event.target.value = "";
+                  if (files.length) historyUpload.mutate(files);
                 }}
               />
             </label>
