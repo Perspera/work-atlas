@@ -218,13 +218,17 @@ export default function ParamsPage() {
       }
     >
       {inV2 && (
-        <div className="plan-warn">
-          全局默认供所有版本使用；单仓参数只覆盖该仓，未设置的项继续继承全局默认。已完成的批次不会自动变化。
-        </div>
+        <div className="plan-warn">单仓参数只覆盖该仓，其余继承全局默认；已完成批次不重算。</div>
       )}
       <div className="form-row">
         <label>参数作用域</label>
-        <select className="input" disabled={!canEdit} value={scope} onChange={(event) => setScope(event.target.value)}>
+        <select
+          className="input"
+          disabled={!canEdit}
+          value={scope}
+          onChange={(event) => setScope(event.target.value)}
+          title="建议先配全局默认，再对确有差异的仓做单仓覆盖；总仓不参与参数与预测"
+        >
           <option value="">全局默认（所有仓库）</option>
           {(meta.data?.warehouses || []).filter((warehouse) => warehouse.kind === "branch").map((warehouse) => (
             <option key={warehouse.code} value={warehouse.code}>
@@ -232,9 +236,6 @@ export default function ParamsPage() {
             </option>
           ))}
         </select>
-        <div className="plan-hint">
-          建议先配全局默认，再只对提前期/服务水平确实不同的仓做单仓覆盖。当前查看：{scope || "全局默认"}；总仓作为上级仓库，不参与参数与预测。
-        </div>
       </div>
       <div className="plan-params">
         {GROUP_ORDER.map((group) => {
