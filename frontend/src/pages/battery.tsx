@@ -496,8 +496,8 @@ export default function BatteryPage() {
                 {mode === "live" ? (
                   <>
                     <col style={{ width: 30 }} />
-                    <col style={{ width: 48 }} />
-                    <col style={{ width: 72 }} />
+                    <col style={{ width: 64 }} />
+                    <col style={{ width: 96 }} />
                   </>
                 ) : (
                   <col style={{ width: 68 }} />
@@ -505,12 +505,12 @@ export default function BatteryPage() {
                 <col style={{ width: 78 }} />
                 <col style={{ width: 78 }} />
                 <col style={{ width: 80 }} />
-                <col style={{ width: 116 }} />
-                <col style={{ width: 138 }} />
-                <col style={{ width: 92 }} />
+                <col style={{ width: 110 }} />
+                <col style={{ width: 134 }} />
+                <col style={{ width: 88 }} />
                 <col style={{ width: 36 }} />
                 <col style={{ width: 36 }} />
-                <col style={{ width: 60 }} />
+                <col style={{ width: 56 }} />
                 {mode === "archive" && (
                   <>
                     <col style={{ width: 40 }} />
@@ -518,7 +518,7 @@ export default function BatteryPage() {
                   </>
                 )}
                 <col style={{ width: 38 }} />
-                <col style={{ width: 78 }} />
+                <col style={{ width: 74 }} />
               </colgroup>
                 <thead>
                   <tr>
