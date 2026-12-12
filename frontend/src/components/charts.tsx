@@ -231,6 +231,8 @@ export function LineChart({
   if (!categories.length) return <div className="empty">暂无数据</div>;
   const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
   const colors = palette?.length ? palette : PALETTE;
+  // 同一横坐标（同一期）的数值才互相判断重叠；不同期之间互不影响
+  const placedByPoint = new Map<number, { x1: number; y1: number; x2: number; y2: number }[]>();
   // 同一名称拆成多段（如实线的历史预测 + 虚线的未来预测）时，图例只保留一项
   const names = series.map((item) => item.name);
   const uniqueNames = Array.from(new Set(names));
@@ -285,17 +287,30 @@ export function LineChart({
             return `${Number.isInteger(value) ? String(value) : value.toFixed(1)}${labelSuffix || ""}`;
           },
         },
-        // 同一时刻多条线的数值只向上错开（向下会压到线上）：值越高越靠上
-        labelLayout: (params: { dataIndex: number }) => {
-          const at = params.dataIndex;
-          const mine = Number(item.values[at] ?? 0);
-          let rank = 0;
-          series.forEach((other, otherIndex) => {
-            if (otherIndex === index) return;
-            const value = Number(other.values[at] ?? 0);
-            if (value > mine || (value === mine && otherIndex < index)) rank += 1;
-          });
-          return { dy: -(Math.min(rank, 3) * 16 + 4) };
+        // 与柱状图同一套规则：只和同一横坐标的数值比较，重叠时向上 4px 级联，不跨期比较
+        labelLayout: (params: {
+          dataIndex: number;
+          labelRect: { x: number; y: number; width: number; height: number };
+        }) => {
+          if (!showValues) return;
+          const rect = params.labelRect;
+          if (!rect || !rect.width || !rect.height) return;
+          const gap = 4;
+          const point = placedByPoint.get(params.dataIndex) ?? [];
+          placedByPoint.set(params.dataIndex, point);
+          const free = (bx: number, by: number) => {
+            const box = { x1: bx - gap, y1: by - gap, x2: bx + rect.width + gap, y2: by + rect.height + gap };
+            return !point.some((p) => !(box.x2 < p.x1 || box.x1 > p.x2 || box.y2 < p.y1 || box.y1 > p.y2));
+          };
+          const put = (bx: number, by: number) => {
+            point.push({ x1: bx - gap, y1: by - gap, x2: bx + rect.width + gap, y2: by + rect.height + gap });
+            return { y: by };
+          };
+          for (let step = 0; step <= 80; step += 1) {
+            const by = rect.y - step * 4;
+            if (free(rect.x, by)) return put(rect.x, by);
+          }
+          return { hide: true };
         },
         ...(index === 0 && markLines && markLines.length
           ? {
