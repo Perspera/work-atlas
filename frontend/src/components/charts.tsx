@@ -97,7 +97,7 @@ function baseOption(
       const stackedAxisMax = niceCeil(Math.max(1, ...stackedTotals) * 1.16);
       const tinyCut = stackedAxisMax * 0.008;
       return {
-        series: series.map((item) => ({
+        series: series.map((item, index) => ({
       name: item.name,
       type: horizontal ? "bar" : "bar",
       data: item.values,
@@ -106,8 +106,16 @@ function baseOption(
       emphasis: { focus: "series" },
       label: {
         show: Boolean(showValues),
-        // 横向堆叠贴在该段首端（insideLeft）；分组柱贴柱端；竖图贴柱顶
-        position: horizontal ? (stacked ? "insideLeft" : "right") : "top",
+        // 横向堆叠：第一段贴首端、最后一段贴整柱尾端、中间段居中；分组柱贴柱端；竖图贴柱顶
+        position: horizontal
+          ? stacked
+            ? index === 0
+              ? "insideLeft"
+              : index === series.length - 1
+                ? "right"
+                : "inside"
+            : "right"
+          : "top",
         distance: 6,
         // 段外可能压到下一段颜色，用深字+白色描边保证任何底色都清楚
         color: horizontal && stacked ? "#0f172a" : labelInk,
@@ -141,10 +149,10 @@ function baseOption(
             placedBoxes.push({ x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy });
             return { x: bx, y: by };
           };
-          // 横向图只向右错开、竖向图只向上错开，最多 3 次（≤30px）；仍冲突则隐藏该数值
-          for (let step = 0; step <= 3; step += 1) {
-            const bx = horizontal ? x + step * 10 : x;
-            const by = horizontal ? y : y - step * 10;
+          // 横向图只向右、竖向图只向上，按 4px 级联错开（后面的数值依次右移），最多 9 次（≤36px）
+          for (let step = 0; step <= 9; step += 1) {
+            const bx = horizontal ? x + step * 4 : x;
+            const by = horizontal ? y : y - step * 4;
             if (free(bx, by)) return put(bx, by);
           }
           return { hide: true };
