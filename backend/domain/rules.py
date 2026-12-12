@@ -110,6 +110,9 @@ DIM_LABEL = {
     "warehouse": "仓库",
     "freight_free": "是否免运费",
     "erp_status": "ERP回传状态",
+    "mode": "满足方式",
+    "bucket": "行数分档",
+    "part_code": "零件编码",
 }
 
 FILTERABLE = (

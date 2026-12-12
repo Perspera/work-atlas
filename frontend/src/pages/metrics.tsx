@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { num, pct } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
+import { WidgetGrid, usePageLayout } from "../features/dashboard";
 
 /* ------------------------------------------------------------------ 类型 */
 
@@ -63,16 +64,6 @@ interface OwnerRow {
   lines: number;
 }
 
-interface ModeRow {
-  mode: string;
-  lines: number;
-  /** 拦截率分母：仅非新品且通过公共剔除项的行，不能拿 lines 顶替 */
-  denom: number;
-  hit: number;
-  /** 采购金额合计（元） */
-  amount: number;
-}
-
 interface QualityRow {
   code: string;
   name: string;
@@ -119,34 +110,7 @@ interface Summary {
   bo: Pack & { mature_until: string };
   daily: DailyRow[];
   owners: OwnerRow[];
-  modes: ModeRow[];
   quality: QualityRow[];
-}
-
-interface LineRow {
-  submit_date: string;
-  order_no: string;
-  dealer_name: string;
-  owner_name: string;
-  part_code: string;
-  part_name: string;
-  order_type: string;
-  satisfy_mode: string;
-  satisfy_qty: number | null;
-  qty: number | null;
-  days_to_sale: number | null;
-  brand_group: string;
-  is_new: number;
-  f_hit: number;
-  h_hit: number;
-}
-
-interface LinePage {
-  total: number;
-  page: number;
-  pages: number;
-  size: number;
-  rows: LineRow[];
 }
 
 interface DealerRow {
@@ -203,10 +167,6 @@ export default function MetricsPage() {
     return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
   });
   // 支持 /metrics?miss=1 深链直接打开未拦截明细（也方便自动化截图核对）
-  const [detail, setDetail] = useState<{ owner?: string; miss: boolean } | null>(() => {
-    const search = new URLSearchParams(window.location.search);
-    return search.has("miss") ? { miss: true } : null;
-  });
   const [mapping, setMapping] = useState(() =>
     new URLSearchParams(window.location.search).has("map")
   );
@@ -221,6 +181,7 @@ export default function MetricsPage() {
   });
 
   const data = summary.data;
+  const board = usePageLayout("metrics");
 
   const uploadPms = async (file: File) => {
     setUploadingPms(true);
@@ -290,14 +251,15 @@ export default function MetricsPage() {
   };
 
   const head = (
-    <PageHead
+    <>
+      <PageHead
       title="指标监控"
       sub={
         data && data.ready
           ? `数据日 ${data.data_date}　导出日 ${data.export_date || "-"}　本月窗口 ${num(
               data.window_lines
             )} 行　明细 ${num(data.line_count)} 行`
-          : "非新品拦截率 · 新品拦截率 · BO 订单七天满足率"
+          : undefined
       }
     >
       {me && hasPerm(me, "action.metrics.dealer_map") && (
@@ -359,7 +321,8 @@ export default function MetricsPage() {
       <button className="btn" onClick={() => void rescan()} disabled={scanning}>
         {scanning ? "计算中…" : "重新计算"}
       </button>
-    </PageHead>
+      </PageHead>
+    </>
   );
 
   if (summary.isLoading) {
@@ -444,17 +407,6 @@ export default function MetricsPage() {
       bo_numer: 0,
       lines: 0,
     }
-  );
-
-  const modeTotal = data.modes.reduce(
-    (acc, row) => {
-      acc.lines += row.lines;
-      acc.denom += row.denom;
-      acc.hit += row.hit;
-      acc.amount += row.amount || 0;
-      return acc;
-    },
-    { lines: 0, denom: 0, hit: 0, amount: 0 }
   );
 
   return (
@@ -590,7 +542,6 @@ export default function MetricsPage() {
                 <th className="num" title={`只统计提交日 ≤ ${data.mature_until} 的成熟订单；分母 < 10 置灰且不参与达标判定`}>BO·分母</th>
                 <th className="num">BO·分子</th>
                 <th className="num" title={`只统计提交日 ≤ ${data.mature_until} 的成熟订单`}>BO·七天满足率</th>
-                <th />
               </tr>
             </thead>
             <tbody>
@@ -634,14 +585,6 @@ export default function MetricsPage() {
                       : undefined,
                     row.bo_denom < 10
                   )}
-                  <td>
-                    <button
-                      className="btn btn-sm"
-                      onClick={() => setDetail({ owner: row.owner, miss: true })}
-                    >
-                      明细
-                    </button>
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -653,17 +596,12 @@ export default function MetricsPage() {
         title="每日指标（按提交日期）"
         flush
         actions={
-          <>
-            <button className="btn" onClick={() => setQualify(true)}>
-              质量与口径
-            </button>
-            <button className="btn" onClick={() => setDetail({ miss: true })}>
-              查看未拦截明细
-            </button>
-          </>
+          <button className="btn" onClick={() => setQualify(true)}>
+            质量与口径
+          </button>
         }
       >
-        <div className="table-wrap" style={{ maxHeight: 460 }}>
+        <div className="table-wrap" style={{ maxHeight: 720 }}>
           <table className="tbl tbl-sticky metrics-compact" style={{ minWidth: 920 }}>
             <thead>
               <tr>
@@ -762,57 +700,9 @@ export default function MetricsPage() {
         </div>
       </Panel>
 
-      <Panel
-        title="满足方式分布"
-        flush
-      >
-        <div className="table-wrap">
-          <table className="tbl" style={{ minWidth: 760 }}>
-            <thead>
-              <tr>
-                <th>满足方式</th>
-                <th className="num">行数</th>
-                <th className="num">行数占比</th>
-                <th className="num">金额（万元）</th>
-                <th className="num">金额占比</th>
-                <th className="num" title="中心库/总部BO 算未拦截，空白不进分母">算作拦截</th>
-                <th className="num" title="分母只含非新品且通过公共剔除项的行">
-                  分母内拦截率
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.modes.map((row) => (
-                <tr key={row.mode}>
-                  <td>{row.mode}</td>
-                  <td className="num">{num(row.lines)}</td>
-                  <td className="num muted">
-                    {modeTotal.lines ? pct(row.lines / modeTotal.lines, 2) : "-"}
-                  </td>
-                  <td className="num">{modeTotal.amount ? num(row.amount / 10000, 2) : "-"}</td>
-                  <td className="num muted">
-                    {modeTotal.amount ? pct(row.amount / modeTotal.amount, 2) : "-"}
-                  </td>
-                  <td className="num">{num(row.hit)}</td>
-                  <td className="num muted">{row.denom ? pct(row.hit / row.denom, 1) : "-"}</td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td>合计</td>
-                <td className="num">{num(modeTotal.lines)}</td>
-                <td className="num">100.00%</td>
-                <td className="num">{num(modeTotal.amount / 10000, 2)}</td>
-                <td className="num">100.00%</td>
-                <td className="num">{num(modeTotal.hit)}</td>
-                <td className="num">
-                  {modeTotal.denom ? pct(modeTotal.hit / modeTotal.denom, 1) : "-"}
-                </td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+      <Panel bare>
+        {board.isLoading && <Loading />}
+        {board.data && <WidgetGrid layout={board.data.layout} date={data.data_date} />}
       </Panel>
 
       {qualify && (
@@ -876,139 +766,10 @@ export default function MetricsPage() {
         </Modal>
       )}
 
-      {detail && (
-        <LineDetail
-          owner={detail.owner}
-          onlyMiss={detail.miss}
-          onClose={() => setDetail(null)}
-        />
-      )}
       {mapping && <DealerMapping onClose={() => setMapping(false)} />}
     </>
   );
 }
-
-/* ------------------------------------------------------------------ 明细抽屉 */
-
-function LineDetail({
-  owner,
-  onlyMiss,
-  onClose,
-}: {
-  owner?: string;
-  onlyMiss: boolean;
-  onClose: () => void;
-}) {
-  const [page, setPage] = useState(1);
-  const [miss, setMiss] = useState(onlyMiss);
-
-  const rows = useQuery({
-    queryKey: ["metrics", "lines", owner, miss, page],
-    queryFn: () =>
-      api<LinePage>("/api/metrics/lines", {
-        query: { owner, miss: miss ? 1 : 0, page, size: 50 },
-      }),
-  });
-
-  const data = rows.data;
-
-  return (
-    <Modal
-      wide
-      title={`订单明细${owner ? ` · ${owner}` : ""}`}
-      onClose={onClose}
-      footer={
-        <>
-          <span className="muted">
-            共 {num(data?.total || 0)} 行 / 第 {data?.page || 1} / {data?.pages || 1} 页
-          </span>
-          <button className="btn" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-            上一页
-          </button>
-          <button
-            className="btn"
-            disabled={!data || page >= data.pages}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            下一页
-          </button>
-        </>
-      }
-    >
-      <div style={{ marginBottom: 10 }}>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={miss}
-            onChange={(event) => {
-              setMiss(event.target.checked);
-              setPage(1);
-            }}
-          />
-          只看未拦截
-        </label>
-      </div>
-      {rows.isLoading ? (
-        <Loading />
-      ) : rows.isError ? (
-        <Empty
-          title="明细读取失败"
-          hint={(rows.error as Error)?.message || "请稍后重试。"}
-          action={
-            <button className="btn" onClick={() => void rows.refetch()}>
-              重试
-            </button>
-          }
-        />
-      ) : !data || !data.rows.length ? (
-        <Empty text="没有符合条件的明细" />
-      ) : (
-        <div className="table-wrap" style={{ maxHeight: 420 }}>
-          <table className="tbl" style={{ minWidth: 1060 }}>
-            <thead>
-              <tr>
-                <th>提交日</th>
-                <th>订单号</th>
-                <th>备件编码</th>
-                <th>满足方式</th>
-                <th className="num">数量</th>
-                <th className="num">满足数量</th>
-                <th className="num">间隔天</th>
-                <th>结果</th>
-                <th>负责人</th>
-                <th>经销商</th>
-                <th>名称</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.rows.map((row, index) => {
-                const hit = row.is_new ? row.h_hit : row.f_hit;
-                return (
-                  <tr key={`${row.order_no}-${row.part_code}-${index}`}>
-                    <td>{row.submit_date}</td>
-                    <td>{row.order_no}</td>
-                    <td>{row.part_code || "-"}</td>
-                    <td>{row.satisfy_mode || <span className="muted">空白</span>}</td>
-                    <td className="num">{num(row.qty)}</td>
-                    <td className="num">{num(row.satisfy_qty)}</td>
-                    <td className="num">{row.days_to_sale === null ? "-" : num(row.days_to_sale)}</td>
-                    <td>
-                      {hit ? <Badge kind="ok">已拦截</Badge> : <Badge kind="warn">未拦截</Badge>}
-                    </td>
-                    <td>{row.owner_name}</td>
-                    <td title={row.dealer_name}>{row.dealer_name || "-"}</td>
-                    <td title={row.part_name}>{row.part_name || "-"}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Modal>
-  );
-}
-
 
 /* ------------------------------------------------------------------ 负责人映射 */
 

@@ -7,6 +7,7 @@ import { num } from "../lib/format";
 import { useBizDate, useMeta } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
+import DealerMapPanel from "../features/dealer-map";
 
 interface OrderGroupRow {
   seq: number;
@@ -352,6 +353,8 @@ export default function OrdersPage() {
   const canEdit = hasPerm(me, "action.orders.override");
   const canArchive = hasPerm(me, "action.orders.archive");
   const canAmount = hasPerm(me, "field.amount");
+  const canDealerMap = hasPerm(me, "action.dealers.manage") || hasPerm(me, "page.sources");
+  const [dealerMapOpen, setDealerMapOpen] = useState(false);
 
   const waves = useQuery({
     queryKey: ["waves", date, "options"],
@@ -422,6 +425,11 @@ export default function OrdersPage() {
         title="订单组登记"
         sub={`业务日期 ${date}`}
       >
+        {canDealerMap && (
+          <button className="btn" onClick={() => setDealerMapOpen(true)}>
+            经销商映射
+          </button>
+        )}
         <button className="btn" disabled={!canArchive || filters.mode !== "live"} onClick={archive}>
           {data?.archived_at ? "重新存档" : date === meta.data?.today ? "存档今日" : "存档当日"}
         </button>
@@ -435,6 +443,17 @@ export default function OrdersPage() {
           导出 Excel
         </button>
       </PageHead>
+
+      {dealerMapOpen && (
+        <Modal
+          title="经销商映射"
+          wide
+          onClose={() => setDealerMapOpen(false)}
+          footer={<button className="btn" onClick={() => setDealerMapOpen(false)}>关闭</button>}
+        >
+          <DealerMapPanel canManage={hasPerm(me, "action.dealers.manage")} />
+        </Modal>
+      )}
 
       {data && (
         <KpiBand cols={3}>

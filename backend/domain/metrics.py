@@ -350,6 +350,122 @@ def quality(conn, start, end):
     ]
 
 
+# ------------------------------------------------------------------ 本地拦截分析
+
+#: 未拦截 SKU 的行数分档（SKU 维度：一个零件被拦了多少行）
+ESCAPE_BUCKETS = (("1 行", 1, 1), ("2-3 行", 2, 3), ("4-9 行", 4, 9), ("≥10 行", 10, None))
+
+ESCAPE_SQL = "e_denom = 1 AND f_hit = 0"
+
+
+def escape_analysis(conn):
+    """本地拦截分析页：KPI + 满足方式分布 + 未拦截 SKU/Top12 + 每日拦截率。
+
+    口径（与指标监控同源，均来自 v_pms_calc）：
+    - 分母 base = 非新品且通过公共剔除项的行（SUM(e_denom)）
+    - 命中 hit = 本地拦截成功（SUM(f_hit)），未拦截 miss = e_denom=1 AND f_hit=0
+    - 满足方式分布按「全部提交行」统计，未拦截图只画 miss 行
+    """
+    ensure_view(conn)
+    day = data_date(conn)
+    if not day:
+        return {"ready": False, "message": "还没有采集到 PMS 导出。"}
+    start, end = month_bounds(day)
+    mature_until = shift_day(day, -MATURE_DAYS)
+    window = (start, end)
+
+    totals = conn.execute(
+        "SELECT SUM(e_denom) AS base, SUM(f_hit) AS hit,"
+        " SUM(CASE WHEN {esc} THEN 1 ELSE 0 END) AS miss,"
+        " COUNT(DISTINCT CASE WHEN {esc} THEN part_code END) AS sku,"
+        " COUNT(DISTINCT CASE WHEN {esc} THEN dealer_code END) AS dealers,"
+        " COUNT(DISTINCT CASE WHEN {esc} THEN order_no END) AS orders"
+        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?".format(esc=ESCAPE_SQL),
+        window,
+    ).fetchone()
+    base, hit, miss = _i(totals["base"]), _i(totals["hit"]), _i(totals["miss"])
+
+    escape_modes = [
+        {"mode": r["mode"], "rows": _i(r["rows"])}
+        for r in conn.execute(
+            "SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode, COUNT(*) AS rows"
+            " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ? AND " + ESCAPE_SQL +
+            " GROUP BY 1 ORDER BY rows DESC",
+            window,
+        ).fetchall()
+    ]
+
+    # 一次扫描按零件聚合：分档（SKU 维度）与 TopN 都从这里来，省掉一次全表扫描
+    part_rows = conn.execute(
+        "SELECT part_code, MAX(part_name) AS part_name, COUNT(*) AS rows"
+        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ? AND " + ESCAPE_SQL +
+        " GROUP BY part_code",
+        window,
+    ).fetchall()
+    bucket_skus = [0, 0, 0, 0]
+    bucket_rows_sum = [0, 0, 0, 0]
+    ranked = []
+    for r in part_rows:
+        rows = _i(r["rows"])
+        idx = 0 if rows == 1 else (1 if rows <= 3 else (2 if rows <= 9 else 3))
+        bucket_skus[idx] += 1
+        bucket_rows_sum[idx] += rows
+        ranked.append((rows, r["part_code"], r["part_name"] or r["part_code"]))
+    buckets = [
+        {"label": ESCAPE_BUCKETS[i][0], "skus": bucket_skus[i], "rows": bucket_rows_sum[i]}
+        for i in range(len(ESCAPE_BUCKETS))
+    ]
+    ranked.sort(key=lambda item: (-item[0], item[1]))
+    top = [{"code": code, "name": name, "rows": rows} for rows, code, name in ranked[:20]]
+    top10_share = (sum(item["rows"] for item in top[:10]) / miss) if miss else None
+
+    modes_out = []
+    for item in modes(conn, start, end):
+        modes_out.append(
+            {
+                "mode": item["mode"],
+                "rows": item["lines"],
+                "share": (item["lines"] / base) if base else None,
+                "amount": item["amount"],
+                "local": item["mode"] in LOCAL_MODES,
+                "rate": _rate(item["hit"], item["denom"]),
+            }
+        )
+
+    daily_out = [
+        {
+            "date": r["submit_date"],
+            "rate": _rate(_i(r["hq_f"]) + _i(r["kc_f"]), _i(r["hq_e"]) + _i(r["kc_e"])),
+            "new_rate": _rate(_i(r["new_h"]), _i(r["new_g"])),
+        }
+        for r in daily(conn, start, end, mature_until)
+    ]
+
+    return {
+        "ready": True,
+        "date": day,
+        "start": start,
+        "end": end,
+        "target_regular": TARGET_REGULAR,
+        "target_new": TARGET_NEW,
+        "kpi": {
+            "base": base,
+            "hit": hit,
+            "rate": _rate(hit, base),
+            "escape": miss,
+            "sku": _i(totals["sku"]),
+            "dealers": _i(totals["dealers"]),
+            "orders": _i(totals["orders"]),
+            "top10_share": top10_share,
+        },
+        "modes": modes_out,
+        "escape_modes": escape_modes,
+        "buckets": buckets,
+        "top": top,
+        "daily": daily_out,
+    }
+
+
 def summary(conn, config=None):
     ensure_view(conn)
     day = data_date(conn)
@@ -548,9 +664,9 @@ def line_page(conn, start, end, owner=None, brand=None, only_miss=False, page=1,
     except (TypeError, ValueError):
         page = 1
     rows = conn.execute(
-        "SELECT submit_date, order_no, dealer_name, owner_name, part_code, part_name, "
-        "order_type, satisfy_mode, satisfy_qty, qty, days_to_sale, brand_group, is_new, "
-        "f_hit, h_hit "
+        "SELECT submit_date, order_no, dealer_code, dealer_name, region_group, owner_name, "
+        "part_code, part_name, order_type, satisfy_mode, satisfy_qty, qty, amount, "
+        "days_to_sale, brand_group, is_new, f_hit, h_hit "
         "FROM v_pms_calc WHERE " + clause +
         # line_key 兜底：同一订单号会有「部分满足」拆出的多行，排序键不唯一时翻页会重复/漏行
         " ORDER BY submit_date DESC, order_no, line_key LIMIT ? OFFSET ?",
@@ -630,3 +746,204 @@ def maybe_scan(conn, config):
     if not report.get("skipped"):
         _write_daily_snapshot(conn, report.get("export_date"))
     return report
+
+
+# ---------------------------------------------------------------- 未拦截明细汇总
+ESCAPE_AMOUNT_BUCKETS = (
+    ("无金额", None, None),
+    ("<100 元", 0, 100),
+    ("100\u2013500 元", 100, 500),
+    ("500\u20132000 元", 500, 2000),
+    ("\u22652000 元", 2000, None),
+)
+
+
+def _escape_where(start, end, owner=None, brand=None, q=None):
+    """未拦截行的公共 WHERE：统计窗口 + ESCAPE 口径 + 可选筛选（全部参数化）。"""
+    clause = ["submit_date >= ?", "submit_date <= ?", ESCAPE_SQL]
+    params = [start, end]
+    if owner:
+        clause.append("owner_name = ?")
+        params.append(owner)
+    if brand in ("\u54c1\u724c\u4e8b\u4e1a\u90e8", "\u51ef\u7a0b\u6c7d\u8f66"):
+        clause.append("brand_group = ?")
+        params.append(brand)
+    if q:
+        like = "%" + str(q) + "%"
+        clause.append(
+            "(dealer_code LIKE ? OR dealer_name LIKE ? OR part_code LIKE ? OR part_name LIKE ? OR order_no LIKE ?)"
+        )
+        params.extend([like] * 5)
+    return " AND ".join(clause), params
+
+
+def _escape_top_modes(conn, column, clause, params):
+    rows = conn.execute(
+        "SELECT " + column + " AS k, COALESCE(NULLIF(TRIM(satisfy_mode),''),'(\u7a7a)') AS m, COUNT(*) AS c"
+        " FROM v_pms_calc WHERE " + clause + " GROUP BY 1,2",
+        params,
+    ).fetchall()
+    best = {}
+    for row in rows:
+        cur = best.get(row["k"])
+        if cur is None or _i(row["c"]) > cur[0]:
+            best[row["k"]] = (_i(row["c"]), row["m"])
+    return {k: v[1] for k, v in best.items()}
+
+
+def escape_groups(conn, dim, q=None, owner=None, brand=None, page=1, size=20):
+    """未拦截行的合并汇总：经销商 / 备件编码 / 满足方式。"""
+    ensure_view(conn)
+    try:
+        size = max(1, min(int(size or 20), 200))
+    except (TypeError, ValueError):
+        size = 20
+    try:
+        page = max(1, int(page or 1))
+    except (TypeError, ValueError):
+        page = 1
+    day = data_date(conn)
+    if not day:
+        return {"dim": dim, "total": 0, "page": 1, "size": size, "pages": 1, "rows": []}
+    start, end = month_bounds(day)
+    clause, params = _escape_where(start, end, owner=owner, brand=brand, q=q)
+
+    if dim == "mode":
+        sql = (
+            "SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(\u7a7a)') AS mode, COUNT(*) AS rows_,"
+            " COUNT(DISTINCT part_code) AS sku, COUNT(DISTINCT dealer_code) AS dealers, SUM(amount) AS amount"
+            " FROM v_pms_calc WHERE " + clause + " GROUP BY 1"
+        )
+        total = _i(conn.execute("SELECT COUNT(*) AS c FROM (" + sql + ")", params).fetchone()["c"])
+        rows = conn.execute(sql + " ORDER BY rows_ DESC, mode LIMIT ? OFFSET ?", params + [size, (page - 1) * size]).fetchall()
+        miss = _i(conn.execute("SELECT COUNT(*) AS c FROM v_pms_calc WHERE " + clause, params).fetchone()["c"])
+        data = [
+            {
+                "mode": r["mode"],
+                "rows": _i(r["rows_"]),
+                "sku": _i(r["sku"]),
+                "dealers": _i(r["dealers"]),
+                "amount": _f(r["amount"]),
+                "share": (r["rows_"] / miss) if miss else None,
+            }
+            for r in rows
+        ]
+        return {"dim": dim, "total": total, "page": page, "size": size, "pages": max(1, (total + size - 1) // size), "rows": data}
+
+    if dim == "dealer":
+        key, name_col, extra = "dealer_code", "MAX(dealer_name)", "MAX(region_group)"
+        sql = (
+            "SELECT dealer_code AS k, MAX(dealer_name) AS name, MAX(region_group) AS region_group,"
+            " COUNT(*) AS rows_, COUNT(DISTINCT part_code) AS parts, COUNT(DISTINCT order_no) AS orders,"
+            " SUM(amount) AS amount, AVG(days_to_sale) AS avg_days"
+            " FROM v_pms_calc WHERE " + clause + " GROUP BY dealer_code"
+        )
+        total = _i(conn.execute("SELECT COUNT(*) AS c FROM (" + sql + ")", params).fetchone()["c"])
+        rows = conn.execute(
+            sql + " ORDER BY rows_ DESC, k LIMIT ? OFFSET ?", params + [size, (page - 1) * size]
+        ).fetchall()
+        top = _escape_top_modes(conn, key, clause, params)
+        data = [
+            {
+                "dealer_code": r["k"],
+                "dealer_name": r["name"] or r["k"],
+                "region_group": r["region_group"],
+                "rows": _i(r["rows_"]),
+                "parts": _i(r["parts"]),
+                "orders": _i(r["orders"]),
+                "amount": _f(r["amount"]),
+                "avg_days": _f(r["avg_days"]),
+                "top_mode": top.get(r["k"]),
+            }
+            for r in rows
+        ]
+        return {"dim": dim, "total": total, "page": page, "size": size, "pages": max(1, (total + size - 1) // size), "rows": data}
+
+    sql = (
+        "SELECT part_code AS k, MAX(part_name) AS name, COUNT(*) AS rows_,"
+        " COUNT(DISTINCT dealer_code) AS dealers, COUNT(DISTINCT order_no) AS orders,"
+        " SUM(amount) AS amount, AVG(days_to_sale) AS avg_days"
+        " FROM v_pms_calc WHERE " + clause + " GROUP BY part_code"
+    )
+    total = _i(conn.execute("SELECT COUNT(*) AS c FROM (" + sql + ")", params).fetchone()["c"])
+    rows = conn.execute(
+        sql + " ORDER BY rows_ DESC, k LIMIT ? OFFSET ?", params + [size, (page - 1) * size]
+    ).fetchall()
+    top = _escape_top_modes(conn, "part_code", clause, params)
+    data = [
+        {
+            "part_code": r["k"],
+            "part_name": r["name"] or r["k"],
+            "rows": _i(r["rows_"]),
+            "dealers": _i(r["dealers"]),
+            "orders": _i(r["orders"]),
+            "amount": _f(r["amount"]),
+            "avg_days": _f(r["avg_days"]),
+            "top_mode": top.get(r["k"]),
+        }
+        for r in rows
+    ]
+    return {"dim": "part", "total": total, "page": page, "size": size, "pages": max(1, (total + size - 1) // size), "rows": data}
+
+
+def escape_amount(conn, q=None, owner=None, brand=None):
+    """未拦截行的金额维度：区间分布 + 经销商/备件金额排行。"""
+    ensure_view(conn)
+    day = data_date(conn)
+    if not day:
+        return {"buckets": [], "dealer_top": [], "part_top": []}
+    start, end = month_bounds(day)
+    clause, params = _escape_where(start, end, owner=owner, brand=brand, q=q)
+    bucket_rows = conn.execute(
+        "SELECT CASE WHEN amount IS NULL THEN '\u65e0\u91d1\u989d'"
+        "        WHEN amount < 100 THEN '<100 \u5143'"
+        "        WHEN amount < 500 THEN '100\u2013500 \u5143'"
+        "        WHEN amount < 2000 THEN '500\u20132000 \u5143'"
+        "        ELSE '\u22652000 \u5143' END AS bucket,"
+        " COUNT(*) AS rows_, COUNT(DISTINCT part_code) AS sku,"
+        " COUNT(DISTINCT dealer_code) AS dealers, SUM(amount) AS amount"
+        " FROM v_pms_calc WHERE " + clause + " GROUP BY 1",
+        params,
+    ).fetchall()
+    by_bucket = {r["bucket"]: r for r in bucket_rows}
+    buckets = []
+    for label, _lo, _hi in ESCAPE_AMOUNT_BUCKETS:
+        row = by_bucket.get(label)
+        buckets.append(
+            {
+                "bucket": label,
+                "rows": _i(row["rows_"]) if row else 0,
+                "sku": _i(row["sku"]) if row else 0,
+                "dealers": _i(row["dealers"]) if row else 0,
+                "amount": _f(row["amount"]) if row else 0,
+            }
+        )
+    dealer_top = [
+        {
+            "dealer_code": r["k"],
+            "dealer_name": r["name"] or r["k"],
+            "rows": _i(r["rows_"]),
+            "amount": _f(r["amount"]),
+        }
+        for r in conn.execute(
+            "SELECT dealer_code AS k, MAX(dealer_name) AS name, COUNT(*) AS rows_, SUM(amount) AS amount"
+            " FROM v_pms_calc WHERE " + clause + " GROUP BY dealer_code"
+            " HAVING SUM(amount) > 0 ORDER BY amount DESC, k LIMIT 10",
+            params,
+        ).fetchall()
+    ]
+    part_top = [
+        {
+            "part_code": r["k"],
+            "part_name": r["name"] or r["k"],
+            "rows": _i(r["rows_"]),
+            "amount": _f(r["amount"]),
+        }
+        for r in conn.execute(
+            "SELECT part_code AS k, MAX(part_name) AS name, COUNT(*) AS rows_, SUM(amount) AS amount"
+            " FROM v_pms_calc WHERE " + clause + " GROUP BY part_code"
+            " HAVING SUM(amount) > 0 ORDER BY amount DESC, k LIMIT 10",
+            params,
+        ).fetchall()
+    ]
+    return {"buckets": buckets, "dealer_top": dealer_top, "part_top": part_top}

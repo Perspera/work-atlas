@@ -378,14 +378,39 @@ PAGE_TREND = [
     _w("pg-tr-groups", "line", "每日发运完成率", {"dataset": "trend", "metrics": ["ship_rate"], "limit": 30}, 6, 5, 6, 5),
 ]
 
+PAGE_METRICS = [
+    _w("pm-nonnew", "line", "非新品拦截率趋势",
+       {"dataset": "metrics_nonnew_daily", "dimension": "date", "metrics": ["nonnew_rate"],
+        "limit": 60, "sort": {"dir": "asc"}, "target": 96.5, "y_min": 91, "y_max": 101}, 0, 0, 12, 5),
+    _w("pm-new", "line", "新品拦截率趋势",
+       {"dataset": "metrics_new_daily", "dimension": "date", "metrics": ["new_rate"],
+        "limit": 60, "sort": {"dir": "asc"}, "target": 90, "y_min": 86, "y_max": 101}, 0, 5, 12, 5),
+]
+PAGE_METRICS_ESCAPE = [
+    _w("pe-modes", "bar", "未拦截行按满足方式",
+       {"dataset": "metrics_escape_modes", "dimension": "mode", "metrics": ["miss_rows"],
+        "limit": 20, "sort": {"dir": "desc"}, "orientation": "horizontal"}, 0, 0, 6, 4),
+    _w("pe-buckets", "bar", "未拦截 SKU 行数分布",
+       {"dataset": "metrics_escape_buckets", "dimension": "bucket", "metrics": ["miss_sku", "miss_rows"],
+        "limit": 10, "orientation": "vertical"}, 6, 0, 6, 4),
+    _w("pe-cards", "cards", "未拦截 SKU 分档",
+       {"dataset": "metrics_escape_buckets", "dimension": "bucket", "metrics": ["miss_sku", "miss_rows"],
+        "limit": 10}, 0, 4, 12, 2),
+    _w("pe-top", "bar", "未拦截行数最多的 SKU",
+       {"dataset": "metrics_escape_top", "dimension": "part_code", "metrics": ["miss_rows"],
+        "limit": 12, "orientation": "horizontal"}, 0, 6, 12, 4),
+]
+
 PAGE_TEMPLATES = [
     {"key": "overview", "name": "今日总览", "widgets": PAGE_OVERVIEW},
     {"key": "labor", "name": "人工作业量", "widgets": PAGE_LABOR},
     {"key": "labor_summary", "name": "人工作业量 · 汇总", "widgets": PAGE_LABOR_SUMMARY},
+    {"key": "metrics", "name": "指标监控", "widgets": PAGE_METRICS},
+    {"key": "metrics_escape", "name": "本地拦截分析", "widgets": PAGE_METRICS_ESCAPE},
 ]
 
 # 没有独立导航项的子页面复用所属导航页的权限。
-PAGE_PERM_ALIASES = {"labor_summary": "page.labor"}
+PAGE_PERM_ALIASES = {"labor_summary": "page.labor", "metrics_escape": "page.metrics"}
 
 
 def page_perm(key):

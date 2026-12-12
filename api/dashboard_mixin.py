@@ -35,6 +35,7 @@ _APPEARANCE_COLORS = (
 _HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 _WIDGET_TYPES = (
     "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text",
+    "cards",
 )
 
 
@@ -550,10 +551,10 @@ class DashboardMixin:
         body = self.read_json()
         widget_type = body.get("widget_type") or "bar"
         if widget_type not in (
-            "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text"
+            "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text", "cards"
         ):
             raise ApiError(400, "未知组件类型")
-        self.require("widget." + widget_type)
+        self.require("widget." + ("table" if widget_type == "cards" else widget_type))
         date = body.get("date") or rules.default_biz_date(self.conn)
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", str(date)):
             date = rules.default_biz_date(self.conn)

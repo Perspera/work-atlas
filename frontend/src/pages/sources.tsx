@@ -5,7 +5,6 @@ import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
-import DealerMapPanel from "../features/dealer-map";
 import WmsPanel from "../features/wms-download";
 import SourceArchives from "../features/source-archives";
 import { ZoneNamesPanel } from "../features/zone-names";
@@ -31,12 +30,6 @@ interface SourceFile {
   versions?: number;
 }
 
-interface UnmappedDealer {
-  full_name: string;
-  lines: number;
-  amount: number | null;
-}
-
 interface ArchivedDate {
   biz_date: string;
   rows: number;
@@ -52,8 +45,6 @@ interface SourcesData {
   last_scan: string;
   last_scan_error: string;
   scan_sec: number;
-  unmapped: UnmappedDealer[];
-  unmapped_count: number;
   data_range: { min: string | null; max: string | null; days: number };
   archived_dates: ArchivedDate[];
 }
@@ -96,12 +87,10 @@ export default function SourcesPage() {
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
   const canScan = hasPerm(me, "action.scan");
-  const canExportDealers = hasPerm(me, "action.dealers.manage");
   const [filePage, setFilePage] = useState(1);
   const [fileGroup, setFileGroup] = useState(false);
   const [zoneOpen, setZoneOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const [dealerMapOpen, setDealerMapOpen] = useState(false);
   const [partsBusy, setPartsBusy] = useState(false);
   const canPartsImport = hasPerm(me, "action.parts.import");
 
@@ -195,9 +184,6 @@ export default function SourcesPage() {
               </div>
             )}
             <div className="toolbar" style={{ marginTop: 12, gap: 8 }}>
-              <button className="btn btn-sm btn-ghost" onClick={() => setDealerMapOpen(true)}>
-                经销商映射 <Badge kind={data.unmapped_count > 0 ? "warn" : "ok"}>{num(data.unmapped_count)}</Badge>
-              </button>
               <button className="btn btn-sm btn-ghost" onClick={() => setArchiveOpen(true)}>
                 已归档日期 <Badge>{num(data.archived_dates.length)}</Badge>
               </button>
@@ -434,22 +420,6 @@ export default function SourcesPage() {
                 </div>
               )}
               <SourceArchives bare />
-            </Modal>
-          )}
-
-          {dealerMapOpen && (
-            <Modal
-              title="经销商映射"
-              wide
-              onClose={() => setDealerMapOpen(false)}
-              footer={<button className="btn" onClick={() => setDealerMapOpen(false)}>关闭</button>}
-            >
-              <DealerMapPanel
-                unmapped={data.unmapped}
-                unmappedCount={data.unmapped_count}
-                canManage={canExportDealers}
-                onChanged={() => void refetch()}
-              />
             </Modal>
           )}
 

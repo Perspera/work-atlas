@@ -25,6 +25,17 @@ echarts.use([
 
 const PALETTE = ["#1d5fbf", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0e7490"];
 
+/** 依据底色亮度选深/浅字，堆叠段内的数值不用描边也能看清。 */
+function contrastInk(hex: string): string {
+  const raw = (hex || "").replace("#", "");
+  if (raw.length < 6) return "#ffffff";
+  const r = parseInt(raw.slice(0, 2), 16);
+  const g = parseInt(raw.slice(2, 4), 16);
+  const b = parseInt(raw.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.62 ? "#0f172a" : "#ffffff";
+}
+
 function baseOption(
   categories: string[],
   series: Series[],
@@ -34,6 +45,7 @@ function baseOption(
   fontSize = 12,
   labelColor?: string,
   stacked?: boolean,
+  labelSuffix?: string,
 ) {
   const labelInk = labelColor || "#5b6472";
   const multiSeries = series.length > 1;
@@ -43,6 +55,7 @@ function baseOption(
   const denseLabels = Boolean(horizontal) && multiSeries && Boolean(showValues);
   return {
     color: palette?.length ? palette : PALETTE,
+    animation: false,
     tooltip: { trigger: "axis", axisPointer: { type: "shadow" }, textStyle: { color: labelInk } },
     legend: {
       ...(legendAtBottom ? { left: 0, right: 0, bottom: 0 } : { right: 8, top: 0 }),
@@ -70,11 +83,14 @@ function baseOption(
           data: categories,
           // ECharts 的类目轴默认把第一项画在最下方；旧版 web/charts.js drawBarH 把第一项画在最上方。
           inverse: true,
-          axisLabel: { color: labelInk, fontSize },
+          axisLabel: { color: labelInk, fontSize, width: 240, overflow: "truncate" },
           axisTick: { show: false },
         }
       : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
-    series: series.map((item, index) => ({
+    ...(() => {
+      const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
+      return {
+        series: series.map((item, index) => ({
       name: item.name,
       type: horizontal ? "bar" : "bar",
       data: item.values,
@@ -86,17 +102,43 @@ function baseOption(
         position: horizontal
           ? (stacked ? (index === 0 ? "insideLeft" : "right") : "right")
           : "top",
-        color: horizontal && stacked && index === 0 ? "#ffffff" : labelInk,
+        distance: 8,
+        // 堆叠首段画在柱内：按底色亮度自动选深/浅字，任何底色都看得清；其余在柱外用深色字
+        color: horizontal && stacked && index === 0
+          ? contrastInk(((palette && palette.length ? palette : PALETTE)[index % (palette && palette.length ? palette.length : PALETTE.length)]) || "#1d5fbf")
+          : labelInk,
         fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
         // 堆叠段为 0 时不画标签，避免和相邻段的值叠在一起
         formatter: (params: { value?: number | string }) => {
           const value = Number(params.value);
-          return value ? String(params.value) : "";
+          return value ? `${String(params.value)}${labelSuffix || ""}` : "";
         },
       },
-      // 数值全部保留，重叠时沿垂直方向错开，避免多个数挤成一串
-      labelLayout: { moveOverlap: "shiftY" },
     })),
+        // 数值统一由这里排版：重叠时横向向右让（柱状）或向上让（分组/折线），让不开才隐藏
+        labelLayout: (params: { labelRect: { x: number; y: number; width: number; height: number } }) => {
+          if (!showValues) return;
+          const { x, y, width, height } = params.labelRect;
+          if (!width || !height) return;
+          const gap = 3;
+          let nx = x;
+          let ny = y;
+          for (let i = 0; i < 24; i += 1) {
+            const box = { x1: nx - gap, y1: ny - gap, x2: nx + width + gap, y2: ny + height + gap };
+            const hit = placedBoxes.some(
+              (p) => !(box.x2 < p.x1 || box.x1 > p.x2 || box.y2 < p.y1 || box.y1 > p.y2),
+            );
+            if (!hit) {
+              placedBoxes.push(box);
+              return { x: nx, y: ny };
+            }
+            if (horizontal) nx += 8;
+            else ny -= 8;
+          }
+          return { hide: true };
+        },
+      };
+    })(),
   };
 }
 
@@ -110,6 +152,7 @@ export function BarChart({
   showValues,
   fontSize,
   labelColor,
+  labelSuffix,
 }: {
   categories: string[];
   series: Series[];
@@ -120,6 +163,7 @@ export function BarChart({
   showValues?: boolean;
   fontSize?: number;
   labelColor?: string;
+  labelSuffix?: string;
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
   return (
@@ -127,7 +171,17 @@ export function BarChart({
       echarts={echarts}
       notMerge
       style={{ height }}
-      option={baseOption(categories, series, horizontal, palette, showValues, fontSize, labelColor, stacked)}
+      option={baseOption(
+        categories,
+        series,
+        horizontal,
+        palette,
+        showValues,
+        fontSize,
+        labelColor,
+        stacked,
+        labelSuffix
+      )}
     />
   );
 }
@@ -140,6 +194,10 @@ export function LineChart({
   showValues,
   fontSize,
   labelColor,
+  labelSuffix,
+  markLines,
+  yMin,
+  yMax,
 }: {
   categories: string[];
   series: Series[];
@@ -148,6 +206,13 @@ export function LineChart({
   showValues?: boolean;
   fontSize?: number;
   labelColor?: string;
+  /** 数值标签后缀，如 "%"（百分比图避免标签只剩数字看不出单位） */
+  labelSuffix?: string;
+  /** 参考线（如目标值），只画在第一条线上 */
+  markLines?: { value: number; label?: string }[];
+  /** 纵轴范围：拦截率这类高位窄幅数据必须收窄，否则线全挤在顶部 */
+  yMin?: number;
+  yMax?: number;
 }) {
   if (!categories.length) return <div className="empty">暂无数据</div>;
   const option = baseOption(categories, series, false, palette, showValues, fontSize, labelColor);
@@ -157,6 +222,22 @@ export function LineChart({
   const uniqueNames = Array.from(new Set(names));
   const lineOption = {
     ...option,
+    ...(yMin !== undefined || yMax !== undefined
+      ? {
+          yAxis: {
+            ...option.yAxis,
+            ...(yMin !== undefined ? { min: yMin } : {}),
+            ...(yMax !== undefined ? { max: yMax } : {}),
+          },
+        }
+      : {
+          // 自动纵轴留一点顶部空间，否则最高点的数值标签会贴边/压线
+          yAxis: {
+            ...option.yAxis,
+            max: (v: { max: number; min: number }) =>
+              v.max === v.min ? v.max + 1 : v.max + (v.max - v.min) * 0.12 + 0.5,
+          },
+        }),
     ...(uniqueNames.length < names.length
       ? { legend: { ...option.legend, data: uniqueNames } }
       : {}),
@@ -179,6 +260,7 @@ export function LineChart({
         label: {
           show: Boolean(showValues) && item.labels !== false,
           position: "top",
+          distance: 8,
           color: labelColor || "#5b6472",
           fontSize,
           // 0 与缺月不标数值，避免 12 个「0」把线压住
@@ -186,10 +268,10 @@ export function LineChart({
             if (params.value === null || params.value === undefined) return "";
             const value = Number(params.value);
             if (!value) return "";
-            return Number.isInteger(value) ? String(value) : value.toFixed(1);
+            return `${Number.isInteger(value) ? String(value) : value.toFixed(1)}${labelSuffix || ""}`;
           },
         },
-        // 同一时刻多条线的数值按大小排序上下错开：值越高越靠上，相邻至少 22px
+        // 同一时刻多条线的数值只向上错开（向下会压到线上）：值越高越靠上
         labelLayout: (params: { dataIndex: number }) => {
           const at = params.dataIndex;
           const mine = Number(item.values[at] ?? 0);
@@ -199,8 +281,22 @@ export function LineChart({
             const value = Number(other.values[at] ?? 0);
             if (value > mine || (value === mine && otherIndex < index)) rank += 1;
           });
-          return { dy: (rank - (series.length - 1) / 2) * 22 };
+          return { dy: -(Math.min(rank, 3) * 16 + 4) };
         },
+        ...(index === 0 && markLines && markLines.length
+          ? {
+              markLine: {
+                silent: true,
+                symbol: "none",
+                lineStyle: { color: "#be123c", type: "dashed", width: 1 },
+                label: { show: true, color: "#be123c", position: "insideEndTop" },
+                data: markLines.map((line) => ({
+                  yAxis: line.value,
+                  label: { formatter: line.label || String(line.value) },
+                })),
+              },
+            }
+          : {}),
       };
     }),
   };

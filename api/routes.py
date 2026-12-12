@@ -137,6 +137,8 @@ ROUTES = [
             ("POST", r"^/api/metrics/pms/upload$", "api_metrics_pms_upload"),
             ("POST", r"^/api/metrics/newpart/import$", "api_metrics_newpart_import"),
             ("GET", r"^/api/metrics/newpart/template$", "api_metrics_newpart_template"),
+            ("GET", r"^/api/metrics/escape$", "api_metrics_escape"),
+            ("GET", r"^/api/metrics/escape/agg$", "api_metrics_escape_agg"),
             # 分仓调拨计划
             ("GET", r"^/api/plan/meta$", "api_plan_meta"),
             ("POST", r"^/api/plan/sources/precheck$", "api_plan_sources_precheck"),

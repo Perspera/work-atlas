@@ -34,10 +34,11 @@ interface Draft {
 }
 
 interface Props {
-  unmapped: UnmappedDealer[];
-  unmappedCount: number;
+  /** 不传时组件自己拉取未映射列表（订单组登记页使用）。 */
+  unmapped?: UnmappedDealer[];
+  unmappedCount?: number;
   canManage: boolean;
-  onChanged: () => void;
+  onChanged?: () => void;
 }
 
 type Tab = "unmapped" | "all";
@@ -56,7 +57,7 @@ function sameDraft(a: Draft, b: Draft) {
   return a.short_name === b.short_name && a.region === b.region && a.route === b.route;
 }
 
-/** 数据源 → 经销商映射：未映射可直接补全，已有映射可搜索/分页逐行修改，也可新增。 */
+/** 经销商映射：未映射可直接补全，已有映射可搜索/分页逐行修改，也可新增。 */
 export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onChanged }: Props) {
   const toast = useApp((state) => state.toast);
   const [tab, setTab] = useState<Tab>("unmapped");
@@ -74,6 +75,14 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
   const [routeFrom, setRouteFrom] = useState("");
   const [routeTo, setRouteTo] = useState("");
   const [replacing, setReplacing] = useState(false);
+
+  const unmappedQuery = useQuery({
+    queryKey: ["dealers-unmapped"],
+    queryFn: () => api<{ count: number; rows: UnmappedDealer[] }>("/api/dealers/unmapped"),
+    enabled: unmapped === undefined,
+  });
+  const unmappedRows = unmapped ?? unmappedQuery.data?.rows ?? [];
+  const unmappedTotal = unmappedCount ?? unmappedQuery.data?.count ?? 0;
 
   const all = useQuery({
     queryKey: ["dealers", applied, page],
@@ -112,7 +121,8 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
       });
       toast("经销商映射已保存", "ok");
       clearDraft(full);
-      onChanged();
+      onChanged?.();
+    if (unmapped === undefined) void unmappedQuery.refetch();
       refreshAll();
     } catch (error) {
       toast((error as Error).message, "err");
@@ -138,7 +148,8 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
       toast(`已保存映射：${full}`, "ok");
       setNewRow({ full_name: "", ...EMPTY_DRAFT });
       setPage(1);
-      onChanged();
+      onChanged?.();
+    if (unmapped === undefined) void unmappedQuery.refetch();
       refreshAll();
     } catch (error) {
       toast((error as Error).message, "err");
@@ -163,7 +174,8 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
         setRouteFrom("");
         setRouteTo("");
         setDrafts({});
-        onChanged();
+        onChanged?.();
+    if (unmapped === undefined) void unmappedQuery.refetch();
         void all.refetch();
       } else {
         toast(`没有线路为「${from}」的经销商`, "err");
@@ -189,7 +201,8 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
         `导入完成：新增 ${result.created ?? result.count ?? 0} / 更新 ${result.updated ?? 0} / 跳过 ${result.skipped ?? 0}`,
         "ok",
       );
-      onChanged();
+      onChanged?.();
+    if (unmapped === undefined) void unmappedQuery.refetch();
       refreshAll();
     } catch (error) {
       toast((error as Error).message, "err");
@@ -204,11 +217,11 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
   };
 
   const renderUnmapped = () => {
-    const rows = unmapped.slice(0, 200);
+    const rows = unmappedRows.slice(0, 200);
     return (
       <>
         <div className="small muted">
-          共 {num(unmappedCount)} 个未映射；补全简称/区域/线路后保存，单量分类立即按新映射生效。
+          共 {num(unmappedTotal)} 个未映射；补全简称/区域/线路后保存，单量分类立即按新映射生效。
         </div>
         {rows.length === 0 ? (
           <Empty text="所有经销商都已映射" />
@@ -506,7 +519,7 @@ export default function DealerMapPanel({ unmapped, unmappedCount, canManage, onC
         {canManage ? (
           <Seg
             items={[
-              { key: "unmapped", label: `未映射（${num(unmappedCount)}）` },
+              { key: "unmapped", label: `未映射（${num(unmappedTotal)}）` },
               { key: "all", label: "全部映射" },
             ]}
             value={tab}

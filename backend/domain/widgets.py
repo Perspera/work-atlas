@@ -92,10 +92,39 @@ DATASETS = {
     "battery": {"title": "动力电池登记（当天已登记）", "dims": []},
     "alerts": {"title": "预警清单", "dims": []},
     "overdue": {"title": "超期未复核订单组", "dims": []},
+    "metrics_escape_modes": {
+        "title": "未拦截·按满足方式",
+        "dims": ["mode"],
+        "metrics": ["miss_rows", "miss_sku"], "filters": [],
+    },
+    "metrics_escape_buckets": {
+        "title": "未拦截·SKU行数分档",
+        "dims": ["bucket"],
+        "metrics": ["miss_sku", "miss_rows"], "filters": [],
+    },
+    "metrics_escape_top": {
+        "title": "未拦截·Top SKU",
+        "dims": ["part_code"],
+        "metrics": ["miss_rows"], "filters": [],
+    },
+    "metrics_nonnew_daily": {
+        "title": "非新品拦截率（按提交日期）",
+        "dims": ["date"],
+        "metrics": ["nonnew_rate"], "filters": [],
+    },
+    "metrics_new_daily": {
+        "title": "新品拦截率（按提交日期）",
+        "dims": ["date"],
+        "metrics": ["new_rate"], "filters": [],
+    },
 }
 
 # ---------------------------------------------------------------- 指标
 METRIC_META = {
+    "miss_rows": {"label": "未拦截行", "unit": "行", "kind": "int"},
+    "miss_sku": {"label": "涉及 SKU", "unit": "个", "kind": "int"},
+    "nonnew_rate": {"label": "非新品拦截率", "unit": "", "kind": "rate"},
+    "new_rate": {"label": "新品拦截率", "unit": "", "kind": "rate"},
     # 数量
     "rows": {"label": "行数", "unit": "行", "kind": "int"},
     "amount": {"label": "金额", "unit": "万元", "kind": "money"},
@@ -272,6 +301,11 @@ DATASET_METRICS = {
     "labor_summary_period": LABOR_SUMMARY_VALUE_METRICS,
     "labor_summary_daily": LABOR_SUMMARY_DAILY_METRICS,
     "labor_summary_person": LABOR_SUMMARY_PERSON_METRICS,
+    "metrics_escape_modes": ["miss_rows", "miss_sku"],
+    "metrics_escape_buckets": ["miss_sku", "miss_rows"],
+    "metrics_escape_top": ["miss_rows"],
+    "metrics_nonnew_daily": ["nonnew_rate"],
+    "metrics_new_daily": ["new_rate"],
     "erp_detail": ["rows"],
     "battery": ["rows", "qty", "amount", "picked", "checked"],
     "alerts": ["rows"],
@@ -427,6 +461,31 @@ DATASET_UI = {
         "supports": ["alert"],
         "default_dimension": "", "default_metrics": ["rows"],
         "filters": [],
+    },
+    "metrics_escape_modes": {
+        "group": "本地拦截分析", "desc": "未拦截行按满足方式分布",
+        "supports": ["bar", "pie", "table"],
+        "default_dimension": "mode", "default_metrics": ["miss_rows"], "filters": [],
+    },
+    "metrics_escape_buckets": {
+        "group": "本地拦截分析", "desc": "未拦截 SKU 按行数分档，可用 cards 卡片、柱状图或表格",
+        "supports": ["bar", "line", "table", "cards"],
+        "default_dimension": "bucket", "default_metrics": ["miss_sku", "miss_rows"], "filters": [],
+    },
+    "metrics_escape_top": {
+        "group": "本地拦截分析", "desc": "未拦截行数最多的零件编码（Top 12）",
+        "supports": ["bar", "table"],
+        "default_dimension": "part_code", "default_metrics": ["miss_rows"], "filters": [],
+    },
+    "metrics_nonnew_daily": {
+        "group": "本地拦截分析", "desc": "非新品累计拦截率趋势（目标 96.5%）",
+        "supports": ["line", "bar", "table"],
+        "default_dimension": "date", "default_metrics": ["nonnew_rate"], "filters": [],
+    },
+    "metrics_new_daily": {
+        "group": "本地拦截分析", "desc": "新品拦截率趋势（目标 90%，日样本小）",
+        "supports": ["line", "bar", "table"],
+        "default_dimension": "date", "default_metrics": ["new_rate"], "filters": [],
     },
 }
 
@@ -592,6 +651,35 @@ PRESETS = [
               "metrics": ["rows", "amount", "erp_failed_lines"], "limit": 8}, "w": 6, "h": 5},
     {"key": "line-trend", "group": "趋势", "title": "每日趋势", "desc": "按业务日看单量与完成率变化",
      "type": "line", "spec": {"dataset": "trend", "metrics": ["rows"]}, "w": 12, "h": 6},
+    {"key": "metrics-nonnew-trend", "group": "本地拦截分析", "title": "非新品拦截率趋势", "desc": "非新品累计拦截率，目标 96.5%",
+     "type": "line",
+     "spec": {"dataset": "metrics_nonnew_daily", "dimension": "date", "metrics": ["nonnew_rate"], "limit": 60,
+              "sort": {"dir": "asc"}, "target": 96.5, "y_min": 91, "y_max": 101, "show_values": True},
+     "w": 12, "h": 5},
+    {"key": "metrics-new-trend", "group": "本地拦截分析", "title": "新品拦截率趋势", "desc": "新品拦截率，目标 90%；日样本小，波动大",
+     "type": "line",
+     "spec": {"dataset": "metrics_new_daily", "dimension": "date", "metrics": ["new_rate"], "limit": 60,
+              "sort": {"dir": "asc"}, "target": 90, "y_min": 86, "y_max": 101, "show_values": True},
+     "w": 12, "h": 5},
+    {"key": "metrics-escape-modes", "group": "本地拦截分析", "title": "未拦截行按满足方式", "desc": "未拦截行数按满足方式排序",
+     "type": "bar",
+     "spec": {"dataset": "metrics_escape_modes", "dimension": "mode", "metrics": ["miss_rows"], "limit": 20,
+              "sort": {"dir": "desc"}, "orientation": "horizontal", "show_values": True},
+     "w": 6, "h": 4},
+    {"key": "metrics-escape-buckets", "group": "本地拦截分析", "title": "未拦截 SKU 行数分布", "desc": "按 SKU 未拦截行数分档",
+     "type": "bar",
+     "spec": {"dataset": "metrics_escape_buckets", "dimension": "bucket", "metrics": ["miss_sku", "miss_rows"], "limit": 10,
+              "sort": {"dir": "desc"}, "orientation": "vertical", "show_values": True},
+     "w": 6, "h": 4},
+    {"key": "metrics-escape-cards", "group": "本地拦截分析", "title": "未拦截 SKU 分档卡片", "desc": "四档卡片（1 行 / 2-3 行 / 4-9 行 / ≥10 行）",
+     "type": "cards",
+     "spec": {"dataset": "metrics_escape_buckets", "dimension": "bucket", "metrics": ["miss_sku", "miss_rows"], "limit": 10},
+     "w": 6, "h": 2},
+    {"key": "metrics-escape-top", "group": "本地拦截分析", "title": "未拦截行数最多的 SKU", "desc": "按未拦截行数 Top 12",
+     "type": "bar",
+     "spec": {"dataset": "metrics_escape_top", "dimension": "part_code", "metrics": ["miss_rows"], "limit": 12,
+              "sort": {"dir": "desc"}, "orientation": "horizontal", "show_values": True},
+     "w": 12, "h": 4},
 ]
 
 ALERT_LIMIT = 200
@@ -599,6 +687,15 @@ ALERT_LIMIT = 200
 
 def _allowed_metrics(dataset):
     return set(DATASET_METRICS.get(dataset, list(METRIC_META)))
+
+
+def _num_or_none(value):
+    try:
+        if value is None or value == "":
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def normalize_spec(spec):
@@ -660,6 +757,18 @@ def normalize_spec(spec):
         "sort": {"by": sort_by, "dir": direction},
         "limit": limit,
     }
+    target = _num_or_none(spec.get("target"))
+    if target is not None and target <= 0:
+        target = None
+    y_min = _num_or_none(spec.get("y_min"))
+    y_max = _num_or_none(spec.get("y_max"))
+    if y_min is None or y_max is None or y_min >= y_max:
+        y_min = y_max = None
+    if target is not None:
+        result["target"] = target
+    if y_min is not None:
+        result["y_min"] = y_min
+        result["y_max"] = y_max
     if scheme:
         result["color_scheme"] = scheme
     if color:
@@ -1418,9 +1527,91 @@ def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=
     return data
 
 
+#: 本地拦截分析图表共用的整页聚合：3 张图同源，按「库版本 + 数据日 + 采集时间」缓存，
+#: 避免一次页面加载重复算三遍（单次约 1s，视图全扫）。
+_METRICS_ESCAPE_CACHE = {}  # type: dict
+
+
+def _metrics_escape_data(conn):
+    from backend.collect import pms_ingest
+    from backend.domain import metrics as metrics_domain
+
+    key = (
+        db.get_version(conn),
+        metrics_domain.data_date(conn),
+        pms_ingest.meta(conn, "loaded_at"),
+    )
+    cached = _METRICS_ESCAPE_CACHE.get(key)
+    if cached is None:
+        cached = metrics_domain.escape_analysis(conn)
+        if len(_METRICS_ESCAPE_CACHE) >= 4:
+            _METRICS_ESCAPE_CACHE.clear()
+        _METRICS_ESCAPE_CACHE[key] = cached
+    return cached
+
+
+def _metrics_series(conn, spec, dataset):
+    """本地拦截分析图表数据源（与指标监控同口径）。"""
+    data = _metrics_escape_data(conn)
+    base_spec = dict(spec)
+    empty = {"kind": "series", "dataset": dataset, "dimension": None,
+             "categories": [], "series": [], "spec": base_spec, "with_amount": False}
+    if dataset in ("metrics_nonnew_daily", "metrics_new_daily"):
+        daily = data.get("daily") or []
+        categories = [str(item.get("date"))[5:] for item in daily]
+        if dataset == "metrics_new_daily":
+            values = [None if item.get("new_rate") is None else round(float(item["new_rate"]) * 100, 1)
+                      for item in daily]
+            name, target = "新品拦截率", data.get("target_new")
+        else:
+            values = [None if item.get("rate") is None else round(float(item["rate"]) * 100, 1)
+                      for item in daily]
+            name, target = "非新品拦截率", data.get("target_regular")
+        series = [{"name": name, "values": values, "metric": (spec["metrics"] or ["nonnew_rate"])[0]}]
+        if base_spec.get("target") is None and target is not None:
+            base_spec["target"] = round(float(target) * 100, 1)
+        return {"kind": "series", "dataset": dataset, "dimension": "date",
+                "categories": categories, "series": series, "spec": base_spec, "with_amount": False}
+    if dataset == "metrics_escape_modes":
+        rows = list(data.get("escape_modes") or [])
+        return {"kind": "series", "dataset": dataset, "dimension": "mode",
+                "categories": [r.get("mode") or "(空)" for r in rows],
+                "series": [{"name": "未拦截行",
+                            "values": [int(r.get("rows") or 0) for r in rows],
+                            "metric": "miss_rows"}],
+                "spec": base_spec, "with_amount": False}
+    if dataset == "metrics_escape_buckets":
+        rows = data.get("buckets") or []
+        return {"kind": "series", "dataset": dataset, "dimension": "bucket",
+                "categories": [r.get("label") for r in rows],
+                "series": [
+                    {"name": "涉及 SKU", "values": [int(r.get("skus") or 0) for r in rows], "metric": "miss_sku"},
+                    {"name": "未拦截行", "values": [int(r.get("rows") or 0) for r in rows], "metric": "miss_rows"},
+                ],
+                "spec": base_spec, "with_amount": False}
+    if dataset == "metrics_escape_top":
+        limit = int(spec.get("limit") or 12)
+        rows = list((data.get("top") or [])[:limit])
+        def _top_label(r):
+            name = (r.get("name") or "").strip()
+            code = (r.get("code") or "").strip()
+            if name and name != code:
+                return name + "（" + code + "）"
+            return code
+        return {"kind": "series", "dataset": dataset, "dimension": "part_code",
+                "categories": [_top_label(r) for r in rows],
+                "series": [{"name": "未拦截行",
+                            "values": [int(r.get("rows") or 0) for r in rows],
+                            "metric": "miss_rows"}],
+                "spec": base_spec, "with_amount": False}
+    return empty
+
+
 def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
     dataset = spec["dataset"]
 
+    if dataset.startswith("metrics_"):
+        return _metrics_series(conn, spec, dataset)
     if dataset == "trend":
         data = _trend_series(conn, spec, with_amount)
         data["spec"] = spec

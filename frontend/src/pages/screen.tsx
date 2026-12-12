@@ -52,8 +52,8 @@ interface Slide {
 
 const SCREEN_ROW = 84;
 const SCREEN_GAP = 12;
-/** 大屏上内容不足一屏时，把行高放大到最多 140px，避免下半屏留白。 */
-const SCREEN_ROW_MAX = 140;
+/** 大屏行高上限：只兜底极端分辨率，正常按可视区铺满，避免下半屏留白。 */
+const SCREEN_ROW_MAX = 420;
 
 /** 按行分页：整块组件不切半，所有组件至少出现一次。 */
 function paginate(widgets: LayoutWidget[], maxRows: number): LayoutWidget[][] {
@@ -180,15 +180,18 @@ export default function ScreenPage() {
     return clampDwell(current?.dwell, Math.max(5, data.interval || 15));
   }, [current, data]);
 
-  // 按当前页实际行数把行高撑满可视区（上限 140px），分页与组件数量都不变。
+  // 按当前页实际行数把行高撑满可视区（上限 420px），分页与组件数量都不变。
+  // 网格画布高度 = rows*(rowHeight+gap)+gap（见 lib/grid.ts），据此反推行高，
+  // 让内容正好铺满 body 可视区（减去 body 上下内边距 40px），底部不再留白。
   const rowHeight = useMemo(() => {
     if (!current || !bodyHeight) return SCREEN_ROW;
     const used = Math.max(...current.widgets.map((item) => item.y + item.h), 1);
-    const fit = Math.floor((bodyHeight - 40 - SCREEN_GAP * (used + 1)) / used);
+    const fit = Math.floor((bodyHeight - 40 - SCREEN_GAP) / used) - SCREEN_GAP;
     return Math.min(SCREEN_ROW_MAX, Math.max(SCREEN_ROW, fit));
   }, [current, bodyHeight]);
 
-  const chartFontSize = rowHeight >= 104 ? 14 : 13;
+  // 大屏上字号跟着行高放大，避免 4K/缩放屏上图表文字糊成一团
+  const chartFontSize = rowHeight >= 140 ? 16 : rowHeight >= 104 ? 14 : 13;
 
   useEffect(() => {
     setIndex(0);

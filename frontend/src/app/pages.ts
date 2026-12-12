@@ -40,7 +40,17 @@ export const PAGES: PageDef[] = [
   { key: "waves", title: "波次登记", perm: "page.waves", group: "作业" },
   { key: "alerts", title: "预警中心", perm: "page.alerts", group: "作业" },
   { key: "dashboard", title: "看板总台", perm: "page.dashboard", group: "分析" },
-  { key: "metrics", title: "指标监控", perm: "page.metrics", group: "分析" },
+  {
+    key: "metrics",
+    title: "指标监控",
+    perm: "page.metrics",
+    group: "分析",
+    path: "/metrics",
+    children: [
+      { key: "metrics", title: "指标监控", path: "/metrics", end: true },
+      { key: "metrics_escape", title: "本地拦截分析", path: "/metrics_escape" },
+    ],
+  },
   {
     key: "plan",
     title: "分仓调拨计划",

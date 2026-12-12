@@ -19,6 +19,7 @@ import BoardPage from "./pages/board";
 import DashboardPage from "./pages/dashboard";
 import LaborPage from "./pages/labor";
 import MetricsPage from "./pages/metrics";
+import MetricsEscapePage from "./pages/metrics-escape";
 import OrdersPage from "./pages/orders";
 import OutboundPage from "./pages/outbound";
 import OverviewPage from "./pages/overview";
@@ -48,6 +49,8 @@ function pageElement(page: PageDef) {
       return <DashboardPage />;
     case "metrics":
       return <MetricsPage />;
+    case "metrics_escape":
+      return <MetricsEscapePage />;
     case "plan":
       return <PlanModule />;
     case "sources":
@@ -128,6 +131,7 @@ export default function App() {
             path="board/:kind/:ref"
             element={<Guard perm="page.dashboard"><BoardPage /></Guard>}
           />
+          <Route path="metrics_escape" element={<Guard perm="page.metrics"><MetricsEscapePage /></Guard>} />
           <Route path="screen" element={<Guard perm="page.screen"><ScreenPage /></Guard>} />
           <Route
             path="print"

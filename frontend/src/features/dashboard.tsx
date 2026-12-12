@@ -18,7 +18,7 @@ import { Empty, Loading } from "../components/ui";
 
 export interface LayoutWidget {
   id: string;
-  type: "kpi" | "bar" | "line" | "pie" | "funnel" | "table" | "detail" | "alert" | "progress" | "text";
+  type: "kpi" | "bar" | "line" | "pie" | "funnel" | "table" | "detail" | "alert" | "progress" | "text" | "cards";
   title: string;
   spec?: Record<string, unknown>;
   text?: string;
@@ -190,6 +190,7 @@ function SeriesBody({
   fontSize,
   labelColor,
   orientation,
+  spec,
 }: {
   data: Extract<WidgetData, { kind: "series" }>;
   type: string;
@@ -200,6 +201,8 @@ function SeriesBody({
   labelColor?: string;
   /** 柱状图方向：auto=分类多时自动横向；vertical/horizontal 强制。 */
   orientation?: "auto" | "vertical" | "horizontal";
+  /** 组件配置：目标线、Y 轴范围等（与 charts 组件参数对接）。 */
+  spec?: Record<string, unknown>;
 }) {
   if (type === "pie") {
     const first = data.series[0];
@@ -260,20 +263,41 @@ function SeriesBody({
     );
   }
   if (type === "line") {
+    const target = Number((spec || {}).target);
+    const yMin = Number((spec || {}).y_min);
+    const yMax = Number((spec || {}).y_max);
+    const rateSeries = data.series.some((item) => (item.metric || "").endsWith("_rate"));
+    // 目标线用一条「目标 x%」虚线序列而不是 markLine：markLine 在部分主题下不渲染。
+    const series = Number.isFinite(target)
+      ? [
+          ...data.series,
+          {
+            name: `目标 ${target}%`,
+            values: data.categories.map(() => target),
+            dashed: true,
+            labels: false,
+            color: "#be123c",
+          },
+        ]
+      : data.series;
     return (
       <LineChart
         categories={data.categories}
-        series={data.series}
+        series={series}
         height="100%"
         palette={palette || undefined}
         showValues={showValues}
         fontSize={fontSize}
         labelColor={labelColor}
+        labelSuffix={rateSeries ? "%" : undefined}
+        yMin={Number.isFinite(yMin) ? yMin : undefined}
+        yMax={Number.isFinite(yMax) ? yMax : undefined}
       />
     );
   }
   const horizontal =
     orientation === "horizontal" || (orientation !== "vertical" && data.categories.length > 8);
+  const barRate = data.series.some((item) => (item.metric || "").endsWith("_rate"));
   return (
     <BarChart
       categories={data.categories}
@@ -285,7 +309,34 @@ function SeriesBody({
       showValues={showValues}
       fontSize={fontSize}
       labelColor={labelColor}
+      labelSuffix={barRate ? "%" : undefined}
     />
+  );
+}
+
+function CardsBody({ data }: { data: Extract<WidgetData, { kind: "series" }> }) {
+  if (!data.categories.length) return <Empty text="暂无数据" />;
+  const primary = data.series[0];
+  const secondary = data.series[1];
+  return (
+    <div className="board-cards">
+      {data.categories.map((label, index) => {
+        const value = primary ? Number(primary.values[index] || 0) : 0;
+        const sub = secondary ? Number(secondary.values[index] || 0) : null;
+        return (
+          <div className="board-card-item" key={label}>
+            <div className="board-card-label">{label}</div>
+            <div className="board-card-value">
+              {num(value)}
+              <span className="board-card-unit">{primary?.unit || "个"}</span>
+            </div>
+            {sub !== null && (
+              <div className="board-card-sub">{num(sub)} 行</div>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
@@ -379,6 +430,7 @@ export function WidgetBody({
   labelColor,
   valueColor,
   orientation,
+  spec,
 }: {
   type: LayoutWidget["type"];
   data: WidgetData;
@@ -391,6 +443,7 @@ export function WidgetBody({
   /** KPI 数字颜色（外观数字色 > 配色 > 默认）。 */
   valueColor?: string;
   orientation?: "auto" | "vertical" | "horizontal";
+  spec?: Record<string, unknown>;
 }) {
   if (data.kind === "text") return <div className="widget-text">{data.text}</div>;
   if (data.kind === "value") {
@@ -429,6 +482,7 @@ export function WidgetBody({
   }
   if (data.kind === "rows") return <RowsBody data={data} />;
   if (data.kind === "series") {
+    if (type === "cards") return <CardsBody data={data} />;
     // table/detail 也要画成表格：旧版 web/app.js:2916 对这两种类型走 seriesToTable。
     if (type === "table" || type === "detail") return <TableBody data={data} />;
     return (
@@ -441,6 +495,7 @@ export function WidgetBody({
         fontSize={fontSize}
         labelColor={labelColor}
         orientation={orientation}
+        spec={spec}
       />
     );
   }
@@ -517,6 +572,7 @@ export function WidgetCard({
       labelColor={appearance?.textColor}
       valueColor={isKpi ? resolveKpiColor(appearance, palette) : undefined}
       orientation={orientation}
+      spec={widget.spec}
     />
   ) : null;
 

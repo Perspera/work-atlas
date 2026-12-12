@@ -258,6 +258,11 @@ interface ConfigModel {
   color: string;
   /** 柱状图方向：auto=分类多时自动横向；vertical/horizontal 强制。 */
   orientation: "auto" | "vertical" | "horizontal";
+  /** 折线目标线（百分比数值，如 96.5）。 */
+  target: string;
+  /** 折线 Y 轴范围（百分比数值）。 */
+  yMin: string;
+  yMax: string;
 }
 
 export function WidgetConfigModal({
@@ -325,6 +330,9 @@ export function WidgetConfigModal({
         original.orientation === "horizontal" || original.orientation === "vertical"
           ? original.orientation
           : "auto",
+      target: original.target === undefined || original.target === null ? "" : String(original.target),
+      yMin: original.y_min === undefined || original.y_min === null ? "" : String(original.y_min),
+      yMax: original.y_max === undefined || original.y_max === null ? "" : String(original.y_max),
     };
   });
 
@@ -418,6 +426,14 @@ export function WidgetConfigModal({
     if (model.color) spec.color = model.color;
     if (model.show_values === false) spec.show_values = false;
     if (widget.type === "bar" && model.orientation !== "auto") spec.orientation = model.orientation;
+    if (widget.type === "line") {
+      const target = Number(model.target);
+      if (model.target.trim() && Number.isFinite(target)) spec.target = target;
+      const yMin = Number(model.yMin);
+      if (model.yMin.trim() && Number.isFinite(yMin)) spec.y_min = yMin;
+      const yMax = Number(model.yMax);
+      if (model.yMax.trim() && Number.isFinite(yMax)) spec.y_max = yMax;
+    }
     if (widget.type === "kpi") delete spec.dimension;
     if (model.dataset === "erp_detail") {
       spec.dimension = "";
@@ -1001,6 +1017,37 @@ export function WidgetConfigModal({
           </select>
         </div>
       </div>
+
+      {widget.type === "line" && (
+        <div className="field">
+          <label>
+            目标线与 Y 轴 <span className="small muted">（拦截率类图表填百分比数值，如 96.5）</span>
+          </label>
+          <div className="row" style={{ gap: 8 }}>
+            <input
+              className="input"
+              style={{ width: 110 }}
+              placeholder="目标线"
+              value={model.target}
+              onChange={(e) => setModel({ ...model, target: e.target.value })}
+            />
+            <input
+              className="input"
+              style={{ width: 110 }}
+              placeholder="Y 轴下限"
+              value={model.yMin}
+              onChange={(e) => setModel({ ...model, yMin: e.target.value })}
+            />
+            <input
+              className="input"
+              style={{ width: 110 }}
+              placeholder="Y 轴上限"
+              value={model.yMax}
+              onChange={(e) => setModel({ ...model, yMax: e.target.value })}
+            />
+          </div>
+        </div>
+      )}
 
       {widget.type === "bar" && (
         <div className="field">

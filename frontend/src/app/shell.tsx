@@ -8,7 +8,7 @@ import { hasPerm, useApp } from "../lib/store";
 import { LABOR_TABS } from "../lib/labor-tabs";
 import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
-import { NAV_LABOR_OPEN_KEY, NAV_PLAN_OPEN_KEY } from "./navKeys";
+import { NAV_LABOR_OPEN_KEY, NAV_METRICS_OPEN_KEY, NAV_PLAN_OPEN_KEY } from "./navKeys";
 
 interface AlertRow {
   id: number;
@@ -136,6 +136,13 @@ export function Shell() {
       return false;
     }
   });
+  const [metricsOpen, setMetricsOpen] = useState(() => {
+    try {
+      return sessionStorage.getItem(NAV_METRICS_OPEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [navOpen, setNavOpen] = useState(false);
   const [dateOpen, setDateOpen] = useState(false);
   const [dateMonth, setDateMonth] = useState("");
@@ -171,6 +178,17 @@ export function Shell() {
     setPlanOpen(true);
     try {
       sessionStorage.setItem(NAV_PLAN_OPEN_KEY, "1");
+    } catch {
+      // 忽略隐私模式下 sessionStorage 不可用
+    }
+  }, [location.pathname]);
+
+  // 直接进入指标监控 / 本地拦截分析时展开这一组。
+  useEffect(() => {
+    if (!location.pathname.startsWith("/metrics")) return;
+    setMetricsOpen(true);
+    try {
+      sessionStorage.setItem(NAV_METRICS_OPEN_KEY, "1");
     } catch {
       // 忽略隐私模式下 sessionStorage 不可用
     }
@@ -258,6 +276,7 @@ export function Shell() {
 
   const laborActive = location.pathname === "/labor";
   const planActive = location.pathname.startsWith("/plan");
+  const metricsActive = location.pathname.startsWith("/metrics");
   const laborTabParam = new URLSearchParams(location.search).get("tab") || "live";
   const laborTab = LABOR_TABS.some((item) => item.key === laborTabParam) ? laborTabParam : "live";
   const laborTabs = LABOR_TABS.filter((item) => !item.perm || hasPerm(me, item.perm));
@@ -274,6 +293,19 @@ export function Shell() {
       return next;
     });
   };
+  const toggleMetrics = () => {
+    setMetricsOpen((open) => {
+      const next = !open;
+      try {
+        if (next) sessionStorage.setItem(NAV_METRICS_OPEN_KEY, "1");
+        else sessionStorage.removeItem(NAV_METRICS_OPEN_KEY);
+      } catch {
+        // 忽略
+      }
+      return next;
+    });
+  };
+
   const togglePlan = () => {
     setPlanOpen((open) => {
       const next = !open;
@@ -322,10 +354,10 @@ export function Shell() {
                     <NavParent
                       key={page.key}
                       title={page.title}
-                      open={planOpen}
-                      onToggle={togglePlan}
-                      active={planActive}
-                      id="nav-plan-subs"
+                      open={page.key === "plan" ? planOpen : metricsOpen}
+                      onToggle={page.key === "plan" ? togglePlan : toggleMetrics}
+                      active={page.key === "plan" ? planActive : metricsActive}
+                      id={`nav-${page.key}-subs`}
                     >
                       {(page.children || [])
                         .filter((child) => !child.perm || hasPerm(me, child.perm))

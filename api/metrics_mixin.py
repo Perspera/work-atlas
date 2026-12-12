@@ -18,6 +18,10 @@ from backend.domain import metrics
 # summary 是这一页最重的请求（几条视图聚合 + 8 类质量检查）。数据只在
 # 采集/映射变更时变化，用「库版本 + 数据日」当键缓存，翻页来回切不用重算。
 _SUMMARY_CACHE = {}  # type: dict
+# 本地拦截分析：整页聚合与按维度汇总都是视图全扫，用同样的键缓存一份
+_ESCAPE_CACHE = {}  # type: dict
+_ESCAPE_AGG_CACHE = {}  # type: dict
+_ESCAPE_AGG_MAX = 64
 
 
 class MetricsMixin:
@@ -375,6 +379,8 @@ class MetricsMixin:
         )
         # 映射会改变 v_pms_calc 的 owner_name，summary 缓存必须立即失效
         _SUMMARY_CACHE.clear()
+        _ESCAPE_CACHE.clear()
+        _ESCAPE_AGG_CACHE.clear()
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True})
 
@@ -430,5 +436,63 @@ class MetricsMixin:
             "owner=%s updated=%d" % (owner or "未分配", len(rows)),
         )
         _SUMMARY_CACHE.clear()
+        _ESCAPE_CACHE.clear()
+        _ESCAPE_AGG_CACHE.clear()
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True, "updated": len(rows), "owner": owner or "未分配"})
+
+    # ---------------------------------------------------------- 本地拦截分析
+
+    def _escape_key(self):
+        return (
+            db.get_version(self.conn),
+            metrics.data_date(self.conn),
+            pms_ingest.meta(self.conn, "loaded_at"),
+        )
+
+    def api_metrics_escape(self, _match, _query):
+        self.require("page.metrics")
+        self._metrics_ensure()
+        key = self._escape_key()
+        cached = _ESCAPE_CACHE.get("hit")
+        if cached and cached[0] == key:
+            return self.json_out(cached[1])
+        payload = metrics.escape_analysis(self.conn)
+        _ESCAPE_CACHE["hit"] = (key, payload)
+        return self.json_out(payload)
+
+    def api_metrics_escape_agg(self, _match, query):
+        """未拦截明细的合并汇总：按经销商 / 备件 / 满足方式 / 金额维度。"""
+        self.require("page.metrics")
+        self._metrics_ensure()
+        dim = (query.get("dim") or ["dealer"])[0].strip()
+        if dim not in ("dealer", "part", "mode", "amount"):
+            raise ApiError(400, "未知的汇总维度：%s" % dim)
+        q = (query.get("q") or [""])[0].strip()[:40]
+        owner = (query.get("owner") or [""])[0].strip()[:40]
+        brand = (query.get("brand") or [""])[0].strip()[:20]
+        page = _int((query.get("page") or ["1"])[0], 1)
+        size = _int((query.get("size") or ["20"])[0], 20)
+        key = self._escape_key() + (dim, q, owner, brand, page, size)
+        cached = _ESCAPE_AGG_CACHE.get(key)
+        if cached is not None:
+            return self.json_out(cached)
+        if dim == "amount":
+            payload = metrics.escape_amount(self.conn, q=q, owner=owner, brand=brand)
+        else:
+            payload = metrics.escape_groups(
+                self.conn, dim, q=q, owner=owner, brand=brand, page=page, size=size
+            )
+        if len(_ESCAPE_AGG_CACHE) >= _ESCAPE_AGG_MAX:
+            _ESCAPE_AGG_CACHE.clear()
+        _ESCAPE_AGG_CACHE[key] = payload
+        return self.json_out(payload)
+
+
+
+def _int(value, fallback):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return fallback
+    return number
