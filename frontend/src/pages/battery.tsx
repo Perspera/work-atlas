@@ -415,7 +415,22 @@ export default function BatteryPage() {
           {todayRows.isLoading && <Loading />}
           {todayRows.data && (
             <div className="table-wrap" style={{ maxHeight: 320 }}>
-              <table className="tbl" style={{ minWidth: 1350 }}>
+              <table className="tbl battery-today">
+              <colgroup>
+                <col style={{ width: 70 }} />
+                <col style={{ width: 70 }} />
+                <col style={{ width: 74 }} />
+                <col style={{ width: 96 }} />
+                <col style={{ width: 138 }} />
+                <col style={{ width: 92 }} />
+                <col style={{ width: 40 }} />
+                <col style={{ width: 40 }} />
+                <col style={{ width: 68 }} />
+                <col style={{ width: 42 }} />
+                <col style={{ width: 42 }} />
+                <col style={{ width: 38 }} />
+                <col style={{ width: 76 }} />
+              </colgroup>
                 <thead>
                   <tr>
                     <th>订单日期</th><th>登记日期</th><th>订单组号</th><th>经销商</th><th>备件编码</th>
@@ -433,20 +448,20 @@ export default function BatteryPage() {
                   )}
                   {todayRows.data.rows.map((row, index) => (
                     <tr key={`${row.group_no}-${row.part_code}-${index}`} className={row.incomplete ? "danger-row" : ""}>
-                      <td>{row.order_date || "-"}</td>
-                      <td>{row.reg_date || "-"}</td>
-                      <td>{row.group_no}</td>
-                      <td>{row.dealer_short || row.dealer_full || "-"}</td>
-                      <td><span className="mono">{row.part_code || "-"}</span></td>
-                      <td>{row.part_name || "-"}</td>
+                      <td className="bnowrap">{row.order_date || "-"}</td>
+                      <td className="bnowrap">{row.reg_date || "-"}</td>
+                      <td className="bnowrap">{row.group_no}</td>
+                      <td className="bwrap" title={row.dealer_full || ""}>{row.dealer_short || row.dealer_full || "-"}</td>
+                      <td className="bnowrap"><span className="mono">{row.part_code || "-"}</span></td>
+                      <td className="bnowrap">{row.part_name || "-"}</td>
                       <td className="num">{num(row.lines)}</td>
                       <td className="num">{num(row.qty)}</td>
                       <td className="num">{num(row.amount, 2)}</td>
                       <td className="num">{num(row.picked)}</td>
                       <td className="num">{num(row.checked)}</td>
-                      <td>{row.region || "-"}</td>
-                      <td>{row.dest_city || "-"}</td>
-                      <td className="small">{row.address || ""}</td>
+                      <td className="bwrap">{row.region || "-"}</td>
+                      <td className="bwrap" title={row.dest_city || ""}>{row.dest_city || "-"}</td>
+                      <td className="small bwrap" title={row.address || ""}>{row.address || ""}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -476,7 +491,35 @@ export default function BatteryPage() {
         {main.data && (
           <>
             <div className="table-wrap" style={{ maxHeight: 560 }}>
-              <table className="tbl" style={{ minWidth: 1500 }}>
+              <table className={`tbl battery-main ${mode}`}>
+              <colgroup>
+                {mode === "live" ? (
+                  <>
+                    <col style={{ width: 30 }} />
+                    <col style={{ width: 48 }} />
+                    <col style={{ width: 76 }} />
+                  </>
+                ) : (
+                  <col style={{ width: 68 }} />
+                )}
+                <col style={{ width: 70 }} />
+                <col style={{ width: 70 }} />
+                <col style={{ width: 74 }} />
+                <col style={{ width: 96 }} />
+                <col style={{ width: 138 }} />
+                <col style={{ width: 92 }} />
+                <col style={{ width: 36 }} />
+                <col style={{ width: 36 }} />
+                <col style={{ width: 64 }} />
+                {mode === "archive" && (
+                  <>
+                    <col style={{ width: 40 }} />
+                    <col style={{ width: 40 }} />
+                  </>
+                )}
+                <col style={{ width: 38 }} />
+                <col style={{ width: 76 }} />
+              </colgroup>
                 <thead>
                   <tr>
                     {mode === "live" ? (
@@ -524,7 +567,7 @@ export default function BatteryPage() {
                         )}
                         <td>{confirmed ? <Badge kind="ok">已登记</Badge> : <Badge kind="warn">待登记</Badge>}</td>
                         {mode === "live" && (
-                          <td className="nowrap">
+                          <td className="bops">
                             {canManage ? (
                               <>
                                 <button className="btn btn-sm btn-ghost" onClick={() => {
@@ -544,12 +587,12 @@ export default function BatteryPage() {
                             )}
                           </td>
                         )}
-                        <td>{row.order_date || "-"}</td>
-                        <td>{row.reg_date || "-"}</td>
-                        <td>{row.group_no}</td>
-                        <td title={row.dealer_full || ""}>{row.dealer_short || row.dealer_full || "-"}</td>
-                        <td><span className="mono">{row.part_code || "-"}</span></td>
-                        <td>{row.part_name || "-"}</td>
+                        <td className="bnowrap">{row.order_date || "-"}</td>
+                        <td className="bnowrap">{row.reg_date || "-"}</td>
+                        <td className="bnowrap">{row.group_no}</td>
+                        <td className="bwrap" title={row.dealer_full || ""}>{row.dealer_short || row.dealer_full || "-"}</td>
+                        <td className="bnowrap"><span className="mono">{row.part_code || "-"}</span></td>
+                        <td className="bnowrap">{row.part_name || "-"}</td>
                         <td className="num">{num(row.lines)}</td>
                         <td className="num">{num(row.qty)}</td>
                         <td className="num">{row.amount === null ? "-" : num(row.amount, 2)}</td>
@@ -559,9 +602,9 @@ export default function BatteryPage() {
                             <td className="num">{num(row.checked)}</td>
                           </>
                         )}
-                        <td>{row.region || "-"}</td>
-                        <td className="ell" title={row.dest_city || ""}><span>{row.dest_city || "-"}</span></td>
-                        <td className="small ell" title={row.address || ""}>
+                        <td className="bwrap">{row.region || "-"}</td>
+                        <td className="bwrap" title={row.dest_city || ""}>{row.dest_city || "-"}</td>
+                        <td className="small bwrap" title={row.address || ""}>
                           {row.address_matched ? <span>{row.address}</span> : <Badge kind="warn">未匹配地址</Badge>}
                         </td>
                       </tr>

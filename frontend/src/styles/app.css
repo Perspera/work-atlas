@@ -1934,3 +1934,22 @@ table.tbl.metric-detail td { white-space: nowrap; overflow: hidden; text-overflo
 .form-row .plan-warehouse-pick > input[type="checkbox"] {
   flex: none; width: 15px; height: 15px; min-width: 15px; max-width: 15px; margin: 0;
 }
+/* 动力电池：表格按视口收窄，日期/编码/名称不换行，经销商/区域/城市/地址可换行 */
+table.tbl.battery-today,
+table.tbl.battery-main { table-layout: fixed; font-size: 12px; }
+table.tbl.battery-today th,
+table.tbl.battery-today td,
+table.tbl.battery-main th,
+table.tbl.battery-main td { padding-right: 8px; }
+table.tbl.battery-today th,
+table.tbl.battery-main th { white-space: normal; line-height: 1.25; vertical-align: bottom; padding-bottom: 6px; }
+table.tbl.battery-today td.bnowrap,
+table.tbl.battery-main td.bnowrap { white-space: nowrap; }
+table.tbl.battery-today td.bwrap,
+table.tbl.battery-main td.bwrap { white-space: normal; word-break: break-word; line-height: 1.35; padding-top: 6px; padding-bottom: 6px; }
+table.tbl.battery-today td.bwrap:last-child,
+table.tbl.battery-main td.bwrap:last-child { word-break: break-all; }
+table.tbl.battery-main td.bops { white-space: normal; }
+table.tbl.battery-main td.bops > .btn { display: flex; margin: 2px 0; width: fit-content; }
+table.tbl.battery-today .mono,
+table.tbl.battery-main .mono { font-size: 11px; }
