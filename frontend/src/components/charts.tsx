@@ -120,26 +120,30 @@ function baseOption(
           if (!showValues) return;
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
-          const gap = 5;
+          // 横向留 5px 间隙、纵向只留 2px：分组柱相邻两根只差十几像素，纵向放太宽会误判为重叠
+          const gx = 5;
+          const gy = 2;
           const free = (bx: number, by: number) => {
-            const box = { x1: bx - gap, y1: by - gap, x2: bx + width + gap, y2: by + height + gap };
+            const box = { x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy };
             return !placedBoxes.some(
               (p) => !(box.x2 < p.x1 || box.x1 > p.x2 || box.y2 < p.y1 || box.y1 > p.y2),
             );
           };
           const put = (bx: number, by: number) => {
-            placedBoxes.push({ x1: bx - gap, y1: by - gap, x2: bx + width + gap, y2: by + height + gap });
+            placedBoxes.push({ x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy });
             return { x: bx, y: by };
           };
-          // 优先原位；被占用时最多横向/纵向错开 3 次（≤30px），避免数值离柱端太远
+          // 优先原位；被占用时在同一根柱子的方向上错开，最多 3 次（≤30px）
           for (let step = 0; step <= 3; step += 1) {
             const bx = horizontal ? x + step * 10 : x;
             const by = horizontal ? y : y - step * 10;
             if (free(bx, by)) return put(bx, by);
           }
-          // 横向让不开就上下错开，仍然贴着原来的柱端
-          for (const shift of [-height - 4, height + 4]) {
-            if (free(x, y + shift)) return put(x, y + shift);
+          // 仅堆叠柱（一根柱子含多段）允许在柱内上下错开；分组柱上下会落到别的柱子上，改为隐藏
+          if (horizontal && stacked) {
+            for (const shift of [-height - 4, height + 4]) {
+              if (free(x, y + shift)) return put(x, y + shift);
+            }
           }
           return { hide: true };
         },
