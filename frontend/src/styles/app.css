@@ -1916,3 +1916,21 @@ table.tbl.metric-detail td { white-space: nowrap; overflow: hidden; text-overflo
 .plan-filters .plan-field > .input { height: var(--ctl-h); font-size: var(--fs-base); }
 .plan-filters .btn { height: var(--ctl-h); }
 .plan-filters .plan-field > .input:focus { border-color: var(--text); box-shadow: 0 0 0 3px rgba(20, 20, 20, .1); }
+.input:disabled, .select:disabled { background: var(--rule); color: var(--muted); cursor: not-allowed; }
+.plan-warehouse-picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 6px 10px;
+}
+.plan-warehouse-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.plan-warehouse-block { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.form-row .plan-warehouse-pick { width: auto; flex: none; color: var(--text); }
+.form-row .plan-warehouse-pick > input[type="checkbox"] {
+  flex: none; width: 15px; height: 15px; min-width: 15px; max-width: 15px; margin: 0;
+}

@@ -298,6 +298,7 @@ function CreateRunModal({
   return (
     <Modal
       title={`新建 ${VERSION_LABEL[selectedVersion]} 批次`}
+      wide
       onClose={onClose}
       footer={
         <>
@@ -314,6 +315,7 @@ function CreateRunModal({
         <div className="form-row">
           <label>计划版本</label>
           <select
+            className="input"
             value={selectedVersion}
             title={VERSION_HINT[selectedVersion]}
             onChange={(event) => setSelectedVersion(event.target.value as PlanVersion)}
@@ -328,14 +330,14 @@ function CreateRunModal({
       )}
       <div className="form-row">
         <label>计划期</label>
-        <input value={period} onChange={(event) => setPeriod(event.target.value)} placeholder="2026-12" />
+        <input className="input" value={period} onChange={(event) => setPeriod(event.target.value)} placeholder="2026-12" />
       </div>
       <div className="form-row">
         <label>仓库</label>
         {isV2 ? (
-          <input value="全部分仓（10 个）" disabled />
+          <input className="input" value="全部分仓（10 个）" disabled />
         ) : (
-          <>
+          <div className="plan-warehouse-block">
             <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
               <button type="button" className="btn" onClick={() => setWarehouses([...BRANCHES])}>全选</button>
               <button type="button" className="btn" onClick={() => setWarehouses([])}>清空</button>
@@ -355,12 +357,12 @@ function CreateRunModal({
             <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
               已选 {warehouses.length} 个仓
             </div>
-          </>
+          </div>
         )}
       </div>
       <div className="form-row">
         <label>备注</label>
-        <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="可选" />
+        <input className="input" value={note} onChange={(event) => setNote(event.target.value)} placeholder="可选" />
       </div>
     </Modal>
   );
