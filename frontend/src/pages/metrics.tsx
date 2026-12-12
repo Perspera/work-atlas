@@ -577,7 +577,7 @@ export default function MetricsPage() {
         flush
       >
         <div className="table-wrap">
-          <table className="tbl" style={{ minWidth: 980 }}>
+          <table className="tbl metrics-compact" style={{ minWidth: 900 }}>
             <thead>
               <tr>
                 <th>负责人</th>
@@ -664,7 +664,7 @@ export default function MetricsPage() {
         }
       >
         <div className="table-wrap" style={{ maxHeight: 460 }}>
-          <table className="tbl tbl-sticky" style={{ minWidth: 1120 }}>
+          <table className="tbl tbl-sticky metrics-compact" style={{ minWidth: 920 }}>
             <thead>
               <tr>
                 <th>提交日期</th>
@@ -1065,7 +1065,14 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
   const pickedCodes = rows.filter((row) => picked[row.dealer_code]).map((row) => row.dealer_code);
   const allPicked = rows.length > 0 && pickedCodes.length === rows.length;
 
-  const save = async (row: DealerRow) => {
+  const rowDirty = (row: DealerRow) => {
+    const ownerNow = (draft[row.dealer_code] ?? row.owner ?? "").trim();
+    const regionNow = (regionDraft[row.dealer_code] ?? row.region_group ?? "").trim();
+    return ownerNow !== (row.owner ?? "").trim() || regionNow !== (row.region_group ?? "").trim();
+  };
+  const dirtyRows = rows.filter(rowDirty);
+
+  const save = async (row: DealerRow, quiet = false) => {
     const owner = (draft[row.dealer_code] ?? row.owner ?? "").trim();
     const regionGroup = (regionDraft[row.dealer_code] ?? row.region_group ?? "").trim();
     try {
@@ -1078,11 +1085,42 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
           owner,
         },
       });
-      toast(`已保存 ${row.dealer_name || row.dealer_code} → ${owner || "未分配"}`);
-      await list.refetch();
+      if (!quiet) {
+        toast(`已保存 ${row.dealer_name || row.dealer_code} → ${owner || "未分配"}`);
+        setDraft((prev) => {
+          const next = { ...prev };
+          delete next[row.dealer_code];
+          return next;
+        });
+        setRegionDraft((prev) => {
+          const next = { ...prev };
+          delete next[row.dealer_code];
+          return next;
+        });
+        await list.refetch();
+      }
+      return true;
     } catch (err) {
       toast((err as Error).message || "保存失败", "err");
+      return false;
     }
+  };
+
+  // 弹窗里改了多行区域组/负责人时，逐个点行内按钮容易漏改，给一个「保存全部」
+  const saveAll = async () => {
+    const targets = rows.filter(rowDirty);
+    if (!targets.length) {
+      toast("没有需要保存的改动");
+      return;
+    }
+    let done = 0;
+    for (const row of targets) {
+      if (await save(row, true)) done += 1;
+    }
+    setDraft({});
+    setRegionDraft({});
+    await list.refetch();
+    toast(done ? `已保存 ${done} 处改动` : "保存失败", done ? "ok" : "err");
   };
 
   const bulkByPicked = async () => {
@@ -1130,7 +1168,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal
-      wide
+      xl
       title="经销商负责人映射"
       onClose={onClose}
       footer={
@@ -1215,6 +1253,15 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
         <button className="btn btn-sm" onClick={() => void bulkByRegion()} disabled={!region}>
           应用到本区域组{onlyUnmapped ? "未映射" : "全部"}
         </button>
+        <span style={{ flex: 1 }} />
+        <button
+          className="btn btn-primary btn-sm"
+          onClick={() => void saveAll()}
+          disabled={!dirtyRows.length}
+          title="把表格里改动过区域组或负责人的行一次性保存"
+        >
+          保存全部改动（{dirtyRows.length}）
+        </button>
       </div>
 
       {list.isLoading ? (
@@ -1232,7 +1279,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       ) : !rows.length ? (
         <Empty text="没有匹配的经销商" />
       ) : (
-        <div className="table-wrap" style={{ maxHeight: 420 }}>
+        <div className="table-wrap mapping-wrap" style={{ maxHeight: "calc(88vh - 330px)" }}>
           <datalist id="metrics-region-options">
             {regions
               .filter((item) => item.region_group !== "__blank__")
@@ -1240,10 +1287,20 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                 <option key={item.region_group} value={item.region_group} />
               ))}
           </datalist>
-          <table className="tbl" style={{ minWidth: 920 }}>
+          {/* 固定列宽 + 名称列自适应省略：弹窗内不再横向滚动，保存按钮始终可见 */}
+          <table className="tbl mapping-table" style={{ width: "100%", tableLayout: "fixed" }}>
+            <colgroup>
+              <col style={{ width: 40 }} />
+              <col style={{ width: 116 }} />
+              <col />
+              <col style={{ width: 168 }} />
+              <col style={{ width: 92 }} />
+              <col style={{ width: 152 }} />
+              <col style={{ width: 78 }} />
+            </colgroup>
             <thead>
               <tr>
-                <th style={{ width: 36 }}>
+                <th>
                   <input
                     type="checkbox"
                     checked={allPicked}
@@ -1267,6 +1324,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
             <tbody>
               {rows.map((row) => {
                 const missing = !(row.owner || "").trim();
+                const dirty = rowDirty(row);
                 return (
                   <tr key={row.dealer_code} className={missing ? "danger-row" : undefined}>
                     <td>
@@ -1279,7 +1337,12 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                       />
                     </td>
                     <td>{row.dealer_code}</td>
-                    <td>{row.dealer_name}</td>
+                    <td
+                      title={row.dealer_name}
+                      style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                    >
+                      {row.dealer_name}
+                    </td>
                     <td>
                       <input
                         className="input"
@@ -1292,7 +1355,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                             [row.dealer_code]: event.target.value,
                           }))
                         }
-                        style={{ width: 130 }}
+                        style={{ width: "100%" }}
                       />
                     </td>
                     <td className="num muted">{row.lines ? num(row.lines) : "-"}</td>
@@ -1304,11 +1367,15 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                         onChange={(event) =>
                           setDraft((prev) => ({ ...prev, [row.dealer_code]: event.target.value }))
                         }
-                        style={{ width: 140 }}
+                        style={{ width: "100%" }}
                       />
                     </td>
                     <td>
-                      <button className="btn btn-sm" onClick={() => void save(row)}>
+                      <button
+                        className={dirty ? "btn btn-primary btn-sm" : "btn btn-sm"}
+                        onClick={() => void save(row)}
+                        title={dirty ? "保存这一行的改动" : "未改动"}
+                      >
                         保存
                       </button>
                     </td>

@@ -15,6 +15,10 @@ from backend.domain import metrics
 # PMS 走「半自动」：登录要人工验证码、服务端导出又是现算（很慢），
 # 所以系统只负责「扫描导出目录 → 入库 → 重算」，下载由人工在 PMS 里点。
 
+# summary 是这一页最重的请求（几条视图聚合 + 8 类质量检查）。数据只在
+# 采集/映射变更时变化，用「库版本 + 数据日」当键缓存，翻页来回切不用重算。
+_SUMMARY_CACHE = {}  # type: dict
+
 
 class MetricsMixin:
 
@@ -39,7 +43,16 @@ class MetricsMixin:
     def api_metrics_summary(self, _match, _query):
         self.require("page.metrics")
         self._metrics_ensure()
-        return self.json_out(metrics.summary(self.conn, CONFIG))
+        day = metrics.data_date(self.conn)
+        # loaded_at 由采集写入：后台线程重新采集（不 bump version）时也能让缓存失效
+        key = (db.get_version(self.conn), day, pms_ingest.meta(self.conn, "loaded_at"))
+        cached = _SUMMARY_CACHE.get("hit")
+        if cached and cached[0] == key:
+            return self.json_out(cached[1])
+        payload = metrics.summary(self.conn, CONFIG)
+        # 只保留最近一份，避免内存里堆历史版本
+        _SUMMARY_CACHE["hit"] = (key, payload)
+        return self.json_out(payload)
 
     def api_metrics_lines(self, _match, query):
         self.require("page.metrics")
@@ -360,6 +373,8 @@ class MetricsMixin:
             str(body.get("dealer_code") or ""),
             "owner=%s" % ((body.get("owner") or "").strip() or "未分配"),
         )
+        # 映射会改变 v_pms_calc 的 owner_name，summary 缓存必须立即失效
+        _SUMMARY_CACHE.clear()
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True})
 
@@ -414,5 +429,6 @@ class MetricsMixin:
             region or "codes=%d" % len(codes),
             "owner=%s updated=%d" % (owner or "未分配", len(rows)),
         )
+        _SUMMARY_CACHE.clear()
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True, "updated": len(rows), "owner": owner or "未分配"})

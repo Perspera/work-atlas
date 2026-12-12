@@ -252,6 +252,11 @@ table.tbl tr:last-child td { border-bottom: 0; }
 /* 表格内空态：固定高度、居中、不继承 34px 内边距（避免把行撑到 88px） */
 table.tbl td.empty-cell { height: 96px; text-align: center; color: var(--muted); white-space: normal; }
 table.tbl td.empty-cell .empty { padding: 0; }
+/* 指标页宽表（按负责人 / 每日指标）：字号与内边距收一档、表头允许折两行，
+   让 1280 宽的一屏能放下全部列，不再需要左右滑动 */
+table.tbl.metrics-compact { font-size: 12px; }
+table.tbl.metrics-compact th, table.tbl.metrics-compact td { padding-right: 6px; }
+table.tbl.metrics-compact th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
 /* 超长文本列（地址等）：单行省略，悬停看全文，避免把整行撑高 */
 table.tbl td.ell { max-width: 240px; }
 table.tbl td.ell > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

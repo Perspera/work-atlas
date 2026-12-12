@@ -15,6 +15,12 @@ from backend.archives import source_archive
 import traceback
 
 from api.runtime import CONFIG, HUB, ApiError, log_line
+import time
+
+# shell 元信息（版本/日期/站点标题/区域名…）每次导航都拉一遍，且要跑十几条
+# 小查询。按「库版本 + 业务日 + 用户权限」缓存 10 秒：数据一变版本就变，
+# 跨零点时业务日变化也会自然失效。
+_META_CACHE = {}  # type: dict
 
 
 class CoreMixin:
@@ -22,27 +28,32 @@ class CoreMixin:
     def api_meta(self, _match, _query):
         # 只要拥有任一页面权限，就能加载 shell 元信息；避免只授权单页的账号被 403。
         self.require(*[code for code in perms.PERM_CODES if code.startswith("page.")])
+        key = (db.get_version(self.conn), db.today_str(), tuple(sorted(self.perms)))
+        cached = _META_CACHE.get(key)
+        if cached and time.monotonic() - cached[0] < 10:
+            return self.json_out(cached[1])
         rows = self.conn.execute("SELECT COUNT(*) AS c FROM source_files").fetchone()
-        return self.json_out(
-            {
-                "site_title": CONFIG.get("site_title"),
-                "version": db.get_version(self.conn),
-                "biz_dates": rules.biz_dates(self.conn),
-                "default_biz_date": rules.default_biz_date(self.conn),
-                "today": db.today_str(),
-                # 侧栏「出库数据更新」：最近一次出库流程节点(配送中心)文件归档时间
-                "outbound_updated_at": outbound_archive.latest_updated(self.conn),
-                "cutoff": CONFIG.get("cutoff_time", "16:00"),
-                "last_scan": db.get_meta(self.conn, "last_scan_at", ""),
-                "source_dirs": ingest.resolve_dirs(CONFIG),
-                "files": rows["c"] or 0,
-                "scan_sec": CONFIG.get("scan_sec", 60),
-                "data_range": rules.data_range(self.conn),
-                "archived_dates": [x["biz_date"] for x in archive.list_dates(self.conn)],
-                "permissions": sorted(self.perms),
-                "zone_names": rules.zone_name_map(self.conn),
-            }
-        )
+        payload = {
+            "site_title": CONFIG.get("site_title"),
+            "version": db.get_version(self.conn),
+            "biz_dates": rules.biz_dates(self.conn),
+            "default_biz_date": rules.default_biz_date(self.conn),
+            "today": db.today_str(),
+            # 侧栏「出库数据更新」：最近一次出库流程节点(配送中心)文件归档时间
+            "outbound_updated_at": outbound_archive.latest_updated(self.conn),
+            "cutoff": CONFIG.get("cutoff_time", "16:00"),
+            "last_scan": db.get_meta(self.conn, "last_scan_at", ""),
+            "source_dirs": ingest.resolve_dirs(CONFIG),
+            "files": rows["c"] or 0,
+            "scan_sec": CONFIG.get("scan_sec", 60),
+            "data_range": rules.data_range(self.conn),
+            "archived_dates": [x["biz_date"] for x in archive.list_dates(self.conn)],
+            "permissions": sorted(self.perms),
+            "zone_names": rules.zone_name_map(self.conn),
+        }
+        _META_CACHE.clear()
+        _META_CACHE[key] = (time.monotonic(), payload)
+        return self.json_out(payload)
 
     def api_overview(self, _match, query):
         self.require("page.overview")
