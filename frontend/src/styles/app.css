@@ -1910,3 +1910,9 @@ table.tbl.metric-detail td { white-space: nowrap; overflow: hidden; text-overflo
 .plan-bindline { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--rule); display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .plan-bindline strong { color: var(--text); font-weight: 600; }
 .plan-bindline .warn { color: #b45309; }
+
+/* 需求预测筛选行：控件统一走 .input 规范（32px 高、6px 圆角、同一焦点样式） */
+.plan-filters .plan-field { gap: 8px; }
+.plan-filters .plan-field > .input { height: var(--ctl-h); font-size: var(--fs-base); }
+.plan-filters .btn { height: var(--ctl-h); }
+.plan-filters .plan-field > .input:focus { border-color: var(--text); box-shadow: 0 0 0 3px rgba(20, 20, 20, .1); }

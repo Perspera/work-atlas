@@ -165,11 +165,11 @@ export default function ForecastPage() {
         <div className="plan-filters">
           <label className="plan-field">
             <span>计划期</span>
-            <input value={period} onChange={(event) => { setPeriod(event.target.value); setPage(0); }} placeholder="2026-12" />
+            <input className="input" style={{ width: 110 }} value={period} onChange={(event) => { setPeriod(event.target.value); setPage(0); }} placeholder="2026-12" />
           </label>
           <label className="plan-field">
             <span>分仓</span>
-            <select value={warehouse} onChange={(event) => { setWarehouse(event.target.value); setPage(0); }}>
+            <select className="input" style={{ width: 124 }} value={warehouse} onChange={(event) => { setWarehouse(event.target.value); setPage(0); }}>
               {(meta.data?.warehouses || []).filter((wh: any) => wh.kind === "branch").map((wh: any) => (
                 <option key={wh.code} value={wh.code}>{wh.name}</option>
               ))}
@@ -177,13 +177,13 @@ export default function ForecastPage() {
           </label>
           <label className="plan-field">
             <span>排序</span>
-            <select value={sort} onChange={(event) => { setSort(event.target.value as "ss" | "target" | "qty"); setPage(0); }}>
+            <select className="input" style={{ width: 150 }} value={sort} onChange={(event) => { setSort(event.target.value as "ss" | "target" | "qty"); setPage(0); }}>
               {SORTS.map((item) => (
                 <option key={item.key} value={item.key}>{item.label}</option>
               ))}
             </select>
           </label>
-          <button className="btn btn-sm" onClick={resetFilters} disabled={!activeFilters && sort === "ss"}>重置</button>
+          <button className="btn" onClick={resetFilters} disabled={!activeFilters && sort === "ss"}>重置</button>
           <input
             className="input plan-search"
             value={kw}
