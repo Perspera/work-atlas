@@ -93,7 +93,7 @@ function baseOption(
     ...(() => {
       const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
       return {
-        series: series.map((item, index) => ({
+        series: series.map((item) => ({
       name: item.name,
       type: horizontal ? "bar" : "bar",
       data: item.values,
@@ -101,46 +101,31 @@ function baseOption(
       barMaxWidth: multiSeries ? 16 : 26,
       emphasis: { focus: "series" },
       label: {
-        // 堆叠柱只由最后一段统一画一个「值列表」，避免同一根柱子里多个数值互相重叠
-        show: Boolean(showValues) && (!horizontal || !stacked || index === series.length - 1),
+        show: Boolean(showValues),
         position: horizontal ? "right" : "top",
-        distance: 8,
-        color: labelInk,
+        distance: 6,
+        // 段外可能压到下一段颜色，用深字+白色描边保证任何底色都清楚
+        color: horizontal && stacked ? "#0f172a" : labelInk,
+        ...(horizontal && stacked ? { textBorderColor: "rgba(255,255,255,.92)", textBorderWidth: 3 } : {}),
         fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
-        ...(horizontal && stacked
-          ? {
-              rich: Object.fromEntries(
-                series.map((_, i) => [
-                  `v${i}`,
-                  {
-                    color: ((palette && palette.length ? palette : PALETTE)[i % (palette && palette.length ? palette.length : PALETTE.length)]) || labelInk,
-                    fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
-                  },
-                ]),
-              ),
-            }
-          : {}),
-        formatter: (params: { value?: number | string; dataIndex?: number }) => {
-          if (horizontal && stacked) {
-            const idx = params.dataIndex ?? 0;
-            const text = series
-              .map((item, i) => {
-                const v = Number(item.values[idx]);
-                return v ? `{v${i}|${v}}` : "";
-              })
-              .filter(Boolean)
-              .join("  ");
-            return text;
-          }
+        formatter: (params: { value?: number | string }) => {
           const value = Number(params.value);
           return value ? `${String(params.value)}${labelSuffix || ""}` : "";
         },
       },
     })),
         // 数值统一由这里排版：重叠时横向向右让（柱状）或向上让（分组/折线），让不开才隐藏
-        labelLayout: (params: { labelRect: { x: number; y: number; width: number; height: number } }) => {
-          // 水平堆叠柱每行只有一个「值列表」标签，不再参与碰撞排版
-          if (!showValues || (horizontal && stacked)) return;
+        labelLayout: (params: {
+          labelRect: { x: number; y: number; width: number; height: number };
+          seriesIndex: number;
+        }) => {
+          if (!showValues) return;
+          // 水平堆叠柱：每段数值按段序在柱高方向分道，同一根柱内不会互相重叠
+          if (horizontal && stacked) {
+            const laneSize = (denseLabels ? Math.max(9, fontSize - 2) : fontSize) + 4;
+            const lane = Math.round((params.seriesIndex - (series.length - 1) / 2) * laneSize);
+            return { x: params.labelRect.x, y: params.labelRect.y + lane };
+          }
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
           // 横向留 5px 间隙、纵向只留 2px：分组柱相邻两根只差十几像素，纵向放太宽会误判为重叠
