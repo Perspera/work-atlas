@@ -121,19 +121,25 @@ function baseOption(
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
           const gap = 5;
-          let nx = x;
-          let ny = y;
-          for (let i = 0; i < 24; i += 1) {
-            const box = { x1: nx - gap, y1: ny - gap, x2: nx + width + gap, y2: ny + height + gap };
-            const hit = placedBoxes.some(
+          const free = (bx: number, by: number) => {
+            const box = { x1: bx - gap, y1: by - gap, x2: bx + width + gap, y2: by + height + gap };
+            return !placedBoxes.some(
               (p) => !(box.x2 < p.x1 || box.x1 > p.x2 || box.y2 < p.y1 || box.y1 > p.y2),
             );
-            if (!hit) {
-              placedBoxes.push(box);
-              return { x: nx, y: ny };
-            }
-            if (horizontal) nx += 10;
-            else ny -= 8;
+          };
+          const put = (bx: number, by: number) => {
+            placedBoxes.push({ x1: bx - gap, y1: by - gap, x2: bx + width + gap, y2: by + height + gap });
+            return { x: bx, y: by };
+          };
+          // 优先原位；被占用时最多横向/纵向错开 3 次（≤30px），避免数值离柱端太远
+          for (let step = 0; step <= 3; step += 1) {
+            const bx = horizontal ? x + step * 10 : x;
+            const by = horizontal ? y : y - step * 10;
+            if (free(bx, by)) return put(bx, by);
+          }
+          // 横向让不开就上下错开，仍然贴着原来的柱端
+          for (const shift of [-height - 4, height + 4]) {
+            if (free(x, y + shift)) return put(x, y + shift);
           }
           return { hide: true };
         },
