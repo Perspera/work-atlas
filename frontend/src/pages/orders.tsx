@@ -50,8 +50,8 @@ interface WaveRow {
 interface Filters {
   mode: "live" | "archive";
   wave: string[];
-  route: string;
-  region: string;
+  route: string[];
+  region: string[];
   q: string;
   included: string;
   sort: string;
@@ -195,14 +195,20 @@ function EditDialog({
   );
 }
 
-function WaveMultiSelect({
+type MultiOption = { value: string; label: string; hint?: string };
+
+function MultiSelect({
+  placeholder,
   options,
   value,
   onChange,
+  width = 170,
 }: {
-  options: WaveRow[];
+  placeholder: string;
+  options: MultiOption[];
   value: string[];
   onChange: (next: string[]) => void;
+  width?: number;
 }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -219,7 +225,6 @@ function WaveMultiSelect({
       if (event.key === "Escape") setOpen(false);
     };
     const onScroll = (event: Event) => {
-      // 面板内部列表自身滚动时不关闭，只有页面/外层滚动才收起
       const target = event.target;
       if (panelRef.current && target instanceof Node && panelRef.current.contains(target)) return;
       setOpen(false);
@@ -237,7 +242,7 @@ function WaveMultiSelect({
   }, [open]);
 
   const label =
-    value.length === 0 ? "全部波次" : value.length === 1 ? value[0] : `已选 ${value.length} 个波次`;
+    value.length === 0 ? placeholder : value.length === 1 ? value[0] : `已选 ${value.length} 项`;
 
   return (
     <div ref={boxRef} style={{ position: "relative" }}>
@@ -245,7 +250,7 @@ function WaveMultiSelect({
         ref={btnRef}
         type="button"
         className="btn"
-        style={{ height: 30, minWidth: 170, justifyContent: "space-between", display: "inline-flex" }}
+        style={{ height: 30, width, justifyContent: "space-between", display: "inline-flex", gap: 8 }}
         onClick={() => {
           if (!open && btnRef.current) {
             const rect = btnRef.current.getBoundingClientRect();
@@ -254,8 +259,8 @@ function WaveMultiSelect({
           setOpen((prev) => !prev);
         }}
       >
-        <span>{label}</span>
-        <span className="small muted">▾</span>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
+        <span className="small muted">▼</span>
       </button>
       {open && anchor && (
         <div
@@ -265,7 +270,7 @@ function WaveMultiSelect({
             zIndex: 1000,
             top: anchor.top,
             left: anchor.left,
-            width: 260,
+            width: Math.max(240, width),
             background: "#fff",
             border: "1px solid #dfe4ea",
             borderRadius: 8,
@@ -274,43 +279,44 @@ function WaveMultiSelect({
           }}
         >
           <div style={{ display: "flex", gap: 6, marginBottom: 6 }}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => onChange(options.map((row) => row.wave_no))}
-            >
+            <button type="button" className="btn btn-sm" onClick={() => onChange(options.map((item) => item.value))}>
               全选
             </button>
             <button type="button" className="btn btn-sm" onClick={() => onChange([])}>
               清空
             </button>
+            <span className="small muted" style={{ marginLeft: "auto", alignSelf: "center" }}>
+              {value.length}/{options.length}
+            </span>
           </div>
-          <div style={{ maxHeight: 240, overflow: "auto" }}>
+          <div style={{ maxHeight: 260, overflow: "auto" }}>
             {options.length === 0 && (
               <div className="small muted" style={{ padding: 6 }}>
-                当日没有波次
+                暂无可选项
               </div>
             )}
-            {options.map((row) => (
+            {options.map((item) => (
               <label
-                key={row.wave_no}
+                key={item.value}
                 className="check"
                 style={{ display: "flex", gap: 6, padding: "4px 2px", alignItems: "center" }}
               >
                 <input
                   type="checkbox"
-                  checked={value.includes(row.wave_no)}
+                  checked={value.includes(item.value)}
                   onChange={(event) => {
                     const next = event.target.checked
-                      ? [...value, row.wave_no]
-                      : value.filter((item) => item !== row.wave_no);
+                      ? [...value, item.value]
+                      : value.filter((current) => current !== item.value);
                     onChange(next);
                   }}
                 />
-                <span>
-                  {row.wave_no}
-                  {row.pending ? "（待数据）" : ""}
-                </span>
+                <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{item.label}</span>
+                {item.hint && (
+                  <span className="small muted" style={{ marginLeft: "auto", whiteSpace: "nowrap" }}>
+                    {item.hint}
+                  </span>
+                )}
               </label>
             ))}
           </div>
@@ -333,18 +339,25 @@ export default function OrdersPage() {
   const [filters, setFilters] = useState<Filters>({
     mode: "live",
     wave: initialWave,
-    route: "",
-    region: "",
+    route: [],
+    region: [],
     q: "",
     included: "all",
     sort: "reg",
     page: 1,
     size: 100,
   });
-  const [draft, setDraft] = useState({
+  const [draft, setDraft] = useState<{
+    wave: string[];
+    route: string[];
+    region: string[];
+    q: string;
+    included: string;
+    sort: string;
+  }>({
     wave: initialWave,
-    route: "",
-    region: "",
+    route: [],
+    region: [],
     q: "",
     included: "all",
     sort: "reg",
@@ -362,6 +375,16 @@ export default function OrdersPage() {
     enabled: Boolean(date),
   });
 
+  const filterOptions = useQuery({
+    queryKey: ["order-filters", date, filters.mode],
+    queryFn: () =>
+      api<{ regions: { value: string; count: number }[]; routes: { value: string; count: number }[] }>(
+        "/api/order-groups/filters",
+        { query: { date, mode: filters.mode } },
+      ),
+    enabled: Boolean(date),
+  });
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["order-groups", date, filters],
     queryFn: () =>
@@ -372,8 +395,8 @@ export default function OrdersPage() {
           page: filters.page,
           size: filters.size,
           wave: filters.wave.join(","),
-          route: filters.route,
-          region: filters.region,
+          route: filters.route.join(","),
+          region: filters.region.join(","),
           q: filters.q,
           included: filters.included,
           sort: filters.sort,
@@ -436,8 +459,8 @@ export default function OrdersPage() {
         <button
           className="btn"
           onClick={() => download("/api/export/order-groups", {
-            date, mode: filters.mode, wave: filters.wave.join(","), route: filters.route,
-            region: filters.region, q: filters.q, included: filters.included, sort: filters.sort,
+            date, mode: filters.mode, wave: filters.wave.join(","), route: filters.route.join(","),
+            region: filters.region.join(","), q: filters.q, included: filters.included, sort: filters.sort,
           })}
         >
           导出 Excel
@@ -475,15 +498,37 @@ export default function OrdersPage() {
             value={filters.mode}
             onChange={(mode) => setFilters((prev) => ({ ...prev, mode, page: 1 }))}
           />
-          <WaveMultiSelect
-            options={waves.data?.rows || []}
+          <MultiSelect
+            placeholder="全部波次"
+            options={(waves.data?.rows || []).map((row) => ({
+              value: row.wave_no,
+              label: row.wave_no,
+              hint: row.pending ? "待数据" : undefined,
+            }))}
             value={draft.wave}
             onChange={(next) => setDraft((prev) => ({ ...prev, wave: next }))}
           />
-          <input className="input" style={{ height: 30, width: 150 }} placeholder="承运商/线路"
-            value={draft.route} onChange={(event) => setDraft((prev) => ({ ...prev, route: event.target.value }))} />
-          <input className="input" style={{ height: 30, width: 110 }} placeholder="区域"
-            value={draft.region} onChange={(event) => setDraft((prev) => ({ ...prev, region: event.target.value }))} />
+          <MultiSelect
+            placeholder="全部承运商/线路"
+            options={(filterOptions.data?.routes || []).map((row) => ({
+              value: row.value,
+              label: row.value,
+              hint: `${row.count} 组`,
+            }))}
+            value={draft.route}
+            onChange={(next) => setDraft((prev) => ({ ...prev, route: next }))}
+          />
+          <MultiSelect
+            placeholder="全部区域"
+            options={(filterOptions.data?.regions || []).map((row) => ({
+              value: row.value,
+              label: row.value,
+              hint: `${row.count} 组`,
+            }))}
+            value={draft.region}
+            onChange={(next) => setDraft((prev) => ({ ...prev, region: next }))}
+            width={140}
+          />
           <input className="input" style={{ height: 30, width: 200 }} placeholder="订单组号/经销商/波次"
             value={draft.q} onChange={(event) => setDraft((prev) => ({ ...prev, q: event.target.value }))}
             onKeyDown={(event) => event.key === "Enter" && applySearch()} />

@@ -22,6 +22,7 @@ ROUTES = [
             ("PUT", r"^/api/waves/candidates/([^/]+)$", "api_wave_candidate_note"),
             ("GET", r"^/api/waves/(\d+)/orders$", "api_wave_orders"),
             ("GET", r"^/api/order-groups$", "api_order_groups"),
+    ("GET", r"^/api/order-groups/filters$", "api_order_group_filters"),
             ("PUT", r"^/api/order-groups/([^/]+)$", "api_order_group_save"),
             ("DELETE", r"^/api/order-groups/([^/]+)$", "api_order_group_reset"),
             ("GET", r"^/api/battery/rows$", "api_battery_rows"),

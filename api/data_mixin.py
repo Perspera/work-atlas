@@ -87,6 +87,10 @@ def _part_import_worker(path, source, user_id, username, ip, remove_after=False)
                 pass
 
 
+def _filter_values(raw):
+    return rules.filter_values(raw)
+
+
 def _override_int(body, existing, key, label, minimum=0, maximum=MAX_OVERRIDE_LINES):
     """读取整数型覆盖值：缺省沿用旧值，空值=清除覆盖，非法输入直接 400。"""
     if key not in body:
@@ -349,8 +353,8 @@ class DataMixin:
             self.conn, date, self.user["id"], self.with_amount(),
             mode="archive" if mode == "archive" else "live",
             wave=(query.get("wave") or [""])[0],
-            route=(query.get("route") or [""])[0],
-            region=(query.get("region") or [""])[0],
+            route=_filter_values(query.get("route")),
+            region=_filter_values(query.get("region")),
             q=(query.get("q") or [""])[0],
             included=(query.get("included") or ["all"])[0],
             sort=(query.get("sort") or ["reg"])[0],
@@ -361,6 +365,17 @@ class DataMixin:
         for row in data.get("rows") or []:
             row["zone"] = rules.zone_display(row.get("zone"), zmap)
         self.json_out(data)
+
+    def api_order_group_filters(self, _match, query):
+        self.require("page.orders")
+        date = self.biz_date(query)
+        mode = (query.get("mode") or ["live"])[0]
+        self.json_out(
+            rules.order_filter_options(
+                self.conn, date, self.user["id"],
+                mode="archive" if mode == "archive" else "live",
+            )
+        )
 
     def api_order_group_save(self, match, query):
         self.require("action.orders.override")

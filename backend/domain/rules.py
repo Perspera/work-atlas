@@ -160,6 +160,51 @@ def _scope_map(conn, user_id):
     return merged
 
 
+def filter_values(raw):
+    """把逗号分隔的筛选值拆成列表；单值返回原字符串（保持模糊匹配语义）。"""
+    text = (raw or [""])[0] if isinstance(raw, list) else (raw or "")
+    parts = [item.strip() for item in str(text).split(",") if item.strip()]
+    if not parts:
+        return ""
+    return parts if len(parts) > 1 else parts[0]
+
+
+def _multi_values(value):
+    """多选筛选值：列表/元组/集合返回去空字符串列表；字符串返回空列表（走模糊匹配）。"""
+    if isinstance(value, (list, tuple, set)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return []
+
+
+def order_filter_options(conn, biz_date, user_id=None, mode="live"):
+    """订单组筛选下拉选项：按业务日与数据范围统计区域/承运商的取值与行数。"""
+    if mode == "archive":
+        rows = conn.execute(
+            "SELECT COALESCE(region,'未映射') AS region, COALESCE(route,'未映射') AS route, "
+            "COUNT(*) AS c FROM daily_archive WHERE biz_date=? GROUP BY 1,2",
+            (biz_date,),
+        ).fetchall()
+    else:
+        gsql, gp = groups_sql(conn, biz_date, user_id, include_excluded=True)
+        rows = conn.execute(
+            "SELECT COALESCE(g.region,'未映射') AS region, COALESCE(g.route,'未映射') AS route, "
+            "COUNT(*) AS c FROM (%s) g GROUP BY 1,2" % gsql,
+            gp,
+        ).fetchall()
+
+    def collect(key):
+        counts = {}
+        for row in rows:
+            value = row[key] or "未映射"
+            counts[value] = counts.get(value, 0) + int(row["c"] or 0)
+        return [
+            {"value": name, "count": count}
+            for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        ]
+
+    return {"regions": collect("region"), "routes": collect("route")}
+
+
 def _in_clause(column, values, params):
     values = [str(v) for v in values]
     if not values:
@@ -2439,10 +2484,22 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
     if wave_cond:
         filter_conds.append(wave_cond)
         filter_params.extend(wave_params)
-    if route:
+    route_values = _multi_values(route)
+    if route_values:
+        filter_conds.append(
+            "COALESCE(g.route,'未映射') IN (%s)" % ",".join("?" * len(route_values))
+        )
+        filter_params.extend(route_values)
+    elif route:
         filter_conds.append("COALESCE(g.route,'未映射') LIKE ?")
         filter_params.append("%" + str(route).strip() + "%")
-    if region:
+    region_values = _multi_values(region)
+    if region_values:
+        filter_conds.append(
+            "COALESCE(g.region,'未映射') IN (%s)" % ",".join("?" * len(region_values))
+        )
+        filter_params.extend(region_values)
+    elif region:
         filter_conds.append("COALESCE(g.region,'未映射') LIKE ?")
         filter_params.append("%" + str(region).strip() + "%")
     if q:
@@ -2579,10 +2636,22 @@ def _order_groups_archive(conn, biz_date, with_amount, wave, route, region, q,
     if wave_cond:
         filter_conds.append(wave_cond)
         filter_params.extend(wave_params)
-    if route:
+    route_values = _multi_values(route)
+    if route_values:
+        filter_conds.append(
+            "COALESCE(route,'未映射') IN (%s)" % ",".join("?" * len(route_values))
+        )
+        filter_params.extend(route_values)
+    elif route:
         filter_conds.append("COALESCE(route,'未映射') LIKE ?")
         filter_params.append("%" + str(route).strip() + "%")
-    if region:
+    region_values = _multi_values(region)
+    if region_values:
+        filter_conds.append(
+            "COALESCE(region,'未映射') IN (%s)" % ",".join("?" * len(region_values))
+        )
+        filter_params.extend(region_values)
+    elif region:
         filter_conds.append("COALESCE(region,'未映射') LIKE ?")
         filter_params.append("%" + str(region).strip() + "%")
     if q:

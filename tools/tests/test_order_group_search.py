@@ -93,6 +93,8 @@ def main():
     check("多个条件同时生效", total(wave="WAVE-AAA", route="顺丰", region="东") == 2,
           total(wave="WAVE-AAA", route="顺丰", region="东"))
     check("关键字仍覆盖经销商简称", total(q="华东") == 3, total(q="华东"))
+    check("承运商精确多选（列表）", total(route=["顺丰速运"]) == 3, total(route=["顺丰速运"]))
+    check("区域精确多选（列表）", total(region=["华东", "华南"]) == 4, total(region=["华东", "华南"]))
 
     _archive(conn, 1, "A-1", "WAVE-AAA", "华东", "顺丰速运")
     _archive(conn, 2, "A-2", "WAVE-BBB", "华南", "德邦")
@@ -109,6 +111,8 @@ def main():
     check("存档口径：线路模糊匹配", arc(route="顺丰") == 1, arc(route="顺丰"))
     check("存档口径：区域模糊匹配", arc(region="华") == 2, arc(region="华"))
     check("存档口径：无匹配返回 0", arc(region="西南") == 0, arc(region="西南"))
+    check("存档口径：承运商多选（列表）", arc(route=["顺丰速运"]) == 1, arc(route=["顺丰速运"]))
+    check("存档口径：区域多选（列表）", arc(region=["华东", "华南"]) == 2, arc(region=["华东", "华南"]))
 
     if FAILS:
         print("\n失败 %d 项：%s" % (len(FAILS), "；".join(FAILS)))
