@@ -92,12 +92,8 @@ function baseOption(
       : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
     ...(() => {
       const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
-      // 横向堆叠：先算整根柱的最大合计，据此估算轴上限，用于隐藏宽度只有几像素的极窄段数值
-      const stackedTotals = categories.map((_, i) => series.reduce((sum, item) => sum + Number(item.values[i] ?? 0), 0));
-      const stackedAxisMax = niceCeil(Math.max(1, ...stackedTotals) * 1.16);
-      const tinyCut = stackedAxisMax * 0.008;
       return {
-        series: series.map((item, index) => ({
+        series: series.map((item) => ({
       name: item.name,
       type: horizontal ? "bar" : "bar",
       data: item.values,
@@ -106,16 +102,8 @@ function baseOption(
       emphasis: { focus: "series" },
       label: {
         show: Boolean(showValues),
-        // 横向堆叠：第一段贴首端、最后一段贴整柱尾端、中间段居中；分组柱贴柱端；竖图贴柱顶
-        position: horizontal
-          ? stacked
-            ? index === 0
-              ? "insideLeft"
-              : index === series.length - 1
-                ? "right"
-                : "inside"
-            : "right"
-          : "top",
+        // 横向图每段都贴该段首端（insideLeft），分组柱贴柱端；竖图贴柱顶
+        position: horizontal ? (stacked ? "insideLeft" : "right") : "top",
         distance: 6,
         // 段外可能压到下一段颜色，用深字+白色描边保证任何底色都清楚
         color: horizontal && stacked ? "#0f172a" : labelInk,
@@ -123,7 +111,6 @@ function baseOption(
         fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
         formatter: (params: { value?: number | string }) => {
           const value = Number(params.value);
-          if (horizontal && stacked && value < tinyCut) return "";
           return value ? `${String(params.value)}${labelSuffix || ""}` : "";
         },
       },
@@ -149,11 +136,15 @@ function baseOption(
             placedBoxes.push({ x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy });
             return { x: bx, y: by };
           };
-          // 横向图只向右、竖向图只向上，按 4px 级联错开（后面的数值依次右移），最多 9 次（≤36px）
-          for (let step = 0; step <= 9; step += 1) {
+          // 横向图：每个与前一个重叠的数值依次向右 4px 级联；纵向图同理向上 4px
+          // 只返回变动的方向，另一方向保持 echarts 默认（横向时数值在柱子上垂直居中）
+          for (let step = 0; step <= 80; step += 1) {
             const bx = horizontal ? x + step * 4 : x;
             const by = horizontal ? y : y - step * 4;
-            if (free(bx, by)) return put(bx, by);
+            if (free(bx, by)) {
+              put(bx, by);
+              return horizontal ? { x: bx } : { y: by };
+            }
           }
           return { hide: true };
         },
