@@ -161,51 +161,38 @@ export default function ForecastPage() {
         </button>
       </PageHead>
 
-      {!params.isLoading && (
-        <div className={`plan-binding${isBound ? "" : " unbound"}`}>
-          {isBound ? (
-            <>
-              <span className="muted">预测绑定：</span>
-              <strong>{methodLabel(boundMethod)}</strong>
-              <span className="muted"> · V1.5 · {warehouse}</span>
-              <Link to="/plan/params" className="plan-hint">去绑定 / 重新绑定 →</Link>
-            </>
-          ) : (
-            <>
-              <span className="muted">未绑定预测模型，本批将回退全局。</span>
-              <Link to="/plan/params" className="plan-hint">去绑定 →</Link>
-            </>
-          )}
-        </div>
-      )}
-
       <Panel>
-        <div className="plan-toolbar" style={{ marginBottom: 10 }}>
-          <div className="plan-toolbar-actions">
-            <label className="plan-field">
-              <span>计划期</span>
-              <input value={period} onChange={(event) => { setPeriod(event.target.value); setPage(0); }} placeholder="2026-12" />
-            </label>
-            <label className="plan-field">
-              <span>分仓</span>
-              <select value={warehouse} onChange={(event) => { setWarehouse(event.target.value); setPage(0); }}>
-                {(meta.data?.warehouses || []).filter((wh: any) => wh.kind === "branch").map((wh: any) => (
-                  <option key={wh.code} value={wh.code}>{wh.name}</option>
-                ))}
-              </select>
-            </label>
-            <label className="plan-field">
-              <span>排序</span>
-              <select value={sort} onChange={(event) => { setSort(event.target.value as "ss" | "target" | "qty"); setPage(0); }}>
-                {SORTS.map((item) => (
-                  <option key={item.key} value={item.key}>{item.label}</option>
-                ))}
-              </select>
-            </label>
-            <button className="btn btn-sm" onClick={resetFilters} disabled={!activeFilters && sort === "ss"}>重置</button>
-          </div>
+        <div className="plan-filters">
+          <label className="plan-field">
+            <span>计划期</span>
+            <input value={period} onChange={(event) => { setPeriod(event.target.value); setPage(0); }} placeholder="2026-12" />
+          </label>
+          <label className="plan-field">
+            <span>分仓</span>
+            <select value={warehouse} onChange={(event) => { setWarehouse(event.target.value); setPage(0); }}>
+              {(meta.data?.warehouses || []).filter((wh: any) => wh.kind === "branch").map((wh: any) => (
+                <option key={wh.code} value={wh.code}>{wh.name}</option>
+              ))}
+            </select>
+          </label>
+          <label className="plan-field">
+            <span>排序</span>
+            <select value={sort} onChange={(event) => { setSort(event.target.value as "ss" | "target" | "qty"); setPage(0); }}>
+              {SORTS.map((item) => (
+                <option key={item.key} value={item.key}>{item.label}</option>
+              ))}
+            </select>
+          </label>
+          <button className="btn btn-sm" onClick={resetFilters} disabled={!activeFilters && sort === "ss"}>重置</button>
+          <input
+            className="input plan-search"
+            value={kw}
+            onChange={(event) => { setKw(event.target.value); setPage(0); }}
+            placeholder="搜索零件编码 / 名称"
+            aria-label="搜索零件编码或名称"
+          />
         </div>
-        <div className="plan-chips" style={{ margin: "4px 0 0" }}>
+        <div className="plan-chips" style={{ margin: "10px 0 0" }}>
           <button
             type="button"
             className={`btn btn-sm${klass === "" ? " primary" : ""}`}
@@ -227,16 +214,25 @@ export default function ForecastPage() {
               </button>
             );
           })}
-          <div className="plan-toolbar-actions" style={{ marginLeft: "auto" }}>
-            <input
-              className="input"
-              value={kw}
-              onChange={(event) => { setKw(event.target.value); setPage(0); }}
-              placeholder="搜索零件编码 / 名称"
-              aria-label="搜索零件编码或名称"
-            />
-          </div>
+          <span className="plan-count">共 {num(rows.length)} 个零件</span>
         </div>
+        {!params.isLoading && (
+          <div className="plan-bindline">
+            {isBound ? (
+              <>
+                <span>预测绑定：</span>
+                <strong>{methodLabel(boundMethod)}</strong>
+                <span>· V1.5 · {warehouse}</span>
+                <Link to="/plan/params" className="plan-hint">重新绑定 →</Link>
+              </>
+            ) : (
+              <>
+                <span className="warn">未绑定预测模型，本批将回退全局。</span>
+                <Link to="/plan/params" className="plan-hint">去绑定 →</Link>
+              </>
+            )}
+          </div>
+        )}
       </Panel>
 
       <KpiBand cols={5}>

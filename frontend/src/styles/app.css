@@ -1900,3 +1900,13 @@ table.tbl.metric-detail td { white-space: nowrap; overflow: hidden; text-overflo
 .share-bar { flex: 1; height: 6px; background: var(--rule); border-radius: 3px; overflow: hidden; min-width: 60px; }
 .share-bar i { display: block; height: 100%; background: #1d5fbf; border-radius: 3px; }
 .share-cell em { font-style: normal; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
+
+/* 需求预测：筛选/分类/绑定合并为一张控制卡 */
+.plan-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.plan-filters .plan-field { margin: 0; }
+.plan-filters .plan-field > input { width: 110px; }
+.plan-filters .plan-search { width: 240px; margin-left: auto; }
+.plan-chips .plan-count { margin-left: auto; align-self: center; color: var(--muted); font-size: 12px; }
+.plan-bindline { margin-top: 12px; padding-top: 8px; border-top: 1px dashed var(--rule); display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.plan-bindline strong { color: var(--text); font-weight: 600; }
+.plan-bindline .warn { color: #b45309; }
