@@ -1596,7 +1596,7 @@ def _metrics_series(conn, spec, dataset):
             name = (r.get("name") or "").strip()
             code = (r.get("code") or "").strip()
             if name and name != code:
-                return name + "（" + code + "）"
+                return code + "  " + name
             return code
         return {"kind": "series", "dataset": dataset, "dimension": "part_code",
                 "categories": [_top_label(r) for r in rows],

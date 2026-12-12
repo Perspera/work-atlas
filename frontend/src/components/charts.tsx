@@ -86,7 +86,8 @@ function baseOption(
           data: categories,
           // ECharts 的类目轴默认把第一项画在最下方；旧版 web/charts.js drawBarH 把第一项画在最上方。
           inverse: true,
-          axisLabel: { color: labelInk, fontSize, width: 240, overflow: "truncate" },
+          // 编码在前、名称在后（后端用换行拼接），留足两行宽度，避免编码被截断
+          axisLabel: { color: labelInk, fontSize, width: 300, overflow: "truncate" },
           axisTick: { show: false },
         }
       : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
@@ -127,6 +128,19 @@ function baseOption(
           dataIndex: number;
         }) => {
           if (!showValues) return;
+          // 竖向柱：同一类目里并排的几根柱，数值按序列顺序向上错开 16px，避免左右挤在一起
+          if (!horizontal) {
+            const at = params.dataIndex;
+            const self = params.seriesIndex ?? 0;
+            const mine = Number(series[self]?.values[at] ?? 0);
+            let rank = 0;
+            series.forEach((other, otherIndex) => {
+              if (otherIndex === self) return;
+              const value = Number(other.values[at] ?? 0);
+              if (value > mine || (value === mine && otherIndex < self)) rank += 1;
+            });
+            return { dy: -(rank * 16) };
+          }
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
           // 同一根柱子内的数值都在同一水平线上，横向留 9px 间隙即可
