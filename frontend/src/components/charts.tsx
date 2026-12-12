@@ -92,6 +92,10 @@ function baseOption(
       : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
     ...(() => {
       const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
+      // 横向堆叠：先算整根柱的最大合计，据此估算轴上限，用于隐藏宽度只有几像素的极窄段数值
+      const stackedTotals = categories.map((_, i) => series.reduce((sum, item) => sum + Number(item.values[i] ?? 0), 0));
+      const stackedAxisMax = niceCeil(Math.max(1, ...stackedTotals) * 1.16);
+      const tinyCut = stackedAxisMax * 0.008;
       return {
         series: series.map((item) => ({
       name: item.name,
@@ -102,7 +106,8 @@ function baseOption(
       emphasis: { focus: "series" },
       label: {
         show: Boolean(showValues),
-        position: horizontal ? "right" : "top",
+        // 横向堆叠贴在该段首端（insideLeft）；分组柱贴柱端；竖图贴柱顶
+        position: horizontal ? (stacked ? "insideLeft" : "right") : "top",
         distance: 6,
         // 段外可能压到下一段颜色，用深字+白色描边保证任何底色都清楚
         color: horizontal && stacked ? "#0f172a" : labelInk,
@@ -110,6 +115,7 @@ function baseOption(
         fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
         formatter: (params: { value?: number | string }) => {
           const value = Number(params.value);
+          if (horizontal && stacked && value < tinyCut) return "";
           return value ? `${String(params.value)}${labelSuffix || ""}` : "";
         },
       },
@@ -120,17 +126,11 @@ function baseOption(
           seriesIndex: number;
         }) => {
           if (!showValues) return;
-          // 水平堆叠柱：每段数值按段序在柱高方向分道，同一根柱内不会互相重叠
-          if (horizontal && stacked) {
-            const laneSize = (denseLabels ? Math.max(9, fontSize - 2) : fontSize) + 4;
-            const lane = Math.round((params.seriesIndex - (series.length - 1) / 2) * laneSize);
-            return { x: params.labelRect.x, y: params.labelRect.y + lane };
-          }
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
-          // 横向留 5px 间隙、纵向只留 2px：分组柱相邻两根只差十几像素，纵向放太宽会误判为重叠
-          const gx = 5;
-          const gy = 2;
+          // 数值之间统一留 9px 间隙（8~10px）
+          const gx = 9;
+          const gy = 9;
           const free = (bx: number, by: number) => {
             const box = { x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy };
             return !placedBoxes.some(
@@ -141,17 +141,11 @@ function baseOption(
             placedBoxes.push({ x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy });
             return { x: bx, y: by };
           };
-          // 优先原位；被占用时在同一根柱子的方向上错开，最多 3 次（≤30px）
+          // 横向图只向右错开、竖向图只向上错开，最多 3 次（≤30px）；仍冲突则隐藏该数值
           for (let step = 0; step <= 3; step += 1) {
             const bx = horizontal ? x + step * 10 : x;
             const by = horizontal ? y : y - step * 10;
             if (free(bx, by)) return put(bx, by);
-          }
-          // 仅堆叠柱（一根柱子含多段）允许在柱内上下错开；分组柱上下会落到别的柱子上，改为隐藏
-          if (horizontal && stacked) {
-            for (const shift of [-height - 4, height + 4]) {
-              if (free(x, y + shift)) return put(x, y + shift);
-            }
           }
           return { hide: true };
         },
