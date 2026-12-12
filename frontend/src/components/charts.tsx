@@ -25,17 +25,6 @@ echarts.use([
 
 const PALETTE = ["#1d5fbf", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0e7490"];
 
-/** 依据底色亮度选深/浅字，堆叠段内的数值不用描边也能看清。 */
-function contrastInk(hex: string): string {
-  const raw = (hex || "").replace("#", "");
-  if (raw.length < 6) return "#ffffff";
-  const r = parseInt(raw.slice(0, 2), 16);
-  const g = parseInt(raw.slice(2, 4), 16);
-  const b = parseInt(raw.slice(4, 6), 16);
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return lum > 0.62 ? "#0f172a" : "#ffffff";
-}
-
 function baseOption(
   categories: string[],
   series: Series[],
@@ -98,18 +87,37 @@ function baseOption(
       barMaxWidth: multiSeries ? 16 : 26,
       emphasis: { focus: "series" },
       label: {
-        show: Boolean(showValues),
-        position: horizontal
-          ? (stacked ? (index === 0 ? "insideLeft" : "right") : "right")
-          : "top",
+        // 堆叠柱只由最后一段统一画一个「值列表」，避免同一根柱子里多个数值互相重叠
+        show: Boolean(showValues) && (!horizontal || !stacked || index === series.length - 1),
+        position: horizontal ? "right" : "top",
         distance: 8,
-        // 堆叠首段画在柱内：按底色亮度自动选深/浅字，任何底色都看得清；其余在柱外用深色字
-        color: horizontal && stacked && index === 0
-          ? contrastInk(((palette && palette.length ? palette : PALETTE)[index % (palette && palette.length ? palette.length : PALETTE.length)]) || "#1d5fbf")
-          : labelInk,
+        color: labelInk,
         fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
-        // 堆叠段为 0 时不画标签，避免和相邻段的值叠在一起
-        formatter: (params: { value?: number | string }) => {
+        ...(horizontal && stacked
+          ? {
+              rich: Object.fromEntries(
+                series.map((_, i) => [
+                  `v${i}`,
+                  {
+                    color: ((palette && palette.length ? palette : PALETTE)[i % (palette && palette.length ? palette.length : PALETTE.length)]) || labelInk,
+                    fontSize: denseLabels ? Math.max(9, fontSize - 2) : fontSize,
+                  },
+                ]),
+              ),
+            }
+          : {}),
+        formatter: (params: { value?: number | string; dataIndex?: number }) => {
+          if (horizontal && stacked) {
+            const idx = params.dataIndex ?? 0;
+            const text = series
+              .map((item, i) => {
+                const v = Number(item.values[idx]);
+                return v ? `{v${i}|${v}}` : "";
+              })
+              .filter(Boolean)
+              .join("  ");
+            return text;
+          }
           const value = Number(params.value);
           return value ? `${String(params.value)}${labelSuffix || ""}` : "";
         },
@@ -117,7 +125,8 @@ function baseOption(
     })),
         // 数值统一由这里排版：重叠时横向向右让（柱状）或向上让（分组/折线），让不开才隐藏
         labelLayout: (params: { labelRect: { x: number; y: number; width: number; height: number } }) => {
-          if (!showValues) return;
+          // 水平堆叠柱每行只有一个「值列表」标签，不再参与碰撞排版
+          if (!showValues || (horizontal && stacked)) return;
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
           // 横向留 5px 间隙、纵向只留 2px：分组柱相邻两根只差十几像素，纵向放太宽会误判为重叠
