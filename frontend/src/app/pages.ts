@@ -59,7 +59,7 @@ export const PAGES: PageDef[] = [
     path: "/plan",
     children: [
       { key: "plan-batches", title: "计划批次", path: "/plan", end: true, prefix: "/plan/runs/" },
-      { key: "plan-forecast", title: "预测", path: "/plan/forecast" },
+      { key: "plan-forecast", title: "需求预测", path: "/plan/forecast" },
       { key: "plan-sources", title: "计划源文件", path: "/plan/sources" },
       { key: "plan-no-transfer", title: "不调拨清单", path: "/plan/no-transfer" },
       { key: "plan-params", title: "参数", path: "/plan/params" },

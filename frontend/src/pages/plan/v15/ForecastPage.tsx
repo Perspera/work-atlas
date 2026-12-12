@@ -66,7 +66,7 @@ export default function ForecastPage() {
     mutationFn: () =>
       api<any>("/api/plan/forecast/run", { method: "POST", body: { period, warehouse } }),
     onSuccess: () => {
-      toast("预测与安全库存已生成");
+      toast("需求预测已生成");
       void queryClient.invalidateQueries({ queryKey: ["plan", "forecast"] });
       void queryClient.invalidateQueries({ queryKey: ["plan", "backtest"] });
     },
@@ -141,7 +141,7 @@ export default function ForecastPage() {
 
   return (
     <>
-      <PageHead title="预测与安全库存">
+      <PageHead title="需求预测">
         <button
           className="btn"
           disabled={forecast.isFetching}
@@ -157,7 +157,7 @@ export default function ForecastPage() {
           disabled={run.isPending || !hasPerm(me, "action.plan.run")}
           onClick={() => run.mutate()}
         >
-          {run.isPending ? "计算中…" : "生成预测与安全库存"}
+          {run.isPending ? "计算中…" : "生成需求预测"}
         </button>
       </PageHead>
 
@@ -253,7 +253,7 @@ export default function ForecastPage() {
       </KpiBand>
 
       <div className="plan-detail-cols">
-        <Panel title="预测与安全库存明细" flush>
+        <Panel title="需求预测明细" flush>
           {forecast.isLoading ? (
             <Loading text="正在加载预测" />
           ) : forecast.error ? (
@@ -261,7 +261,7 @@ export default function ForecastPage() {
           ) : rows.length === 0 ? (
             <Empty
               title="还没有预测"
-              hint="点“生成预测与安全库存”生成；需先导入历史订单池。"
+              hint="点“生成需求预测”生成；需先导入历史订单池。"
               action={hasPerm(me, "action.plan.run") ? (
                 <button className="btn btn-primary" disabled={run.isPending} onClick={() => run.mutate()}>
                   {run.isPending ? "计算中…" : "生成预测"}
@@ -272,15 +272,15 @@ export default function ForecastPage() {
             <div className="tbl-wrap plan-scroll">
               <table className="tbl plan-forecast">
                 <colgroup>
-                  <col style={{ width: 108 }} />
-                  <col />
-                  <col style={{ width: 54 }} />
-                  <col style={{ width: 102 }} />
-                  <col style={{ width: 80 }} />
-                  <col style={{ width: 74 }} />
-                  <col style={{ width: 74 }} />
-                  <col style={{ width: 78 }} />
-                  <col style={{ width: 72 }} />
+                  <col style={{ width: "15%" }} />
+                  <col style={{ width: "18%" }} />
+                  <col style={{ width: "6%" }} />
+                  <col style={{ width: "14%" }} />
+                  <col style={{ width: "9%" }} />
+                  <col style={{ width: "9%" }} />
+                  <col style={{ width: "9%" }} />
+                  <col style={{ width: "9%" }} />
+                  <col style={{ width: "11%" }} />
                 </colgroup>
                 <thead>
                   <tr>
