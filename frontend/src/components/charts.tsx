@@ -91,7 +91,9 @@ function baseOption(
         }
       : { type: "value", axisLabel: { color: labelInk, fontSize }, splitLine: { lineStyle: { color: "#eef1f6" } } },
     ...(() => {
-      const placedBoxes: { x1: number; y1: number; x2: number; y2: number }[] = [];
+      // 按「同一根柱子」分组记录已放数值：数值只和同一根柱子里的其他数值判断重叠，
+      // 不同柱子（不同行/不同 category）之间互不影响。
+      const placedByRow = new Map<number, { x1: number; y1: number; x2: number; y2: number }[]>();
       return {
         series: series.map((item) => ({
       name: item.name,
@@ -105,6 +107,8 @@ function baseOption(
         // 横向图每段都贴该段首端（insideLeft），分组柱贴柱端；竖图贴柱顶
         position: horizontal ? (stacked ? "insideLeft" : "right") : "top",
         distance: 6,
+        // 横向堆叠的数值在柱子内部垂直居中
+        ...(horizontal && stacked ? { verticalAlign: "middle" } : {}),
         // 段外可能压到下一段颜色，用深字+白色描边保证任何底色都清楚
         color: horizontal && stacked ? "#0f172a" : labelInk,
         ...(horizontal && stacked ? { textBorderColor: "rgba(255,255,255,.92)", textBorderWidth: 3 } : {}),
@@ -115,36 +119,35 @@ function baseOption(
         },
       },
     })),
-        // 数值统一由这里排版：重叠时横向向右让（柱状）或向上让（分组/折线），让不开才隐藏
+        // 数值排版：同一根柱子内，后面的数值与前一个重叠时依次向右 4px 级联；
+        // 只有同一根柱子才参与碰撞判断，绝不与上下其他柱子的数值比较。
         labelLayout: (params: {
           labelRect: { x: number; y: number; width: number; height: number };
           seriesIndex: number;
+          dataIndex: number;
         }) => {
           if (!showValues) return;
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
-          // 数值之间统一留 9px 间隙（8~10px）
-          const gx = 9;
-          const gy = 9;
+          // 同一根柱子内的数值都在同一水平线上，横向留 9px 间隙即可
+          const gap = 9;
+          const row = placedByRow.get(params.dataIndex) ?? [];
+          placedByRow.set(params.dataIndex, row);
           const free = (bx: number, by: number) => {
-            const box = { x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy };
-            return !placedBoxes.some(
+            const box = { x1: bx - gap, y1: by, x2: bx + width + gap, y2: by + height };
+            return !row.some(
               (p) => !(box.x2 < p.x1 || box.x1 > p.x2 || box.y2 < p.y1 || box.y1 > p.y2),
             );
           };
           const put = (bx: number, by: number) => {
-            placedBoxes.push({ x1: bx - gx, y1: by - gy, x2: bx + width + gx, y2: by + height + gy });
-            return { x: bx, y: by };
+            row.push({ x1: bx - gap, y1: by, x2: bx + width + gap, y2: by + height });
+            return { x: bx };
           };
-          // 横向图：每个与前一个重叠的数值依次向右 4px 级联；纵向图同理向上 4px
-          // 只返回变动的方向，另一方向保持 echarts 默认（横向时数值在柱子上垂直居中）
+          // 横向图：级联向右 4px；竖向图：级联向上 4px
           for (let step = 0; step <= 80; step += 1) {
             const bx = horizontal ? x + step * 4 : x;
             const by = horizontal ? y : y - step * 4;
-            if (free(bx, by)) {
-              put(bx, by);
-              return horizontal ? { x: bx } : { y: by };
-            }
+            if (free(bx, by)) return put(bx, by);
           }
           return { hide: true };
         },
