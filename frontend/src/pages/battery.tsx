@@ -510,7 +510,7 @@ export default function BatteryPage() {
                 <col style={{ width: 88 }} />
                 <col style={{ width: 36 }} />
                 <col style={{ width: 36 }} />
-                <col style={{ width: 56 }} />
+                <col style={{ width: 66 }} />
                 {mode === "archive" && (
                   <>
                     <col style={{ width: 40 }} />
@@ -518,7 +518,7 @@ export default function BatteryPage() {
                   </>
                 )}
                 <col style={{ width: 38 }} />
-                <col style={{ width: 74 }} />
+                <col style={{ width: 64 }} />
               </colgroup>
                 <thead>
                   <tr>
