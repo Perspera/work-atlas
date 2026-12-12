@@ -8,9 +8,7 @@ import { hasPerm, useApp } from "../lib/store";
 import { LABOR_TABS } from "../lib/labor-tabs";
 import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
-
-const LABOR_COLLAPSED_KEY = "nav-labor-collapsed";
-const PLAN_COLLAPSED_KEY = "nav-plan-collapsed";
+import { NAV_LABOR_OPEN_KEY, NAV_PLAN_OPEN_KEY } from "./navKeys";
 
 interface AlertRow {
   id: number;
@@ -126,16 +124,16 @@ export function Shell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [laborOpen, setLaborOpen] = useState(() => {
     try {
-      return sessionStorage.getItem(LABOR_COLLAPSED_KEY) !== "1";
+      return sessionStorage.getItem(NAV_LABOR_OPEN_KEY) === "1";
     } catch {
-      return true;
+      return false;
     }
   });
   const [planOpen, setPlanOpen] = useState(() => {
     try {
-      return sessionStorage.getItem(PLAN_COLLAPSED_KEY) !== "1";
+      return sessionStorage.getItem(NAV_PLAN_OPEN_KEY) === "1";
     } catch {
-      return true;
+      return false;
     }
   });
   const [navOpen, setNavOpen] = useState(false);
@@ -156,26 +154,26 @@ export function Shell() {
     }
   }, [meta.data, date, setDate]);
 
-  // 进入人工作业量时自动展开；用户手动收起后本次会话保持收起。
+  // 直接进入人工作业量某个子页时展开这一组；导航到 /labor 的深链也适用。
   useEffect(() => {
     if (location.pathname !== "/labor") return;
+    setLaborOpen(true);
     try {
-      if (sessionStorage.getItem(LABOR_COLLAPSED_KEY) === "1") return;
+      sessionStorage.setItem(NAV_LABOR_OPEN_KEY, "1");
     } catch {
       // 忽略隐私模式下 sessionStorage 不可用
     }
-    setLaborOpen(true);
   }, [location.pathname]);
 
-  // 进入分仓调拨计划任一页时自动展开；用户手动收起后本次会话保持收起。
+  // 直接进入分仓调拨计划任一页时展开这一组。
   useEffect(() => {
     if (!location.pathname.startsWith("/plan")) return;
+    setPlanOpen(true);
     try {
-      if (sessionStorage.getItem(PLAN_COLLAPSED_KEY) === "1") return;
+      sessionStorage.setItem(NAV_PLAN_OPEN_KEY, "1");
     } catch {
       // 忽略隐私模式下 sessionStorage 不可用
     }
-    setPlanOpen(true);
   }, [location.pathname]);
 
   // 抽屉：路由变化后自动收起
@@ -268,8 +266,8 @@ export function Shell() {
     setLaborOpen((open) => {
       const next = !open;
       try {
-        if (next) sessionStorage.removeItem(LABOR_COLLAPSED_KEY);
-        else sessionStorage.setItem(LABOR_COLLAPSED_KEY, "1");
+        if (next) sessionStorage.setItem(NAV_LABOR_OPEN_KEY, "1");
+        else sessionStorage.removeItem(NAV_LABOR_OPEN_KEY);
       } catch {
         // 忽略隐私模式下 sessionStorage 不可用
       }
@@ -280,8 +278,8 @@ export function Shell() {
     setPlanOpen((open) => {
       const next = !open;
       try {
-        if (next) sessionStorage.removeItem(PLAN_COLLAPSED_KEY);
-        else sessionStorage.setItem(PLAN_COLLAPSED_KEY, "1");
+        if (next) sessionStorage.setItem(NAV_PLAN_OPEN_KEY, "1");
+        else sessionStorage.removeItem(NAV_PLAN_OPEN_KEY);
       } catch {
         // 忽略隐私模式下 sessionStorage 不可用
       }

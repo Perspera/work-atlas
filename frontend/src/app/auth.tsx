@@ -3,6 +3,7 @@ import { useState, type CSSProperties } from "react";
 import loginHero from "../assets/login-hero.jpg";
 import { api } from "../lib/api";
 import type { Me } from "../lib/types";
+import { resetNavGroups } from "./navKeys";
 
 function AuthShell({ title, sub, children }: { title: string; sub: string; children: React.ReactNode }) {
   return (
@@ -36,7 +37,15 @@ export function LoginPage({ siteTitle, onDone }: { siteTitle?: string; onDone: (
     setBusy(true);
     setErr("");
     try {
-      await api<Me>("/api/login", { method: "POST", body: { username: username.trim(), password } });
+      const me = await api<Me>("/api/login", { method: "POST", body: { username: username.trim(), password } });
+      // 登录后侧栏分组一律回到默认收起
+      resetNavGroups();
+      // 首次进入固定落在今日总览（无该页权限的账号保持原地址）
+      if (!window.location.pathname || window.location.pathname === "/") {
+        window.history.replaceState({}, "", "/overview");
+      } else if (me.permissions?.includes("page.overview")) {
+        window.history.replaceState({}, "", "/overview");
+      }
       onDone();
     } catch (error) {
       setErr((error as Error).message || "登录失败，请重试");
