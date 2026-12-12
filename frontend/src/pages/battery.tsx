@@ -417,18 +417,18 @@ export default function BatteryPage() {
             <div className="table-wrap" style={{ maxHeight: 320 }}>
               <table className="tbl battery-today">
               <colgroup>
-                <col style={{ width: 70 }} />
-                <col style={{ width: 70 }} />
-                <col style={{ width: 74 }} />
-                <col style={{ width: 96 }} />
+                <col style={{ width: 78 }} />
+                <col style={{ width: 78 }} />
+                <col style={{ width: 80 }} />
+                <col style={{ width: 130 }} />
                 <col style={{ width: 138 }} />
                 <col style={{ width: 92 }} />
                 <col style={{ width: 40 }} />
                 <col style={{ width: 40 }} />
-                <col style={{ width: 68 }} />
+                <col style={{ width: 64 }} />
                 <col style={{ width: 42 }} />
                 <col style={{ width: 42 }} />
-                <col style={{ width: 38 }} />
+                <col style={{ width: 36 }} />
                 <col style={{ width: 76 }} />
               </colgroup>
                 <thead>
@@ -497,20 +497,20 @@ export default function BatteryPage() {
                   <>
                     <col style={{ width: 30 }} />
                     <col style={{ width: 48 }} />
-                    <col style={{ width: 76 }} />
+                    <col style={{ width: 72 }} />
                   </>
                 ) : (
                   <col style={{ width: 68 }} />
                 )}
-                <col style={{ width: 70 }} />
-                <col style={{ width: 70 }} />
-                <col style={{ width: 74 }} />
-                <col style={{ width: 96 }} />
+                <col style={{ width: 78 }} />
+                <col style={{ width: 78 }} />
+                <col style={{ width: 80 }} />
+                <col style={{ width: 116 }} />
                 <col style={{ width: 138 }} />
                 <col style={{ width: 92 }} />
                 <col style={{ width: 36 }} />
                 <col style={{ width: 36 }} />
-                <col style={{ width: 64 }} />
+                <col style={{ width: 60 }} />
                 {mode === "archive" && (
                   <>
                     <col style={{ width: 40 }} />
@@ -518,7 +518,7 @@ export default function BatteryPage() {
                   </>
                 )}
                 <col style={{ width: 38 }} />
-                <col style={{ width: 76 }} />
+                <col style={{ width: 78 }} />
               </colgroup>
                 <thead>
                   <tr>
