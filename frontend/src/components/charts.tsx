@@ -25,6 +25,15 @@ echarts.use([
 
 const PALETTE = ["#1d5fbf", "#0f766e", "#b45309", "#7c3aed", "#be123c", "#0e7490"];
 
+/** 轴上限取整到 1/2/5 × 10^n，避免出现 454、882 这类刻度。 */
+function niceCeil(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const pow = Math.pow(10, Math.floor(Math.log10(value)));
+  const mantissa = value / pow;
+  const step = mantissa <= 1 ? 1 : mantissa <= 2 ? 2 : mantissa <= 5 ? 5 : 10;
+  return step * pow;
+}
+
 function baseOption(
   categories: string[],
   series: Series[],
@@ -59,7 +68,12 @@ function baseOption(
       containLabel: true,
     },
     xAxis: horizontal
-      ? { type: "value", axisLabel: { color: labelInk, fontSize } }
+      ? {
+          type: "value",
+          axisLabel: { color: labelInk, fontSize },
+          // 柱端右侧要放数值，轴上限留 16% 余量并取整到好看的刻度
+          max: (value: { max: number }) => niceCeil(value.max > 0 ? value.max * 1.16 : 1),
+        }
       : {
           type: "category",
           data: categories,
