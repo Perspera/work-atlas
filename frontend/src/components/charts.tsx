@@ -120,7 +120,7 @@ function baseOption(
           if (!showValues) return;
           const { x, y, width, height } = params.labelRect;
           if (!width || !height) return;
-          const gap = 3;
+          const gap = 5;
           let nx = x;
           let ny = y;
           for (let i = 0; i < 24; i += 1) {
@@ -132,7 +132,7 @@ function baseOption(
               placedBoxes.push(box);
               return { x: nx, y: ny };
             }
-            if (horizontal) nx += 8;
+            if (horizontal) nx += 10;
             else ny -= 8;
           }
           return { hide: true };
