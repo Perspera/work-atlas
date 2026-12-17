@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { num, pct } from "../lib/format";
@@ -781,6 +781,7 @@ interface RegionStat {
 
 function DealerMapping({ onClose }: { onClose: () => void }) {
   const toast = useApp((state) => state.toast);
+  const queryClient = useQueryClient();
   const [keyword, setKeyword] = useState("");
   const [debouncedKeyword, setDebouncedKeyword] = useState("");
   const [region, setRegion] = useState("");
@@ -789,6 +790,8 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
   const [regionDraft, setRegionDraft] = useState<Record<string, string>>({});
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [bulkOwner, setBulkOwner] = useState("");
+  const [savingRows, setSavingRows] = useState<Record<string, boolean>>({});
+  const [bulkSaving, setBulkSaving] = useState(false);
 
   // 搜索框每敲一个字符都会触发一次全表扫的 CTE 查询，必须防抖
   useEffect(() => {
@@ -833,9 +836,62 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
   };
   const dirtyRows = rows.filter(rowDirty);
 
+  // 保存成功后立刻把新值写进本地列表缓存：列表刷新是后台进行的，不再
+  // 阻塞输入框回显；否则在慢请求下会出现“点了保存但页面没变”的错觉。
+  const applyLocalBulk = (codes: string[], owner: string) => {
+    const wanted = new Set(codes);
+    queryClient.setQueriesData<{
+      rows: DealerRow[];
+      regions: RegionStat[];
+      total: number;
+      unmapped: number;
+      filtered_total: number;
+      filtered_unmapped: number;
+      truncated: boolean;
+    }>({ queryKey: ["metrics", "dealers"] }, (old) => {
+      if (!old) return old;
+      const nextRows = old.rows.map((item) =>
+        wanted.has(item.dealer_code) ? { ...item, owner } : item
+      );
+      return {
+        ...old,
+        rows: nextRows,
+        filtered_unmapped: nextRows.filter((item) => !(item.owner || "").trim()).length,
+      };
+    });
+  };
+
+  const applyLocal = (change: DealerRow) => {
+    queryClient.setQueriesData<{
+      rows: DealerRow[];
+      regions: RegionStat[];
+      total: number;
+      unmapped: number;
+      filtered_total: number;
+      filtered_unmapped: number;
+      truncated: boolean;
+    }>({ queryKey: ["metrics", "dealers"] }, (old) => {
+      if (!old) return old;
+      const nextRows = old.rows.map((item) =>
+        item.dealer_code === change.dealer_code ? { ...item, ...change } : item
+      );
+      return {
+        ...old,
+        rows: nextRows,
+        filtered_unmapped: nextRows.filter((item) => !(item.owner || "").trim()).length,
+      };
+    });
+  };
+
+  const refreshList = () => {
+    // 不 await：请求在后台合并，保存结果已经通过本地缓存即时可见
+    void queryClient.invalidateQueries({ queryKey: ["metrics", "dealers"] });
+  };
+
   const save = async (row: DealerRow, quiet = false) => {
     const owner = (draft[row.dealer_code] ?? row.owner ?? "").trim();
     const regionGroup = (regionDraft[row.dealer_code] ?? row.region_group ?? "").trim();
+    setSavingRows((prev) => ({ ...prev, [row.dealer_code]: true }));
     try {
       await api("/api/metrics/dealers", {
         method: "PUT",
@@ -846,24 +902,37 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
           owner,
         },
       });
+      applyLocal({
+        dealer_code: row.dealer_code,
+        dealer_name: row.dealer_name,
+        region_group: regionGroup,
+        owner,
+        lines: row.lines,
+      });
+      setDraft((prev) => {
+        const next = { ...prev };
+        delete next[row.dealer_code];
+        return next;
+      });
+      setRegionDraft((prev) => {
+        const next = { ...prev };
+        delete next[row.dealer_code];
+        return next;
+      });
+      refreshList();
       if (!quiet) {
         toast(`已保存 ${row.dealer_name || row.dealer_code} → ${owner || "未分配"}`);
-        setDraft((prev) => {
-          const next = { ...prev };
-          delete next[row.dealer_code];
-          return next;
-        });
-        setRegionDraft((prev) => {
-          const next = { ...prev };
-          delete next[row.dealer_code];
-          return next;
-        });
-        await list.refetch();
       }
       return true;
     } catch (err) {
       toast((err as Error).message || "保存失败", "err");
       return false;
+    } finally {
+      setSavingRows((prev) => {
+        const next = { ...prev };
+        delete next[row.dealer_code];
+        return next;
+      });
     }
   };
 
@@ -874,13 +943,8 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       toast("没有需要保存的改动");
       return;
     }
-    let done = 0;
-    for (const row of targets) {
-      if (await save(row, true)) done += 1;
-    }
-    setDraft({});
-    setRegionDraft({});
-    await list.refetch();
+    const results = await Promise.all(targets.map((row) => save(row, true)));
+    const done = results.filter(Boolean).length;
     toast(done ? `已保存 ${done} 处改动` : "保存失败", done ? "ok" : "err");
   };
 
@@ -889,18 +953,22 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       toast("请先勾选要批量处理的经销商", "err");
       return;
     }
+    setBulkSaving(true);
     try {
       const res = await api<{ updated: number; owner: string }>("/api/metrics/dealers/bulk", {
         method: "PUT",
         body: { codes: pickedCodes, owner: bulkOwner },
       });
-      toast(`已把 ${res.updated} 家经销商设为「${res.owner}」`);
-      setPicked({});
+      applyLocalBulk(pickedCodes, bulkOwner.trim());
       setDraft({});
       setRegionDraft({});
-      await list.refetch();
+      setPicked({});
+      refreshList();
+      toast(`已把 ${res.updated} 家经销商设为「${res.owner}」`);
     } catch (err) {
       toast((err as Error).message || "批量保存失败", "err");
+    } finally {
+      setBulkSaving(false);
     }
   };
 
@@ -909,18 +977,46 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       toast("请先选择区域组，再整组批量调整", "err");
       return;
     }
+    setBulkSaving(true);
     try {
       const res = await api<{ updated: number; owner: string }>("/api/metrics/dealers/bulk", {
         method: "PUT",
         body: { region, owner: bulkOwner, only_unmapped: onlyUnmapped },
       });
-      toast(`已把该区域组 ${res.updated} 家经销商设为「${res.owner}」`);
-      setPicked({});
+      // 当前缓存里能看到的同区域行先本地回显，其余由后台刷新补齐
+      queryClient.setQueriesData<{
+        rows: DealerRow[];
+        regions: RegionStat[];
+        total: number;
+        unmapped: number;
+        filtered_total: number;
+        filtered_unmapped: number;
+        truncated: boolean;
+      }>({ queryKey: ["metrics", "dealers"] }, (old) => {
+        if (!old) return old;
+        const nextRows = old.rows.map((item) => {
+          const sameRegion =
+            region === "__blank__"
+              ? !(item.region_group || "").trim()
+              : item.region_group === region;
+          const eligible = !onlyUnmapped || !(item.owner || "").trim();
+          return sameRegion && eligible ? { ...item, owner: bulkOwner.trim() || null } : item;
+        });
+        return {
+          ...old,
+          rows: nextRows,
+          filtered_unmapped: nextRows.filter((item) => !(item.owner || "").trim()).length,
+        };
+      });
       setDraft({});
       setRegionDraft({});
-      await list.refetch();
+      setPicked({});
+      refreshList();
+      toast(`已把该区域组 ${res.updated} 家经销商设为「${res.owner}」`);
     } catch (err) {
       toast((err as Error).message || "批量保存失败", "err");
+    } finally {
+      setBulkSaving(false);
     }
   };
 
@@ -1007,18 +1103,22 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
         <button
           className="btn btn-sm"
           onClick={() => void bulkByPicked()}
-          disabled={!pickedCodes.length}
+          disabled={!pickedCodes.length || bulkSaving}
         >
           应用到勾选（{pickedCodes.length}）
         </button>
-        <button className="btn btn-sm" onClick={() => void bulkByRegion()} disabled={!region}>
+        <button
+          className="btn btn-sm"
+          onClick={() => void bulkByRegion()}
+          disabled={!region || bulkSaving}
+        >
           应用到本区域组{onlyUnmapped ? "未映射" : "全部"}
         </button>
         <span style={{ flex: 1 }} />
         <button
           className="btn btn-primary btn-sm"
           onClick={() => void saveAll()}
-          disabled={!dirtyRows.length}
+          disabled={!dirtyRows.length || bulkSaving || Object.keys(savingRows).length > 0}
           title="把表格里改动过区域组或负责人的行一次性保存"
         >
           保存全部改动（{dirtyRows.length}）
@@ -1086,6 +1186,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
               {rows.map((row) => {
                 const missing = !(row.owner || "").trim();
                 const dirty = rowDirty(row);
+                const rowSaving = Boolean(savingRows[row.dealer_code]);
                 return (
                   <tr key={row.dealer_code} className={missing ? "danger-row" : undefined}>
                     <td>
@@ -1135,9 +1236,10 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                       <button
                         className={dirty ? "btn btn-primary btn-sm" : "btn btn-sm"}
                         onClick={() => void save(row)}
+                        disabled={rowSaving}
                         title={dirty ? "保存这一行的改动" : "未改动"}
                       >
-                        保存
+                        {rowSaving ? "保存中" : "保存"}
                       </button>
                     </td>
                   </tr>

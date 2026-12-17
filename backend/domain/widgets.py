@@ -117,6 +117,11 @@ DATASETS = {
         "dims": ["date"],
         "metrics": ["new_rate"], "filters": [],
     },
+    "metrics_bo_daily": {
+        "title": "BO 订单七天满足率（按提交日期）",
+        "dims": ["date"],
+        "metrics": ["bo_rate"], "filters": [],
+    },
 }
 
 # ---------------------------------------------------------------- 指标
@@ -125,6 +130,7 @@ METRIC_META = {
     "miss_sku": {"label": "涉及 SKU", "unit": "个", "kind": "int"},
     "nonnew_rate": {"label": "非新品拦截率", "unit": "", "kind": "rate"},
     "new_rate": {"label": "新品拦截率", "unit": "", "kind": "rate"},
+    "bo_rate": {"label": "BO 订单七天满足率", "unit": "", "kind": "rate"},
     # 数量
     "rows": {"label": "行数", "unit": "行", "kind": "int"},
     "amount": {"label": "金额", "unit": "万元", "kind": "money"},
@@ -306,6 +312,7 @@ DATASET_METRICS = {
     "metrics_escape_top": ["miss_rows"],
     "metrics_nonnew_daily": ["nonnew_rate"],
     "metrics_new_daily": ["new_rate"],
+    "metrics_bo_daily": ["bo_rate"],
     "erp_detail": ["rows"],
     "battery": ["rows", "qty", "amount", "picked", "checked"],
     "alerts": ["rows"],
@@ -487,6 +494,11 @@ DATASET_UI = {
         "supports": ["line", "bar", "table"],
         "default_dimension": "date", "default_metrics": ["new_rate"], "filters": [],
     },
+    "metrics_bo_daily": {
+        "group": "本地拦截分析", "desc": "BO 订单七天满足率趋势（目标 70%，按提交日统计全部订单）",
+        "supports": ["line", "bar", "table"],
+        "default_dimension": "date", "default_metrics": ["bo_rate"], "filters": [],
+    },
 }
 
 # 模板库：每个模板都是完整、可用的 spec，供“添加组件”直接使用。
@@ -660,6 +672,11 @@ PRESETS = [
      "type": "line",
      "spec": {"dataset": "metrics_new_daily", "dimension": "date", "metrics": ["new_rate"], "limit": 60,
               "sort": {"dir": "asc"}, "target": 90, "y_min": 86, "y_max": 101, "show_values": True},
+     "w": 12, "h": 5},
+    {"key": "metrics-bo-trend", "group": "本地拦截分析", "title": "BO 订单七天满足率趋势", "desc": "BO 订单七天满足率，目标 70%；按提交日统计全部订单",
+     "type": "line",
+     "spec": {"dataset": "metrics_bo_daily", "dimension": "date", "metrics": ["bo_rate"], "limit": 60,
+              "sort": {"dir": "asc"}, "target": 70, "y_min": 0, "y_max": 101, "show_values": True},
      "w": 12, "h": 5},
     {"key": "metrics-escape-modes", "group": "本地拦截分析", "title": "未拦截行按满足方式", "desc": "未拦截行数按满足方式排序",
      "type": "bar",
@@ -1556,18 +1573,25 @@ def _metrics_series(conn, spec, dataset):
     base_spec = dict(spec)
     empty = {"kind": "series", "dataset": dataset, "dimension": None,
              "categories": [], "series": [], "spec": base_spec, "with_amount": False}
-    if dataset in ("metrics_nonnew_daily", "metrics_new_daily"):
+    if dataset in ("metrics_nonnew_daily", "metrics_new_daily", "metrics_bo_daily"):
         daily = data.get("daily") or []
         categories = [str(item.get("date"))[5:] for item in daily]
         if dataset == "metrics_new_daily":
             values = [None if item.get("new_rate") is None else round(float(item["new_rate"]) * 100, 1)
                       for item in daily]
             name, target = "新品拦截率", data.get("target_new")
+            default_metric = "new_rate"
+        elif dataset == "metrics_bo_daily":
+            values = [None if item.get("bo_rate") is None else round(float(item["bo_rate"]) * 100, 1)
+                      for item in daily]
+            name, target = "BO 订单七天满足率", data.get("target_bo")
+            default_metric = "bo_rate"
         else:
             values = [None if item.get("rate") is None else round(float(item["rate"]) * 100, 1)
                       for item in daily]
             name, target = "非新品拦截率", data.get("target_regular")
-        series = [{"name": name, "values": values, "metric": (spec["metrics"] or ["nonnew_rate"])[0]}]
+            default_metric = "nonnew_rate"
+        series = [{"name": name, "values": values, "metric": (spec["metrics"] or [default_metric])[0]}]
         if base_spec.get("target") is None and target is not None:
             base_spec["target"] = round(float(target) * 100, 1)
         return {"kind": "series", "dataset": dataset, "dimension": "date",

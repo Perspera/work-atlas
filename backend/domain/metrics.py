@@ -419,16 +419,29 @@ def escape_analysis(conn):
     top = [{"code": code, "name": name, "rows": rows} for rows, code, name in ranked[:20]]
     top10_share = (sum(item["rows"] for item in top[:10]) / miss) if miss else None
 
+    # 满足方式分布的分母用「全部提交行」，不能用拦截率分母 base（e_denom 只含非新品），
+    # 否则各方式行数占比之和会超过 100%。未拦截占比同样以全部未拦截行为分母。
+    mode_items = modes(conn, start, end)
+    total_mode_lines = sum(_i(item["lines"]) for item in mode_items)
+    total_mode_amount = sum(float(item["amount"] or 0) for item in mode_items)
+    miss_by_mode = {item["mode"]: _i(item["rows"]) for item in escape_modes}
+    total_miss = sum(_i(item["rows"]) for item in escape_modes)
     modes_out = []
-    for item in modes(conn, start, end):
+    for item in mode_items:
+        miss_rows = miss_by_mode.get(item["mode"], 0)
         modes_out.append(
             {
                 "mode": item["mode"],
                 "rows": item["lines"],
-                "share": (item["lines"] / base) if base else None,
+                "share": (item["lines"] / total_mode_lines) if total_mode_lines else None,
                 "amount": item["amount"],
+                "amount_share": (
+                    (float(item["amount"] or 0) / total_mode_amount) if total_mode_amount else None
+                ),
                 "local": item["mode"] in LOCAL_MODES,
                 "rate": _rate(item["hit"], item["denom"]),
+                "miss_rows": miss_rows,
+                "miss_share": (miss_rows / total_miss) if total_miss else None,
             }
         )
 
@@ -437,6 +450,8 @@ def escape_analysis(conn):
             "date": r["submit_date"],
             "rate": _rate(_i(r["hq_f"]) + _i(r["kc_f"]), _i(r["hq_e"]) + _i(r["kc_e"])),
             "new_rate": _rate(_i(r["new_h"]), _i(r["new_g"])),
+            # 折线看全部提交日的满足率（含未满 7 天的订单），不按成熟窗口过滤
+            "bo_rate": _rate(_i(r["bo_j_all"]), _i(r["bo_i_all"])),
         }
         for r in daily(conn, start, end, mature_until)
     ]
@@ -448,6 +463,7 @@ def escape_analysis(conn):
         "end": end,
         "target_regular": TARGET_REGULAR,
         "target_new": TARGET_NEW,
+        "target_bo": TARGET_BO,
         "kpi": {
             "base": base,
             "hit": hit,

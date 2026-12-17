@@ -22,6 +22,16 @@ _SUMMARY_CACHE = {}  # type: dict
 _ESCAPE_CACHE = {}  # type: dict
 _ESCAPE_AGG_CACHE = {}  # type: dict
 _ESCAPE_AGG_MAX = 64
+# 负责人映射的经销商全集：原来每次打开/搜索/切筛选都把 pms_line 最新导出日整表扫一遍，
+# 这个弹窗又必须等其他接口跑完才打开，等待时间被放大。经销商全集只在采集或映射变更时
+# 变化，缓存后打开弹窗、输入搜索、切换筛选都只是内存过滤。
+_DEALER_CACHE = {}  # type: dict
+_DEALER_EPOCH = [0]
+
+
+def _invalidate_dealer_cache():
+    _DEALER_EPOCH[0] += 1
+    _DEALER_CACHE.clear()
 
 
 class MetricsMixin:
@@ -280,67 +290,98 @@ class MetricsMixin:
         ") "
     )
 
+    def _metrics_dealer_universe(self):
+        epoch = _DEALER_EPOCH[0]
+        key = (
+            db.get_version(self.conn),
+            metrics.data_date(self.conn),
+            pms_ingest.meta(self.conn, "loaded_at"),
+            epoch,
+        )
+        cached = _DEALER_CACHE.get("hit")
+        if cached and cached[0] == key:
+            return cached[1]
+        rows = [
+            {
+                "dealer_code": r["dealer_code"],
+                "dealer_name": r["dealer_name"],
+                "region_group": r["region_group"],
+                "owner": r["owner"],
+                "lines": int(r["lines"] or 0),
+            }
+            for r in self.conn.execute(
+                self._DEALER_UNIVERSE
+                + "SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
+            ).fetchall()
+        ]
+        if _DEALER_EPOCH[0] == epoch:
+            _DEALER_CACHE["hit"] = (key, rows)
+        return rows
+
     def api_metrics_dealers(self, _match, query):
         self.require("page.metrics")
         keyword = (query.get("q") or [""])[0].strip()
         region = (query.get("region") or [""])[0].strip()
         unmapped = (query.get("unmapped") or ["0"])[0] in ("1", "true", "yes")
-        where = []
-        params = []
-        if keyword:
-            where.append("(dealer_code LIKE ? OR dealer_name LIKE ? OR owner LIKE ?)")
-            params.extend(["%%%s%%" % keyword] * 3)
-        if region:
-            if region == "__blank__":
-                where.append("(region_group IS NULL OR TRIM(region_group) = '')")
-            else:
-                where.append("region_group = ?")
-                params.append(region)
-        if unmapped:
-            where.append("(owner IS NULL OR TRIM(owner) = '')")
-        sql = (
-            self._DEALER_UNIVERSE
-            + "SELECT dealer_code, dealer_name, region_group, owner, lines,"
-            # 窗口函数一次拿到过滤后的总数，省掉第三条展开同一 CTE 的查询
-            " COUNT(*) OVER () AS filtered_total,"
-            " SUM(CASE WHEN owner IS NULL OR TRIM(owner) = '' THEN 1 ELSE 0 END) OVER ()"
-            "   AS filtered_unmapped"
-            " FROM uni"
-        )
-        if where:
-            sql += " WHERE " + " AND ".join(where)
-        sql += " ORDER BY (owner IS NULL OR TRIM(owner) = '') DESC, lines DESC, dealer_code LIMIT 2000"
-        rows = self.conn.execute(sql, params).fetchall()
-        regions = [
-            dict(r)
-            for r in self.conn.execute(
-                self._DEALER_UNIVERSE
-                + "SELECT CASE WHEN region_group IS NULL OR TRIM(region_group) = '' THEN '__blank__'"
-                " ELSE region_group END AS region_group, COUNT(*) AS total,"
-                " SUM(CASE WHEN owner IS NULL OR TRIM(owner) = '' THEN 1 ELSE 0 END) AS unmapped"
-                " FROM uni GROUP BY 1 ORDER BY 2 DESC"
-            ).fetchall()
+        needle = keyword.casefold()
+
+        def is_unmapped(row):
+            return not (row["owner"] or "").strip()
+
+        def in_region(row, wanted):
+            current = row["region_group"]
+            if wanted == "__blank__":
+                return not (current or "").strip()
+            return current == wanted
+
+        universe = self._metrics_dealer_universe()
+        regions_map = {}
+        for row in universe:
+            current = row["region_group"]
+            name = current if (current or "").strip() else "__blank__"
+            item = regions_map.setdefault(
+                name, {"region_group": name, "total": 0, "unmapped": 0}
+            )
+            item["total"] += 1
+            if is_unmapped(row):
+                item["unmapped"] += 1
+        regions = sorted(regions_map.values(), key=lambda item: (-item["total"], item["region_group"]))
+
+        if needle:
+            def matches(row):
+                return any(
+                    needle in (row.get(field) or "").casefold()
+                    for field in ("dealer_code", "dealer_name", "owner")
+                )
+        else:
+            def matches(_row):
+                return True
+
+        filtered = [
+            row
+            for row in universe
+            if matches(row)
+            and (not region or in_region(row, region))
+            and (not unmapped or is_unmapped(row))
         ]
+        filtered.sort(
+            key=lambda row: (
+                0 if is_unmapped(row) else 1,
+                -int(row["lines"] or 0),
+                row["dealer_code"] or "",
+            )
+        )
+        rows = filtered[:2000]
         # 每个 uni 行恰好落进一个区域组，所以分组求和就是全量口径
-        filtered_total = rows[0]["filtered_total"] if rows else 0
         return self.json_out(
             {
-                "rows": [
-                    {
-                        "dealer_code": r["dealer_code"],
-                        "dealer_name": r["dealer_name"],
-                        "region_group": r["region_group"],
-                        "owner": r["owner"],
-                        "lines": r["lines"],
-                    }
-                    for r in rows
-                ],
+                "rows": rows,
                 "regions": regions,
                 "total": sum(r["total"] or 0 for r in regions),
                 "unmapped": sum(r["unmapped"] or 0 for r in regions),
-                "filtered_total": filtered_total,
-                "filtered_unmapped": rows[0]["filtered_unmapped"] if rows else 0,
-                "truncated": len(rows) < filtered_total,
+                "filtered_total": len(filtered),
+                "filtered_unmapped": sum(1 for r in filtered if is_unmapped(r)),
+                "truncated": len(rows) < len(filtered),
             }
         )
 
@@ -381,6 +422,7 @@ class MetricsMixin:
         _SUMMARY_CACHE.clear()
         _ESCAPE_CACHE.clear()
         _ESCAPE_AGG_CACHE.clear()
+        _invalidate_dealer_cache()
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True})
 
@@ -394,28 +436,22 @@ class MetricsMixin:
         codes = [str(item).strip() for item in (body.get("codes") or []) if str(item).strip()]
         if not codes and not region:
             raise ApiError(400, "请先勾选经销商，或指定要批量处理的区域组")
+        universe = self._metrics_dealer_universe()
         if codes:
-            placeholders = ",".join("?" * len(codes))
-            rows = self.conn.execute(
-                self._DEALER_UNIVERSE
-                + "SELECT dealer_code, dealer_name, region_group FROM uni WHERE dealer_code IN (%s)"
-                % placeholders,
-                codes,
-            ).fetchall()
+            wanted = set(codes)
+            rows = [row for row in universe if row["dealer_code"] in wanted]
         else:
-            sql = self._DEALER_UNIVERSE + "SELECT dealer_code, dealer_name, region_group FROM uni"
-            params = []
-            where = []
-            if region == "__blank__":
-                where.append("(region_group IS NULL OR TRIM(region_group) = '')")
-            else:
-                where.append("region_group = ?")
-                params.append(region)
+            rows = [
+                row
+                for row in universe
+                if (
+                    not (row["region_group"] or "").strip()
+                    if region == "__blank__"
+                    else row["region_group"] == region
+                )
+            ]
             if only_unmapped:
-                where.append("(owner IS NULL OR TRIM(owner) = '')")
-            if where:
-                sql += " WHERE " + " AND ".join(where)
-            rows = self.conn.execute(sql, params).fetchall()
+                rows = [row for row in rows if not (row["owner"] or "").strip()]
         # 连接是 autocommit，不包事务的话中途失败会留下一半改完的状态
         with db.transaction(self.conn):
             for row in rows:
@@ -438,6 +474,7 @@ class MetricsMixin:
         _SUMMARY_CACHE.clear()
         _ESCAPE_CACHE.clear()
         _ESCAPE_AGG_CACHE.clear()
+        _invalidate_dealer_cache()
         HUB.broadcast(db.get_version(self.conn))
         return self.json_out({"ok": True, "updated": len(rows), "owner": owner or "未分配"})
 

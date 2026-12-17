@@ -385,6 +385,9 @@ PAGE_METRICS = [
     _w("pm-new", "line", "新品拦截率趋势",
        {"dataset": "metrics_new_daily", "dimension": "date", "metrics": ["new_rate"],
         "limit": 60, "sort": {"dir": "asc"}, "target": 90, "y_min": 86, "y_max": 101}, 0, 5, 12, 5),
+    _w("pm-bo", "line", "BO 订单七天满足率趋势",
+       {"dataset": "metrics_bo_daily", "dimension": "date", "metrics": ["bo_rate"],
+        "limit": 60, "sort": {"dir": "asc"}, "target": 70, "y_min": 0, "y_max": 101}, 0, 10, 12, 5),
 ]
 PAGE_METRICS_ESCAPE = [
     _w("pe-modes", "bar", "未拦截行按满足方式",

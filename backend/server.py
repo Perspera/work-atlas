@@ -60,6 +60,7 @@ from api.startup import (
     ensure_page_layouts_v10,
     ensure_page_layouts_v11,
     ensure_page_layouts_v12,
+    ensure_page_layouts_v13,
     ensure_new_permissions,
     ensure_personal_erp_widgets,
     ensure_personal_page_layouts,
@@ -688,6 +689,10 @@ def main(argv):
         ensure_page_layouts_v12(conn)
     except Exception:  # noqa: BLE001
         log_line("收货/上架金额组件升级失败\n%s" % traceback.format_exc())
+    try:
+        ensure_page_layouts_v13(conn)
+    except Exception:  # noqa: BLE001
+        log_line("BO 订单七天满足率组件升级失败\n%s" % traceback.format_exc())
     try:
         ensure_new_permissions(conn)
     except Exception:  # noqa: BLE001

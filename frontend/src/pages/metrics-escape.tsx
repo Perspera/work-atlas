@@ -13,8 +13,11 @@ interface EscapeMode {
   rows: number;
   share: number | null;
   amount: number;
+  amount_share: number | null;
   local: boolean;
   rate: number | null;
+  miss_rows: number;
+  miss_share: number | null;
 }
 
 interface EscapeBucket {
@@ -231,10 +234,6 @@ export default function MetricsEscapePage() {
   }
 
   const kpi = data.kpi;
-  const escapeRows = new Map<string, number>();
-  data.escape_modes.forEach((item) => {
-    escapeRows.set(modeName(item.mode), item.rows);
-  });
 
   const resetPage = () => setPage(1);
 
@@ -277,19 +276,19 @@ export default function MetricsEscapePage() {
     <div>
       {filterBar}
       <div className="table-wrap" style={{ maxHeight: 460 }}>
-        <table className="tbl metric-detail">
+        <table className="tbl metric-detail" style={{ minWidth: 980 }}>
           <colgroup>
-            <col style={{ width: 82 }} />
-            <col style={{ width: 96 }} />
+            <col style={{ width: 80 }} />
+            <col style={{ width: 94 }} />
             <col />
-            <col style={{ width: 156 }} />
+            <col style={{ width: 160 }} />
             <col />
-            <col style={{ width: 74 }} />
-            <col style={{ width: 50 }} />
-            <col style={{ width: 104 }} />
-            <col style={{ width: 36 }} />
-            <col style={{ width: 76 }} />
-            <col style={{ width: 74 }} />
+            <col style={{ width: 72 }} />
+            <col style={{ width: 46 }} />
+            <col style={{ width: 146 }} />
+            <col style={{ width: 32 }} />
+            <col style={{ width: 72 }} />
+            <col style={{ width: 72 }} />
           </colgroup>
           <thead>
             <tr>
@@ -347,13 +346,13 @@ export default function MetricsEscapePage() {
           <colgroup>
             <col style={{ width: 100 }} />
             <col />
-            <col style={{ width: 140 }} />
-            <col style={{ width: 76 }} />
-            <col style={{ width: 76 }} />
-            <col style={{ width: 66 }} />
-            <col style={{ width: 88 }} />
-            <col style={{ width: 88 }} />
             <col style={{ width: 112 }} />
+            <col style={{ width: 72 }} />
+            <col style={{ width: 72 }} />
+            <col style={{ width: 64 }} />
+            <col style={{ width: 84 }} />
+            <col style={{ width: 86 }} />
+            <col style={{ width: 140 }} />
           </colgroup>
           <thead>
             <tr>
@@ -402,14 +401,14 @@ export default function MetricsEscapePage() {
       <div className="table-wrap" style={{ maxHeight: 460 }}>
         <table className="tbl metric-detail">
           <colgroup>
-            <col style={{ width: "17%" }} />
-            <col style={{ width: "21%" }} />
-            <col style={{ width: "8.5%" }} />
-            <col style={{ width: "9.5%" }} />
+            <col style={{ width: "19%" }} />
+            <col style={{ width: "22%" }} />
             <col style={{ width: "8%" }} />
-            <col style={{ width: "10.5%" }} />
-            <col style={{ width: "9.5%" }} />
-            <col style={{ width: "16%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "7.5%" }} />
+            <col style={{ width: "10%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "15.5%" }} />
           </colgroup>
           <thead>
             <tr>
@@ -456,12 +455,12 @@ export default function MetricsEscapePage() {
       <div className="table-wrap" style={{ maxHeight: 460 }}>
         <table className="tbl metric-detail">
           <colgroup>
-            <col style={{ width: 240 }} />
-            <col style={{ width: 88 }} />
-            <col />
-            <col style={{ width: 88 }} />
-            <col style={{ width: 100 }} />
-            <col style={{ width: 104 }} />
+            <col style={{ width: "26%" }} />
+            <col style={{ width: "9%" }} />
+            <col style={{ width: "26%" }} />
+            <col style={{ width: "11%" }} />
+            <col style={{ width: "13%" }} />
+            <col style={{ width: "15%" }} />
           </colgroup>
           <thead>
             <tr>
@@ -514,8 +513,8 @@ export default function MetricsEscapePage() {
             <table className="tbl metric-detail">
               <colgroup>
                 <col />
-                <col style={{ width: 72 }} />
-                <col style={{ width: 96 }} />
+                <col style={{ width: 68 }} />
+                <col style={{ width: 92 }} />
               </colgroup>
               <thead>
                 <tr>
@@ -539,10 +538,10 @@ export default function MetricsEscapePage() {
             <div className="muted small" style={{ marginBottom: 6 }}>按零件 · 金额 Top10</div>
             <table className="tbl metric-detail">
               <colgroup>
-                <col style={{ width: 150 }} />
+                <col style={{ width: 168 }} />
                 <col />
-                <col style={{ width: 72 }} />
-                <col style={{ width: 96 }} />
+                <col style={{ width: 68 }} />
+                <col style={{ width: 92 }} />
               </colgroup>
               <thead>
                 <tr>
@@ -603,12 +602,12 @@ export default function MetricsEscapePage() {
           <table className="tbl metric-detail">
             <colgroup>
               <col style={{ width: "30%" }} />
-              <col style={{ width: "11%" }} />
-              <col style={{ width: "11%" }} />
-              <col style={{ width: "13%" }} />
-              <col style={{ width: "11.5%" }} />
+              <col style={{ width: "10%" }} />
               <col style={{ width: "12%" }} />
-              <col style={{ width: "11.5%" }} />
+              <col style={{ width: "14%" }} />
+              <col style={{ width: "12%" }} />
+              <col style={{ width: "10%" }} />
+              <col style={{ width: "12%" }} />
             </colgroup>
             <thead>
               <tr>
@@ -616,21 +615,21 @@ export default function MetricsEscapePage() {
                 <th className="num">行数</th>
                 <th className="num">行数占比</th>
                 <th className="num">金额（元）</th>
-                <th>是否本地命中</th>
-                <th className="num">分库内拦截率</th>
+                <th className="num">金额占比</th>
                 <th className="num">未拦截行</th>
+                <th className="num">未拦截占比</th>
               </tr>
             </thead>
             <tbody>
               {data.modes.map((item) => (
                 <tr key={item.mode || "(blank)"}>
-                  <td>{modeName(item.mode)}</td>
+                  <td title={modeName(item.mode)}>{modeName(item.mode)}</td>
                   <td className="num">{num(item.rows)}</td>
                   <td className="num">{pct(item.share, 1)}</td>
                   <td className="num">{num(item.amount)}</td>
-                  <td>{item.local ? "是" : "否"}</td>
-                  <td className="num">{item.rate === null ? "-" : pct(item.rate, 1)}</td>
-                  <td className="num">{num(escapeRows.get(modeName(item.mode)) || 0)}</td>
+                  <td className="num">{pct(item.amount_share, 1)}</td>
+                  <td className="num">{num(item.miss_rows)}</td>
+                  <td className="num">{pct(item.miss_share, 1)}</td>
                 </tr>
               ))}
             </tbody>
@@ -643,11 +642,11 @@ export default function MetricsEscapePage() {
         actions={
           <Seg<Dim>
             items={[
-              { key: "detail", label: "明细", count: lines.data?.total ?? kpi.escape },
-              { key: "dealer", label: "按经销商" },
               { key: "part", label: "按备件" },
+              { key: "dealer", label: "按经销商" },
               { key: "mode", label: "按满足方式" },
               { key: "amount", label: "按金额" },
+              { key: "detail", label: "明细", count: lines.data?.total ?? kpi.escape },
             ]}
             value={dim}
             onChange={(key) => {

@@ -450,6 +450,60 @@ def ensure_page_layouts_v12(conn):
     return added_total
 
 
+def ensure_page_layouts_v13(conn):
+    """v13：指标监控页补「BO 订单七天满足率趋势」组件，紧跟「新品拦截率趋势」下方。
+
+    公共与用户私有布局都补（私有布局优先展示，只改公共的话已定制过的用户看不到新图）。
+    按组件 id 判重，已存在则跳过，不覆盖用户已有排布。
+    """
+    if _page_layout_version(conn) >= 13:
+        return 0
+    ensure_page_dashboards(conn)
+    source = next((w for w in templates.PAGE_METRICS if w.get("id") == "pm-bo"), None)
+    if not source:
+        return 0
+    added = 0
+    for row in conn.execute(
+        "SELECT id, layout_json FROM dashboards WHERE page_key='metrics'"
+    ).fetchall():
+        try:
+            layout = json.loads(row["layout_json"] or "{}")
+        except ValueError:
+            continue
+        widgets = layout.get("widgets") or []
+        if not isinstance(widgets, list):
+            continue
+        if any(isinstance(w, dict) and w.get("id") == "pm-bo" for w in widgets):
+            continue
+        item = dict(source)
+        item["spec"] = dict(source.get("spec") or {})
+        anchor = next(
+            (w for w in widgets if isinstance(w, dict) and w.get("id") == "pm-new"),
+            None,
+        )
+        if anchor is not None:
+            item["y"] = int(anchor.get("y") or 0) + int(anchor.get("h") or 0)
+            shift = int(item.get("h") or 0)
+            for widget in widgets:
+                if isinstance(widget, dict) and int(widget.get("y") or 0) >= item["y"]:
+                    widget["y"] = int(widget.get("y") or 0) + shift
+        else:
+            bottom = max(
+                [int(w.get("y") or 0) + int(w.get("h") or 0) for w in widgets if isinstance(w, dict)]
+                or [0]
+            )
+            item["y"] = bottom
+        widgets.append(item)
+        layout["widgets"] = widgets
+        conn.execute(
+            "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
+            (json.dumps(layout, ensure_ascii=False), db.now_str(), row["id"]),
+        )
+        added += 1
+    db.set_meta(conn, "page_layout_version", "13")
+    return added
+
+
 NEW_PERMISSION_GRANTS = (
     ("action.labor.remark", "action.labor.adjust"),
     ("action.parts.import", "action.scan"),
