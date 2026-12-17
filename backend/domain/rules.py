@@ -479,7 +479,7 @@ def pending_lines(conn, biz_date, user_id=None, filters=None):
 
 
 def pending_detail(conn, biz_date, user_id=None, page=1, page_size=50, filters=None):
-    """待组波明细分页（空波次号且未关闭的行）。"""
+    """待组波明细分页（空波次号且未关闭的行），按 WMS 单号合并数量/行数/金额。"""
     page = max(1, int(page or 1))
     page_size = max(1, min(200, int(page_size or 50)))
     day_sql, day_params = day_lines_sql(conn, biz_date, user_id, filters)
@@ -494,20 +494,26 @@ def pending_detail(conn, biz_date, user_id=None, page=1, page_size=50, filters=N
         day_params,
     ).fetchone()
     total = summary["lines"] or 0
-    pages = max(1, (total + page_size - 1) // page_size) if total else 1
+    group_total = conn.execute(
+        "SELECT COUNT(*) AS n FROM (SELECT f.wms_no FROM (%s) f GROUP BY f.wms_no)" % where,
+        day_params,
+    ).fetchone()["n"] or 0
+    pages = max(1, (group_total + page_size - 1) // page_size) if group_total else 1
     if page > pages:
         page = pages
     rows = conn.execute(
-        "SELECT f.order_date, f.group_no, f.wms_no, f.dealer_short, f.route, f.zone, "
-        "f.doc_type, f.amount, f.qty, f.status, f.pick_time, f.check_time, f.out_time, "
-        "f.wave_no, f.wms_no AS line_ref "
-        "FROM (%s) f ORDER BY f.order_date, f.group_no, f.wms_no "
+        "SELECT f.wms_no, MAX(f.order_date) AS order_date, MAX(f.dealer_short) AS dealer_short, "
+        "MAX(f.route) AS route, MAX(f.zone) AS zone, MAX(f.doc_type) AS doc_type, "
+        "MAX(f.status) AS status, COUNT(*) AS line_count, SUM(f.qty) AS qty, "
+        "SUM(f.amount) AS amount, f.wms_no AS line_ref "
+        "FROM (%s) f GROUP BY f.wms_no ORDER BY SUM(f.amount) DESC, f.wms_no "
         "LIMIT ? OFFSET ?" % where,
         day_params + [page_size, (page - 1) * page_size],
     ).fetchall()
     return {
         "date": biz_date,
         "lines": total,
+        "wms_groups": group_total,
         "groups": summary["groups"] or 0,
         "amount": float(summary["amount"] or 0),
         "page": page,

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { api } from "../lib/api";
 import { money, num, pct } from "../lib/format";
@@ -15,6 +16,7 @@ import {
 } from "../lib/widget-appearance";
 import { BarChart, DonutChart, FunnelChart, LineChart } from "../components/charts";
 import { Empty, Loading } from "../components/ui";
+import { PendingDetailModal } from "./pending-detail";
 
 export interface LayoutWidget {
   id: string;
@@ -529,6 +531,7 @@ export function WidgetCard({
   /** 汇总页的周期上下文；其他页面为空。 */
   context?: WidgetContext;
 }) {
+  const [pendingDate, setPendingDate] = useState<string | null>(null);
   const { data, isLoading, error } = useQuery({
     queryKey: ["widget", widget.type, widget.id, date, mode, widget.spec, context],
     queryFn: () =>
@@ -549,6 +552,16 @@ export function WidgetCard({
   const palette = paletteFor(widget.spec);
   const showValues = widget.spec?.show_values !== false;
   const isKpi = widget.type === "kpi";
+  // 旧版 web/app.js:2848-2855：非大屏模式下，待组波行数/金额 KPI 可点击查看待组波明细。
+  const pendingClickable =
+    isKpi &&
+    !editable &&
+    data?.kind === "value" &&
+    (data.metric === "unregistered_lines" || data.metric === "unregistered_amount");
+  const openPendingDetail = () => {
+    if (typeof document !== "undefined" && document.body.classList.contains("screen-mode")) return;
+    setPendingDate(date);
+  };
   const hideHead = appearance?.hideHead === true;
   const chartFontSize = resolveChartFontSize(appearance, fontSize);
   const baseStyle = appearanceVars(appearance) as CSSProperties;
@@ -582,15 +595,38 @@ export function WidgetCard({
       "--w-value-size": `${resolveKpiValueSize(appearance, widget.h, rowHeight)}px`,
     } as CSSProperties;
     return (
-      <div
-        className={`widget ${appearanceClassName(appearance)} kpi${editable ? " dg-drag" : ""}`}
-        style={kpiStyle}
-        data-type="kpi"
-      >
-        {editable && <span className="widget-grip" aria-hidden="true" />}
-        {editable && actions ? <div className="widget-actions no-drag">{actions}</div> : null}
-        <div className="kpi-body">{body}</div>
-      </div>
+      <>
+        <div
+          className={`widget ${appearanceClassName(appearance)} kpi${editable ? " dg-drag" : ""}${
+            pendingClickable ? " kpi-clickable" : ""
+          }`}
+          style={kpiStyle}
+          data-type="kpi"
+          title={pendingClickable ? "点击查看待组波明细" : undefined}
+          role={pendingClickable ? "button" : undefined}
+          tabIndex={pendingClickable ? 0 : undefined}
+          onClick={pendingClickable ? openPendingDetail : undefined}
+          onKeyDown={
+            pendingClickable
+              ? (event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openPendingDetail();
+                  }
+                }
+              : undefined
+          }
+        >
+          {editable && <span className="widget-grip" aria-hidden="true" />}
+          {editable && actions ? <div className="widget-actions no-drag">{actions}</div> : null}
+          <div className="kpi-body">{body}</div>
+        </div>
+        {pendingDate &&
+          createPortal(
+            <PendingDetailModal date={pendingDate} onClose={() => setPendingDate(null)} />,
+            document.body,
+          )}
+      </>
     );
   }
 

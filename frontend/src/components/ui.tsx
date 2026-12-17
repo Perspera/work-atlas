@@ -341,6 +341,7 @@ export function Modal({
   footer,
   wide,
   xl,
+  bodyClassName,
   children,
 }: {
   title: string;
@@ -348,6 +349,7 @@ export function Modal({
   footer?: ReactNode;
   wide?: boolean;
   xl?: boolean;
+  bodyClassName?: string;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -410,7 +412,7 @@ export function Modal({
             ×
           </button>
         </div>
-        <div className="modal-body">{children}</div>
+        <div className={`modal-body${bodyClassName ? ` ${bodyClassName}` : ""}`}>{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
     </div>

@@ -1,4 +1,4 @@
-﻿
+
 :root {
   --primary: #141414;
   --primary-dark: #000000;
@@ -367,6 +367,11 @@ table.tbl td.note-strong { font-weight: 700; color: #101828; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; padding: 15px 18px; border-bottom: 1px solid var(--border); }
 .modal-title { font-size: var(--fs-lg); font-weight: 600; }
 .modal-body { padding: 16px 18px; overflow: auto; }
+/* 待组波明细：汇总行固定在表格上方，只让表格区域滚动，表头冻结。 */
+.modal-body.pending-detail-modal { display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+.pending-detail-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.pending-detail-summary { flex: 0 0 auto; margin-bottom: 8px; }
+.pending-detail-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
 .modal-close { border: 0; background: transparent; font-size: 20px; line-height: 1; color: var(--muted); cursor: pointer; padding: 2px 6px; border-radius: 6px; }
 .modal-close:hover { background: #f1f3f7; color: var(--text); }
@@ -654,7 +659,9 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
 
 .screen-mode .kpi-clickable { cursor: pointer; }
 .kpi-clickable { cursor: pointer; }
-.kpi-clickable .ch-kpi-num { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 4px; }
+.kpi-clickable .ch-kpi-num,
+.kpi-clickable .kpi-value { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 4px; }
+.kpi-clickable:hover .kpi-value { color: var(--primary); }
 
 
 .oa-data th, .oa-data td { white-space: nowrap; }
@@ -695,7 +702,6 @@ body.screen-mode .kpi-eta { font-size: var(--w-eta-size, 13px); }
   position: absolute; right: -3px; top: 0; width: 6px; height: 100%;
   cursor: col-resize; user-select: none; z-index: 3;
 }
-.tbl thead th { position: relative; }
 .tbl thead th[draggable="true"] { cursor: grab; }
 .tbl thead th[draggable="true"]:active { cursor: grabbing; }
 

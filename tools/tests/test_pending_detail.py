@@ -72,6 +72,35 @@ def main():
             and all((row["status"] or "") != "关闭" for row in closed_detail["rows"]),
             str(closed_detail["rows"]),
         )
+
+        # 同一 WMS 单号多行合并：行数/数量/金额求和，分页按合并后的 WMS 单计
+        for amount, qty in ((10.5, 1), (20.25, 2)):
+            conn.execute(
+                "INSERT INTO ship_lines(order_date, wave_no, wms_no, group_no, dealer_full, amount, qty) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (day, "", "TEST-WMS-MERGE", "TEST-GROUP-M", "测试经销商", amount, qty),
+            )
+        merged = rules.pending_detail(conn, day, None, page=1, page_size=50)
+        merge_row = next((row for row in merged["rows"] if row["wms_no"] == "TEST-WMS-MERGE"), None)
+        check(
+            "明细按 WMS 单号合并",
+            merged["lines"] == 3
+            and merged["wms_groups"] == 2
+            and len(merged["rows"]) == 2
+            and merge_row is not None
+            and merge_row["line_count"] == 2
+            and merge_row["qty"] == 3
+            and abs((merge_row["amount"] or 0) - 30.75) < 0.001
+            and "group_no" not in merge_row,
+            str(merged["rows"]),
+        )
+        paged = rules.pending_detail(conn, day, None, page=2, page_size=1)
+        check("合并后按 WMS 单分页", paged["pages"] == 2 and paged["page"] == 2, str(paged))
+        check(
+            "明细按金额倒序",
+            [row["wms_no"] for row in merged["rows"]] == ["TEST-WMS-1", "TEST-WMS-MERGE"],
+            str(merged["rows"]),
+        )
         print("")
         if FAILS:
             print("失败 %d 项：%s" % (len(FAILS), "、".join(FAILS)))
