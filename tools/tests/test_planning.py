@@ -416,6 +416,13 @@ class PlanningTest(unittest.TestCase):
         content, ctype, filename = export.run_export(self.conn, run["id"], "xlsx")
         self.assertGreater(len(content), 1000)
         self.assertIn("分仓调拨计划", filename)
+        wb = load_workbook(io.BytesIO(content))
+        self.assertEqual(wb.sheetnames, ["说明", "调拨建议"])
+        self.assertEqual(wb["说明"].max_row, 8)
+        self.assertEqual(wb["调拨建议"]["A1"].value, "零件编码")
+        self.assertEqual(wb["调拨建议"]["B1"].value, "零件名称")
+        self.assertEqual(wb["调拨建议"].column_dimensions["B"].width, 21)
+        wb.close()
         csv_bytes, _, _ = export.run_export(self.conn, run["id"], "csv")
         self.assertIn(b"P1", csv_bytes)
 
@@ -554,9 +561,11 @@ class PlanningTest(unittest.TestCase):
         self.conn.commit()
         data, _, _ = export.run_export(self.conn, run_id, "xlsx", split="warehouse")
         wb = load_workbook(io.BytesIO(data))
-        self.assertEqual(wb.sheetnames, ["华东分仓", "华南分仓"])
-        # 每个 sheet 前 9 行是说明(8)+表头(1)，其余为数据行。
-        data_rows = sum(ws.max_row for ws in wb.worksheets) - 9 * len(wb.worksheets)
+        self.assertEqual(wb.sheetnames, ["说明", "华东分仓", "华南分仓"])
+        # 说明 sheet 独立保存前 8 行；数据 sheet 第 1 行是表头，其余为数据行。
+        self.assertEqual(wb["说明"].max_row, 8)
+        self.assertEqual(wb["华东分仓"].column_dimensions["B"].width, 21)
+        data_rows = sum(wb[name].max_row - 1 for name in ("华东分仓", "华南分仓"))
         self.assertEqual(data_rows, export.scope_count(self.conn, run_id, scope="all"))
         wb.close()
 

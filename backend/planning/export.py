@@ -1,6 +1,6 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """计划建议的导出（XLSX/CSV）。"""
-from backend.exporting import csv_bytes, xlsx_bytes, xlsx_multi_sheet
+from backend.exporting import XLSX_FONT_NAME, csv_bytes, xlsx_bytes, xlsx_multi_sheet
 from backend.planning import engine
 from backend.planning.schema import summary_json
 
@@ -34,6 +34,31 @@ FIELDS = [
 
 #: 每列的小数位（None = 取整）。必须与前端 num() 的调用保持一致，否则宽度会算错。
 COLUMN_DECIMALS = {"an_amount": 2, "af_volume_total": 2}
+
+#: 导出 XLSX 时始终保留两位小数的字段（金额/体积/单价）；其余数值列只有出现小数时才显示两位。
+XLSX_FORCE_DECIMALS = frozenset({"an_amount", "af_volume_total", "ak_price", "ae_volume"})
+
+#: 导出 XLSX 时按文本处理、不套数值格式的字段。
+XLSX_TEXT_FIELDS = frozenset({
+    "part_code", "part_name", "ah_prev", "warehouse", "forecast_method",
+    "override_reason", "override_by_name", "override_at", "reason_code",
+})
+
+#: 导出列宽覆盖（字段 → Excel 列宽）；零件名称固定 21。
+XLSX_PART_NAME_WIDTH = 21
+
+
+def xlsx_column_formats(fields):
+    """导出列对应的 Excel 数值格式描述；None 表示文本列。"""
+    formats = []
+    for field in fields:
+        if field in XLSX_TEXT_FIELDS:
+            formats.append(None)
+        elif field in XLSX_FORCE_DECIMALS:
+            formats.append("0.00")
+        else:
+            formats.append("auto")
+    return formats
 
 #: 冻结列与操作列的固定宽（px）。最终调拨格子里还有改量差额与铅笔按钮，比纯数值宽。
 FIXED_WIDTH_PX = {"part_code": 120, "part_name": 140, "ab_final": 96, "menu": 40, "check": 32}
@@ -346,7 +371,12 @@ def run_export(conn, run_id, fmt="xlsx", only_suggest=False, scope="all",
     run, lines = _run_and_lines(conn, run_id, scope)
     spec = column_spec(run["period"])
     fields, header = _column_plan(content, spec)
+    formats = xlsx_column_formats(fields)
     summary = summary_json(run.get("summary_json"))
+    preamble = _preamble(run, summary, run["warehouse"])
+    width_overrides = {}
+    if "part_name" in fields:
+        width_overrides[fields.index("part_name") + 1] = XLSX_PART_NAME_WIDTH
     def build_rows(line_list):
         return [[line.get(field) for field in fields] for line in line_list]
 
@@ -360,18 +390,29 @@ def run_export(conn, run_id, fmt="xlsx", only_suggest=False, scope="all",
         return content_bytes, "text/csv; charset=utf-8", filename + ".csv"
 
     if split == "none":
-        sheets = [("调拨建议", build_rows(lines), header, _preamble(run, summary, run["warehouse"]))]
+        sheets = [
+            ("说明", [], None, preamble),
+            ("调拨建议", build_rows(lines), header, ()),
+        ]
     else:
         groups = {}
         fallback = run["warehouse"] or "全部"
         for line in lines:
             wh = (line.get("warehouse") or "").strip() or fallback
             groups.setdefault(wh, []).append(line)
-        sheets = [
-            (wh, build_rows(groups[wh]), header, _preamble(run, summary, wh))
-            for wh in sorted(groups)
-        ]
-    content_bytes = xlsx_multi_sheet(sheets)
+        sheets = [("说明", [], None, preamble)]
+        sheets.extend(
+            (wh, build_rows(groups[wh]), header, ()) for wh in sorted(groups)
+        )
+    content_bytes = xlsx_multi_sheet(
+        sheets,
+        formats=formats,
+        font_name=XLSX_FONT_NAME,
+        wrap_header=True,
+        header_height=36,
+        scan_all=True,
+        width_overrides=width_overrides,
+    )
     return content_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", filename + ".xlsx"
 
 
@@ -392,4 +433,3 @@ def no_transfer_export(conn):
     rows = [merged[code] for code in sorted(merged)]
     header = ["零件编码", "零件名称", "来源", "类型", "原因"]
     return xlsx_bytes("不做调拨清单", rows, header=header), "不做调拨清单.xlsx"
-

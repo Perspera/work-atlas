@@ -57,6 +57,36 @@ def main():
     ws2 = load_workbook(io.BytesIO(only_head)).active
     check("空数据时冻结在表头下一行", ws2.freeze_panes == "A2" and ws2.max_row == 1)
 
+    styled = exporting.xlsx_multi_sheet(
+        [("格式", [[1234, 1.2345, 0.0, 12, 2.5, "文本"]],
+          ["整数", "小数", "零", "金额", "自动", "文本"], [])],
+        formats=["auto", "auto", "auto", "0.00", "auto", None],
+        font_name=exporting.XLSX_FONT_NAME,
+        wrap_header=True,
+        header_height=36,
+        scan_all=True,
+        width_overrides={2: 21},
+    )
+    ws3 = load_workbook(io.BytesIO(styled)).active
+    check("多 sheet 导出表头换行且行高生效",
+          ws3["A1"].alignment.wrap_text is True and ws3.row_dimensions[1].height == 36)
+    check("多 sheet 导出全部字体为微软雅黑",
+          all(cell.font.name == exporting.XLSX_FONT_NAME
+              for row in ws3.iter_rows() for cell in row if cell.value is not None))
+    check("小数显示两位、整数保持整数格式",
+          ws3["A2"].number_format == "General"
+          and ws3["B2"].number_format == "0.00"
+          and ws3["C2"].number_format == "General"
+          and ws3["D2"].number_format == "0.00"
+          and ws3["E2"].number_format == "0.00")
+    widened = exporting.xlsx_multi_sheet(
+        [("宽度", [[1]] * 100 + [[12345678]], ["列"], [])],
+        formats=["auto"], scan_all=True,
+    )
+    ws4 = load_workbook(io.BytesIO(widened)).active
+    check("scan_all 用全部行计算列宽", ws4.column_dimensions["A"].width >= 10)
+    check("指定列宽覆盖生效", ws3.column_dimensions["B"].width == 21)
+
     if FAILS:
         print("\n失败 %d 项：%s" % (len(FAILS), "；".join(FAILS)))
         return 1
