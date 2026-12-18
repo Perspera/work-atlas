@@ -88,6 +88,8 @@ def compute_run(conn, run, config, progress=None):
     for branch in BRANCHES:
         parts |= set(fmap.get(branch) or {})
         parts |= {code for (wh, code) in orders["by_warehouse"] if wh == branch}
+        parts |= {code for (code, month), qty in sales[branch].items() if qty > 0}
+    parts |= set(cache["sub_by_new"])
     for code, by_wh in stock.items():
         if any(to_float(by_wh.get(wh)) > 0 for wh in BRANCHES + DCS):
             parts.add(code)

@@ -18,6 +18,9 @@ from backend.planning.common import zero_reason
 WEIGHTS = (1, 2, 3, 4, 5, 6)
 MONTHS = 6
 NATIONAL_MONTHS = 3
+#: 月度面板解析口径版本。改订单过滤/单据类型等会影响历史销量的规则时必须递增，
+#: 否则已有缓存会被 ensure_sales_panel 当成可用而不再重算历史文件。
+PANEL_VERSION = 3
 
 #: 当前分析表只有这 6 个仓；西北分仓按 A8 暂不进分析表。
 #: 与 schema.ANALYSIS_WAREHOUSES 同源，避免两处各写一份。
@@ -262,7 +265,7 @@ def ensure_sales_panel(conn, config, months, warehouse, progress=None):
         panel_version = 0
     have = _panel_months(conn, warehouse)
     through = db.get_meta(conn, "plan_sales_panel_through:%s" % warehouse) or ""
-    if panel_version >= 2 and through and str(max(months)) <= str(through):
+    if panel_version >= PANEL_VERSION and through and str(max(months)) <= str(through):
         return {"parsed": 0, "months": len(have), "through": through}
     root = sources.history_root(config)
     files = sources.all_history_files(config)
@@ -317,7 +320,7 @@ def ensure_sales_panel(conn, config, months, warehouse, progress=None):
     _progress(progress, 80, "已聚合 %d 个历史文件" % parsed)
     if max_month:
         db.set_meta(conn, "plan_sales_panel_through:%s" % warehouse, max_month)
-        db.set_meta(conn, "plan_panel_version", "2")
+        db.set_meta(conn, "plan_panel_version", str(PANEL_VERSION))
     return {"parsed": parsed, "files": len(files), "rows": total_rows, "through": max_month}
 
 

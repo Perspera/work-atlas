@@ -116,7 +116,7 @@ def create_run(conn, period, warehouse, user, note="", source_mode="new",
     if missing:
         raise ValueError("还缺源文件：%s；请先在“数据源”上传" % "、".join(missing))
     stamp = db.now_str()
-    formula_version = {"v1.0": "v1.1", "v1.5": "v1.5", "v2.0": "v2.0"}.get(plan_version, "v1.1")
+    formula_version = {"v1.0": "v1.2", "v1.5": "v1.5", "v2.0": "v2.0"}.get(plan_version, "v1.2")
     # 落库时就把策略键写实：留空的话 review_diff 按 strategy 找上批会漏，
     # 注册表也只能回退到 plan_version。
     from backend.planning import strategies

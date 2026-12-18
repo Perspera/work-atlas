@@ -140,6 +140,22 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(data["by_warehouse"][("华南分仓", "P1")], 14)
         self.assertEqual(data["month_all_orders"][("2026-11", "P1")], 2)
 
+    def test_orders_include_green_channel(self):
+        path = os.path.join(self.tmp.name, "green.xlsx")
+        _xlsx(
+            path, "null1",
+            ["一级仓库", "状态", "单据类型", "业务类型", "订单创建时间", "零件编码",
+             "零件名称", "数量", "订单号"],
+            [
+                ["华南分仓", "完成", "绿色通道订单", "备件", datetime(2026, 11, 10), "P1", "件1", 7, "G1"],
+                ["华南分仓", "完成", "绿通订单", "备件", datetime(2026, 11, 11), "P1", "件1", 3, "G2"],
+                ["华南分仓", "完成", "普通订单", "备件", datetime(2026, 11, 12), "P1", "件1", 4, "G3"],
+            ],
+        )
+        data = parsers.parse_orders(path)
+        self.assertEqual(data["kept"], 3)
+        self.assertEqual(data["by_warehouse"][("华南分仓", "P1")], 14)
+
     def test_asn_intransit(self):
         path = os.path.join(self.tmp.name, "a.xlsx")
         _xlsx(
@@ -276,6 +292,33 @@ class PlanningTest(unittest.TestCase):
             9,
         )
 
+    def test_sales_panel_version_bump_reparses_green_history(self):
+        root = os.path.join(self.tmp.name, "history")
+        os.makedirs(root)
+        _xlsx(
+            os.path.join(root, "订单池明细01.xlsx"), "null1",
+            ["一级仓库", "状态", "单据类型", "业务类型", "订单创建时间", "零件编码",
+             "零件名称", "数量", "订单号"],
+            [
+                ["华南分仓", "完成", "普通订单", "备件", datetime(2026, 11, 3), "P1", "件1", 10, "H1"],
+                ["华南分仓", "完成", "绿色通道订单", "备件", datetime(2026, 11, 4), "P1", "件1", 5, "H2"],
+            ],
+        )
+        db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        db.set_meta(self.conn, "plan_panel_version", "2")
+        months = ["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]
+        result = engine.ensure_sales_panel(
+            self.conn, {"plan_history_root": root}, months, "华南分仓", None
+        )
+        self.assertEqual(result["parsed"], 1)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT qty FROM plan_sales_month WHERE warehouse='华南分仓' AND month='2026-11' AND part_code='P1'"
+            ).fetchone()[0],
+            15,
+        )
+        self.assertEqual(db.get_meta(self.conn, "plan_panel_version"), str(engine.PANEL_VERSION))
+
     def test_engine_formula_and_review_state(self):
         self._make_inputs()
         engine.refresh_master(self.conn, self.paths["master"])
@@ -321,6 +364,7 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(line["ac_pack"], 3)  # 新口径优先调拨SNP
         self.assertEqual(line["aa_suggest"], 12)  # ROUNDUP(11/3)*3
         self.assertEqual(line["ab_final"], 12)
+        self.assertEqual(line["l_count"], 7)  # 6 个完整月 + 12 月订单
         self.assertEqual(line["i_order"], 14)
         self.assertEqual(line["ag_no_transfer"], 0)
         p2 = dict(self.conn.execute(
@@ -555,9 +599,11 @@ class PlanningTest(unittest.TestCase):
         self.assertEqual(line["j6_avg"], 10)
         self.assertEqual(line["current_est"], 15)  # 14*31/1=434，封顶 1.5*10=15
         self.assertEqual(line["j_avg"], 11)  # 0.8*10 + 0.2*15
-        self.assertEqual(line["y_std"], 20)
-        self.assertEqual(line["aa_suggest"], 15)
-        self.assertEqual(summary["suggest_qty"], 15)
+        self.assertEqual(line["l_count"], 7)  # 6 个完整月 + 12 月订单
+        # 标准库存按 J+M；无替代时 J=10 -> ROUNDUP(10*1.8)=18，不再用混合 L=11。
+        self.assertEqual(line["y_std"], 18)
+        self.assertEqual(line["aa_suggest"], 12)
+        self.assertEqual(summary["suggest_qty"], 12)
 
     def test_aj_counts_old_code_sales(self):
         self._make_inputs()
@@ -615,7 +661,62 @@ class PlanningTest(unittest.TestCase):
             "SELECT * FROM plan_line WHERE run_id=? AND part_code='P1'", (run["id"],)
         ).fetchone())
         self.assertEqual(line["aj_prev_count"], 4)
-        self.assertEqual(line["l_count"], 10)
+        # P1 自身有 6 个月销量 + 12 月订单；旧码 P0 有 12 月订单 + 3 个月销量。
+        self.assertEqual(line["l_count"], 11)
+        # M 取旧码 P0 的六月加权 J：5*(1+3+5)/21 = 15/7。
+        self.assertAlmostEqual(line["k_sub"], 15.0 / 7.0, places=6)
+        self.assertEqual(line["y_std"], 22)
+
+    def test_v1_adds_history_demand_and_replacement_new_codes(self):
+        self._make_inputs()
+        _xlsx(
+            self.paths["sub"], "替代编码",
+            ["零件编码", "替换零件编码(新)", "状态", "替代前编码月均销量", "替代前编码次数"],
+            [["P0", "P8", "生效", 0, 0]],
+        )
+        engine.refresh_master(self.conn, self.paths["master"])
+        engine.refresh_price(self.conn, self.paths["price"])
+        engine.refresh_substitution(self.conn, self.paths["sub"])
+        engine.refresh_no_transfer(self.conn, self.paths["supply"], self.paths["price"])
+        for month in ("2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"):
+            for code, qty in (("P9", 10), ("P0", 5)):
+                self.conn.execute(
+                    "INSERT INTO plan_sales_month(warehouse,month,part_code,qty,order_count,updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    ("华南分仓", month, code, qty, 1, db.now_str()),
+                )
+        db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
+        db.set_meta(self.conn, "plan_panel_version", str(engine.PANEL_VERSION))
+        self.conn.execute(
+            "INSERT INTO plan_param(key,scope_warehouse,value,updated_at) VALUES('demand_mode','','complete_months',?) "
+            "ON CONFLICT(scope_warehouse,key) DO UPDATE SET value='complete_months'",
+            (db.now_str(),),
+        )
+        self.conn.commit()
+        run = repo.create_run(self.conn, "2026-12", "华南分仓", self.user)
+        self.conn.execute("UPDATE plan_run SET status='computing' WHERE id=?", (run["id"],))
+        self.conn.commit()
+        engine.compute_run(
+            self.conn, repo.get_run(self.conn, run["id"]),
+            {"plan_history_root": self.tmp.name}, lambda p, m: None,
+        )
+        rows = {
+            row["part_code"]: dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM plan_line WHERE run_id=?", (run["id"],)
+            )
+        }
+        # P9 只在历史销量里有需求；P8 是替代关系的新编码；两者都要进入计算。
+        self.assertIn("P9", rows)
+        self.assertIn("P8", rows)
+        self.assertEqual(rows["P9"]["j6_avg"], 10)
+        self.assertEqual(rows["P9"]["l_count"], 6)
+        # P0 是被替代的旧码，但仍有历史需求，必须保留自己的计划行；
+        # 同时新码 P8 的 M 仍按旧码 P0 的六月加权计算。
+        self.assertIn("P0", rows)
+        self.assertEqual(rows["P0"]["j6_avg"], 5)
+        self.assertEqual(rows["P0"]["l_count"], 6)
+        self.assertAlmostEqual(rows["P8"]["k_sub"], 5, places=6)
 
     def test_v15_forecast_run(self):
         self._make_inputs()
@@ -901,7 +1002,7 @@ class PlanningTest(unittest.TestCase):
                 ("华南分仓", month, "P1", 10, 1, db.now_str()),
             )
         db.set_meta(self.conn, "plan_sales_panel_through:华南分仓", "2026-11")
-        db.set_meta(self.conn, "plan_panel_version", "2")
+        db.set_meta(self.conn, "plan_panel_version", str(engine.PANEL_VERSION))
         self.conn.commit()
         run = repo.create_run(self.conn, "2026-12", "华南分仓", self.user)
         self.conn.execute("UPDATE plan_run SET status='computing' WHERE id=?", (run["id"],))

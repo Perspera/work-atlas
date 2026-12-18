@@ -87,6 +87,8 @@ def compute_run(conn, run, config, progress=None):
     parts = stock_scope | set(asn) | set(fmap) | {
         code for (wh, code) in orders["by_warehouse"] if wh == warehouse
     }
+    parts |= set(cache["sub_by_new"])
+    parts |= {code for (code, month), qty in sales.items() if qty > 0}
     parts.discard("")
     if not parts:
         raise engine.PlanError("源文件没有可用零件")

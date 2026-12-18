@@ -57,6 +57,14 @@ def compute_run(conn, run, config, progress=None):
     parts = stock_scope | set(asn) | {
         code for (wh, code) in orders["by_warehouse"] if wh == warehouse
     }
+    # 有历史需求但当前无库存/在途/订单的编码也要进入计划；
+    # 替代关系里的新编码同样自动进入计算，避免新编码因不在源文件而漏算。
+    # 已被替代的旧编码只要仍有历史需求，也要保留自己的计划行（手工模板同样保留），
+    # 不能因为它是旧编码就把它从计算集合中剔除。
+    new_codes = set(cache["sub_by_new"])
+    demand_codes = {code for (code, month), qty in sales.items() if qty > 0}
+    parts |= demand_codes
+    parts |= new_codes
     parts.discard("")
     if not parts:
         raise PlanError("源文件没有可用零件")
@@ -129,7 +137,12 @@ def compute_run(conn, run, config, progress=None):
         h = m[-1] if m else 0.0
         weighted = sum(value * weight for value, weight in zip(m, WEIGHTS))
         j6 = weighted / sum(WEIGHTS) if weighted else 0.0
-        k = float(sub.get("monthly_avg") or 0)
+        old = sub.get("old_code") or ""
+        # 替代前月均 M 取旧编码的六月加权 J，不能用替换表里的
+        # “替代前编码月均销量”列（当前导出该列恒为 0）。
+        old_m = [float(sales.get((old, month), 0) or 0) for month in months] if old else []
+        old_weighted = sum(value * weight for value, weight in zip(old_m, WEIGHTS))
+        k = old_weighted / sum(WEIGHTS) if old_weighted else 0.0
         i_order = float(orders["by_warehouse"].get((warehouse, code), 0) or 0)
 
         current_est = 0.0
@@ -144,15 +157,22 @@ def compute_run(conn, run, config, progress=None):
                     quality["current_capped"] += 1
         j = (1.0 - demand_beta) * j6 + demand_beta * current_est
 
-        old = sub.get("old_code") or ""
-        # 模板 AJ 是旧编码在“当前订单 + 6 个月销量”7 列里的 COUNTIFS 计数；
-        # plan_substitution.purchase_count 在当前源里恒为 0，不能再用。
-        aj = (1 if old and orders["by_warehouse"].get((warehouse, old), 0) > 0 else 0)
+        # 模板 AJ 是旧编码在“当前订单 + 6 个月销量”7 列里的 COUNTIFS 计数。
+        # 当前订单只看计划期月份，避免订单池同时带上一篇月份时重复计入。
+        old_period_qty = (
+            float(orders["month_warehouse"].get((period, warehouse, old), 0) or 0)
+            if old else 0.0
+        )
+        aj = 1 if old_period_qty > 0 else 0
         if old:
             aj += sum(1 for month in months if sales.get((old, month), 0) > 0)
             if aj == 0:
                 quality["old_code_missing"].append(old)
-        l_count = sum(1 for value in m if value > 0) + aj
+        period_qty = float(
+            orders["month_warehouse"].get((period, warehouse, code), 0) or 0
+        )
+        # 近 7 月采购次数 N：本编码 6 个完整月 + 本编码计划期当月 + 旧编码 7 个月。
+        l_count = sum(1 for value in m if value > 0) + (1 if period_qty > 0 else 0) + aj
         nat_qty = sum(national.get((code, month), 0) for month in nat_months)
         nat_count = sum(national_count.get((code, month), 0) for month in nat_months)
         stock_row = stock.get(code) or {}
@@ -166,15 +186,16 @@ def compute_run(conn, run, config, progress=None):
         v = 0.0
         w = 0.0
 
-        target_base = max(j + k, h)
+        # 标准库存按 J + M 计算：J 为六月加权，M 为旧编码六月加权。
+        target_base = max(j6 + k, h)
         if target_base >= 3:
             y = round_up(target_base * 1.8)
-        elif (j + k) >= 0.5:
-            y = round_up((j + k) * 1.6)
+        elif (j6 + k) >= 0.5:
+            y = round_up((j6 + k) * 1.6)
         else:
-            y = round_up((j + k) * 0.8)
+            y = round_up((j6 + k) * 0.8)
         x = (q + u) / target_base if target_base > 0 else 0.0
-        z = j * 1.5
+        z = j6 * 1.5
         ac = _pack(item, pack_mode)
         if not item:
             quality["missing_master"].append(code)
@@ -188,7 +209,9 @@ def compute_run(conn, run, config, progress=None):
             quality["negative_stock"] += 1
 
         gap = y - q - u - v + w
-        if l_count < 2 or ag or ak == 0 or (m[-2] + m[-1] if len(m) >= 2 else 0) == 0:
+        # 模板用 H+I：最近完整月 + 计划期当月需求。
+        no_demand = (h + period_qty) == 0
+        if l_count < 2 or ag or ak == 0 or no_demand:
             aa = 0.0
         else:
             aa = 0.0 if gap <= 0 else ceil_div(gap, ac)
@@ -198,7 +221,7 @@ def compute_run(conn, run, config, progress=None):
             low_freq=l_count < 2,
             no_price=ak == 0,
             # V1 用 == 0，与 V1.5/V2 的 <= 0 语义不同，留在调用方
-            no_demand=(m[-2] + m[-1] if len(m) >= 2 else 0) == 0,
+            no_demand=no_demand,
             # V1 没有预测
             no_forecast=False,
             stock_cover=gap <= 0,
@@ -213,7 +236,7 @@ def compute_run(conn, run, config, progress=None):
         old_stock = stock.get(old) or {}
         ai = float(old_stock.get("华南分仓", 0) or 0) + float(asn.get(old, 0) or 0) if old else 0.0
         al = round_up(y - q)
-        am = j + k
+        am = j6 + k
         an = ak * ab / 10000.0
         j6_total += j6
         current_est_total += current_est
@@ -282,7 +305,7 @@ def compute_run(conn, run, config, progress=None):
     if old_missing:
         quality_rows.append((
             run_id, "old_code_missing", "warn", "替代前编码销量缺失",
-            "以下旧编码既无当月订单也无 6-11 月销量，AJ 按 0 计",
+            "以下旧编码既无当月订单也无 6-11 月销量，M 与 AJ 按 0 计",
             len(old_missing), json.dumps(old_missing[:500], ensure_ascii=False),
         ))
 
@@ -302,7 +325,8 @@ def compute_run(conn, run, config, progress=None):
         "observed_days": observed_days,
         "days_in_month": days_in_month,
         "current_cap_ratio": cap_ratio,
-        "formula_version": "v1.1",
+        "formula_version": "v1.2",
+        "base_mode": "j6_plus_prev_j6",
         "j6_total": round(j6_total, 2),
         "current_est_total": round(current_est_total, 2),
         "history_files": panel.get("files", 0),
