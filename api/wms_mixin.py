@@ -53,6 +53,8 @@ class WmsMixin:
 
     def api_wms_download_run(self, _match, _query):
         self.require("action.scan")
+        if ingest.legacy_wms_blocked(self.conn):
+            raise ApiError(409, "旧 WMS 自动下载已停用：WMWHSE1 已有 DM 权威数据，请改用 DM 同步取数")
         body = self.read_json()
         date = (body.get("date") or "").strip()
         task_id = (body.get("taskId") or "").strip()
@@ -85,6 +87,8 @@ class WmsMixin:
         action = str(body.get("action") or "").strip()
         if action not in ("install", "remove"):
             raise ApiError(400, "定时任务只支持 install / remove")
+        if action == "install" and ingest.legacy_wms_blocked(self.conn):
+            raise ApiError(409, "旧 WMS 自动下载已停用：WMWHSE1 已有 DM 权威数据，不能重新安装旧定时任务")
         try:
             status = wms_manage.apply_schedule(action)
             db.audit(self.conn, self.user, self.client_ip(), "wms.schedule", "WMS自动下载",

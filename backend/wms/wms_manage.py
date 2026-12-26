@@ -12,6 +12,7 @@ import csv
 from datetime import datetime, timedelta
 
 from backend import paths
+from backend.collect import ingest as legacy_ingest
 from backend.wms import ingest_token
 
 BASE_DIR = paths.BASE_DIR
@@ -922,6 +923,7 @@ def state(conn, tail=200):
         "lastSummary": summary,
         "latest": latest_delivery(conn),
         "logs": logs(tail),
+        "legacyBlocked": bool(legacy_ingest.legacy_wms_blocked(conn)),
     }
 
 

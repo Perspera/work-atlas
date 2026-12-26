@@ -100,6 +100,7 @@ export interface WmsState {
   lastSummary?: string | null;
   latest?: { file?: { name?: string; rows?: number; imported_at?: string } } | null;
   logs?: { run?: string } | null;
+  legacyBlocked?: boolean;
 }
 
 export const DATE_MODES: [string, string][] = [

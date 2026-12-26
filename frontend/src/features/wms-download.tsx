@@ -411,6 +411,13 @@ export default function WmsPanel() {
         {state.error && <Empty text={(state.error as Error).message} />}
         {data && form && (
           <>
+            {data.legacyBlocked && (
+              <div className="small" style={{ marginBottom: 10, padding: "8px 10px", borderRadius: 6,
+                background: "rgba(180, 83, 9, 0.10)", border: "1px solid rgba(180, 83, 9, 0.35)" }}>
+                旧 WMS 自动下载已停用：WMWHSE1 已有 DM 权威数据，旧文件导入会被跳过，也不再允许重新安装或立即运行旧下载任务。
+                请移除全部旧任务，改用 DM 同步取数。
+              </div>
+            )}
             {!localHost && (
               <div className="small muted" style={{ marginBottom: 10 }}>
                 当前是线上服务器（Linux）：WMS 下载只能在装了 aTrust 的 Windows 下载机上执行，这里只能查看状态、
