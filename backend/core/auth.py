@@ -270,44 +270,6 @@ def require(user_perms, *codes):
     return any(has(user_perms, c) for c in codes)
 
 
-# ---------------------------------------------------------------- 数据范围
-def scope_rows(conn, user_id):
-    """返回该用户（自身+所属组）的数据范围行。空列表=不限。"""
-    rows = []
-    for row in conn.execute(
-        "SELECT ds.dim, ds.values_json FROM data_scopes ds "
-        "JOIN group_members gm ON gm.group_id = ds.owner_id "
-        "WHERE ds.owner_type='group' AND gm.user_id=?",
-        (user_id,),
-    ):
-        rows.append((row["dim"], row["values_json"]))
-    for row in conn.execute(
-        "SELECT dim, values_json FROM data_scopes WHERE owner_type='user' AND owner_id=?",
-        (user_id,),
-    ):
-        rows.append((row["dim"], row["values_json"]))
-    return rows
-
-
-def scope_summary(conn, user_id):
-    """给前端展示用的数据范围描述。"""
-    result = {}
-    for dim, values_json in scope_rows(conn, user_id):
-        try:
-            import json
-
-            values = json.loads(values_json)
-        except Exception:
-            values = []
-        if not values:
-            continue
-        result.setdefault(dim, [])
-        for v in values:
-            if v not in result[dim]:
-                result[dim].append(v)
-    return result
-
-
 def is_admin(conn, user_id):
     return "action.users.manage" in effective_permissions(conn, user_id)
 

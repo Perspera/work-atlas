@@ -3,7 +3,7 @@
 
 做法同 test_screen_api.py：sqlite backup 复制库到 .scratch/，改写 backend.paths，
 本进程内起 127.0.0.1 临时实例，走 HTTP 校验
-GET /api/parts、POST /api/parts/import（上传 xlsx）、GET /api/parts/import/status。
+GET /api/parts、POST /api/parts/import（上传 xlsx）。
 """
 import io
 import json
@@ -188,11 +188,12 @@ def main():
     state = body.get("status") or {}
     deadline = time.time() + 90
     while time.time() < deadline:
-        st, payload = call("GET", "/api/parts/import/status")
+        # 已移除独立的 /api/parts/import/status，改为轮询 /api/parts 的 import 字段
+        st, payload = call("GET", "/api/parts")
         if st != 200:
             check("轮询状态接口 200", False, st)
             break
-        state = payload.get("status") or payload
+        state = payload.get("import") or {}
         if state.get("state") in ("done", "error"):
             break
         time.sleep(0.5)

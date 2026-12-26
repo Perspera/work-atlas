@@ -266,7 +266,6 @@ class AdminMixin:
             raise ApiError(404, "组不存在")
         self.conn.execute("DELETE FROM group_members WHERE group_id=?", (gid,))
         self.conn.execute("DELETE FROM group_permissions WHERE group_id=?", (gid,))
-        self.conn.execute("DELETE FROM data_scopes WHERE owner_type='group' AND owner_id=?", (gid,))
         self.conn.execute("DELETE FROM groups WHERE id=?", (gid,))
         db.audit(self.conn, self.user, self.client_ip(), "group.delete", row["name"], "")
         self.json_out({"ok": True})
@@ -281,7 +280,6 @@ class AdminMixin:
                 ],
                 "presets": {role: sorted(codes) for role, codes in perms.PRESETS.items()},
                 "roles": perms.ROLE_TITLES,
-                "scope_dims": perms.SCOPE_DIMS,
                 "groups": self._groups_payload(),
                 "users": [
                     {
@@ -302,7 +300,6 @@ class AdminMixin:
                                 (r["id"],),
                             )
                         ],
-                        "scopes": auth.scope_summary(self.conn, r["id"]),
                     }
                     for r in self.conn.execute("SELECT * FROM users ORDER BY id")
                 ],
@@ -325,47 +322,6 @@ class AdminMixin:
                     "INSERT INTO group_permissions(group_id, perm_code, effect) VALUES(?,?,'deny')", (gid, code)
                 )
         db.audit(self.conn, self.user, self.client_ip(), "perm.group", str(gid), json.dumps(body, ensure_ascii=False))
-        self.json_out({"ok": True})
-
-    def api_permission_user(self, match, _query):
-        self.require("action.users.manage")
-        uid = int(match.group(1))
-        body = self.read_json()
-        self.conn.execute("DELETE FROM user_permissions WHERE user_id=?", (uid,))
-        for code in body.get("allow") or []:
-            if code in perms.PERM_CODES:
-                self.conn.execute(
-                    "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'allow')", (uid, code)
-                )
-        for code in body.get("deny") or []:
-            if code in perms.PERM_CODES:
-                self.conn.execute(
-                    "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'deny')", (uid, code)
-                )
-        db.audit(self.conn, self.user, self.client_ip(), "perm.user", str(uid), json.dumps(body, ensure_ascii=False))
-        self.json_out({"ok": True})
-
-    def api_scope_save(self, match, _query):
-        self.require("action.users.manage")
-        owner_type = match.group(1)
-        owner_id = int(match.group(2))
-        body = self.read_json()
-        scopes = body.get("scopes") or {}
-        self.conn.execute(
-            "DELETE FROM data_scopes WHERE owner_type=? AND owner_id=?", (owner_type, owner_id)
-        )
-        for dim, values in scopes.items():
-            if dim not in perms.SCOPE_DIMS:
-                continue
-            values = [str(v) for v in (values or []) if str(v).strip()]
-            if not values:
-                continue
-            self.conn.execute(
-                "INSERT INTO data_scopes(owner_type, owner_id, dim, values_json) VALUES(?,?,?,?)",
-                (owner_type, owner_id, dim, json.dumps(values, ensure_ascii=False)),
-            )
-        db.audit(self.conn, self.user, self.client_ip(), "scope.save", "%s:%s" % (owner_type, owner_id),
-                 json.dumps(scopes, ensure_ascii=False))
         self.json_out({"ok": True})
 
     def api_audit(self, _match, query):
@@ -415,15 +371,6 @@ class AdminMixin:
                     "SELECT perm_code FROM group_permissions WHERE group_id=? AND effect='deny'", (g["id"],)
                 )
             ]
-            scopes = {}
-            for r in self.conn.execute(
-                "SELECT dim, values_json FROM data_scopes WHERE owner_type='group' AND owner_id=?",
-                (g["id"],),
-            ):
-                try:
-                    scopes[r["dim"]] = json.loads(r["values_json"])
-                except Exception:
-                    pass
             result.append(
                 {
                     "id": g["id"],
@@ -432,7 +379,6 @@ class AdminMixin:
                     "members": members,
                     "allow": allow,
                     "deny": deny,
-                    "scopes": scopes,
                 }
             )
         return result

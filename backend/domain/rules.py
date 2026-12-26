@@ -7,7 +7,6 @@
 import json
 from datetime import date, datetime, timedelta
 
-from backend.core import auth
 from backend.core import cache
 from backend.core import db
 
@@ -144,22 +143,6 @@ def zone_display(code, mapping=None):
 
 
 # ---------------------------------------------------------------- 基础
-def _scope_map(conn, user_id):
-    """把用户（自身+组）的数据范围合并成 {dim: set(values)}。"""
-    merged = {}
-    if user_id is None:
-        return merged
-    for dim, values_json in auth.scope_rows(conn, user_id):
-        try:
-            values = json.loads(values_json)
-        except Exception:
-            values = []
-        if not isinstance(values, list) or not values:
-            continue
-        merged.setdefault(dim, set()).update(str(v) for v in values)
-    return merged
-
-
 def filter_values(raw):
     """把逗号分隔的筛选值拆成列表；单值返回原字符串（保持模糊匹配语义）。"""
     text = (raw or [""])[0] if isinstance(raw, list) else (raw or "")
@@ -214,30 +197,13 @@ def _in_clause(column, values, params):
 
 
 def _scope_conds(conn, user_id, filters, params, include_excluded=False):
-    """数据范围 + 组件筛选条件（供"已登记口径"和"当日全量口径"共用）。"""
+    """组件筛选条件（供"已登记口径"和"当日全量口径"共用）。
+
+    原 data_scopes 行级数据范围已下线（R5，2026-12-26）；user_id 参数保留以兼容调用点。
+    """
     conds = []
-    scopes = _scope_map(conn, user_id)
     if not include_excluded:
         conds.append("COALESCE(f.include_flag, 1) = 1")
-
-    waves_owned = "own" in scopes.get("waves", set())
-    explicit_waves = sorted(v for v in scopes.get("waves", set()) if v != "own")
-
-    for dim in ("region", "route", "zone", "doc_type"):
-        if dim in scopes:
-            conds.append(_in_clause("f." + dim, sorted(scopes[dim]), params))
-
-    wave_conds = []
-    if waves_owned:
-        wave_conds.append(
-            "f.wave_no IN (SELECT wave_no FROM wave_registry "
-            "WHERE deleted_at IS NULL AND created_by = ?)"
-        )
-        params.append(user_id)
-    if explicit_waves:
-        wave_conds.append(_in_clause("f.wave_no", explicit_waves, params))
-    if wave_conds:
-        conds.append("(" + " OR ".join(wave_conds) + ")")
 
     for dim, value in (filters or {}).items():
         if dim not in FILTERABLE:

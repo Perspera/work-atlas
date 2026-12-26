@@ -24,7 +24,6 @@ interface GroupRow {
   members: number[];
   allow: string[];
   deny: string[];
-  scopes: Record<string, string[]>;
 }
 
 interface UserRow {
@@ -59,14 +58,12 @@ interface PermUser {
   username: string;
   allow: string[];
   deny: string[];
-  scopes: Record<string, string[]>;
 }
 
 interface PermissionsData {
   permissions: PermDef[];
   groups: GroupRow[];
   users: PermUser[];
-  scope_dims: Record<string, string>;
   presets: Record<string, string[]>;
   roles: Record<string, string>;
 }
@@ -91,18 +88,9 @@ const TABS = [
   { key: "users", label: "用户" },
   { key: "groups", label: "用户组" },
   { key: "permissions", label: "权限矩阵" },
-  { key: "scopes", label: "数据范围" },
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
-
-const SCOPE_DIMS = [
-  { key: "region", label: "区域" },
-  { key: "route", label: "承运商/线路" },
-  { key: "zone", label: "库区" },
-  { key: "doc_type", label: "单据类型" },
-  { key: "waves", label: "波次(own=本人)" },
-] as const;
 
 function randomPassword() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
@@ -760,118 +748,6 @@ function GroupPermissionModal({
   );
 }
 
-interface ScopeOwner {
-  type: "user" | "group";
-  id: number;
-  label: string;
-  scopes: Record<string, string[]>;
-}
-
-function scopeDraft(owner?: ScopeOwner): Record<string, string> {
-  const draft: Record<string, string> = {};
-  SCOPE_DIMS.forEach((dim) => {
-    draft[dim.key] = (owner?.scopes?.[dim.key] || []).join(",");
-  });
-  return draft;
-}
-
-function ScopesPanel({
-  users,
-  groups,
-  onSaved,
-}: {
-  users: PermUser[];
-  groups: GroupRow[];
-  onSaved: () => void;
-}) {
-  const toast = useApp((state) => state.toast);
-  const owners: ScopeOwner[] = [
-    ...users.map((user) => ({
-      type: "user" as const,
-      id: user.id,
-      label: `用户：${user.display_name}`,
-      scopes: user.scopes || {},
-    })),
-    ...groups.map((group) => ({
-      type: "group" as const,
-      id: group.id,
-      label: `用户组：${group.name}`,
-      scopes: group.scopes || {},
-    })),
-  ];
-  const [ownerKey, setOwnerKey] = useState(() => (owners[0] ? `${owners[0].type}:${owners[0].id}` : ""));
-  const [draft, setDraft] = useState<Record<string, string>>(() => scopeDraft(owners[0]));
-  const [busy, setBusy] = useState(false);
-  const current = owners.find((owner) => `${owner.type}:${owner.id}` === ownerKey);
-
-  const save = async () => {
-    if (!current) return;
-    setBusy(true);
-    const scopes: Record<string, string[]> = {};
-    SCOPE_DIMS.forEach((dim) => {
-      const values = (draft[dim.key] || "").trim().split(/[,，\s]+/).filter(Boolean);
-      if (values.length) scopes[dim.key] = values;
-    });
-    try {
-      await api(`/api/scopes/${current.type}/${current.id}`, { method: "PUT", body: { scopes } });
-      toast("数据范围已保存", "ok");
-      onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (!owners.length) {
-    return (
-      <Panel title="数据范围（行级过滤）">
-        <Empty text="还没有用户或用户组" />
-      </Panel>
-    );
-  }
-
-  return (
-    <Panel title="数据范围（行级过滤）">
-      <div className="field" style={{ maxWidth: 420 }}>
-        <label>选择用户或用户组</label>
-        <select
-          className="select"
-          value={ownerKey}
-          onChange={(event) => {
-            const next = event.target.value;
-            setOwnerKey(next);
-            setDraft(scopeDraft(owners.find((owner) => `${owner.type}:${owner.id}` === next)));
-          }}
-        >
-          {owners.map((owner) => (
-            <option key={`${owner.type}:${owner.id}`} value={`${owner.type}:${owner.id}`}>
-              {owner.label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="grid cols-2">
-        {SCOPE_DIMS.map((dim) => (
-          <div key={dim.key} className="field">
-            <label>{dim.label}</label>
-            <input
-              className="input"
-              value={draft[dim.key] || ""}
-              placeholder="多个用逗号分隔，留空不限"
-              onChange={(event) => setDraft((prev) => ({ ...prev, [dim.key]: event.target.value }))}
-            />
-          </div>
-        ))}
-      </div>
-      <div className="small muted">多个来源取并集；留空表示不限。填「own」表示只看本人登记的波次。</div>
-      <div style={{ marginTop: 12 }}>
-        <button className="btn btn-primary" disabled={busy} onClick={save}>保存数据范围</button>
-      </div>
-    </Panel>
-  );
-}
-
 function csvCell(value: unknown) {
   let text = String(value ?? "");
   if (/^[=+\-@]/.test(text)) text = `'${text}`;
@@ -1328,18 +1204,6 @@ export default function AdminPage() {
     );
   };
 
-  const renderScopes = () => {
-    if (permsQuery.isLoading) return <Loading />;
-    if (permsQuery.error) return <Empty text={(permsQuery.error as Error).message} />;
-    return (
-      <ScopesPanel
-        users={permsQuery.data?.users || []}
-        groups={permsQuery.data?.groups || []}
-        onSaved={() => void permsQuery.refetch()}
-      />
-    );
-  };
-
   return (
     <>
       <PageHead title="用户与权限">
@@ -1347,22 +1211,19 @@ export default function AdminPage() {
       </PageHead>
 
       {(permsQuery.data || usersQuery.data || groupsQuery.data) && (
-        <KpiBand cols={4}>
+        <KpiBand cols={3}>
           <Kpi label="用户" value={num(users.length)} unit="个"
             sub={`启用 ${num(users.filter((item) => item.status === "active").length)} · 待改密 ${num(users.filter((item) => item.must_change_pwd).length)}`} />
           <Kpi label="用户组" value={num(groups.length)} unit="个"
             sub={groups.map((item) => item.name).join(" / ") || "—"} />
           <Kpi label="权限项" value={num(perms.length)} unit="项"
             sub={`页面 ${num(perms.filter((item) => item.group === "页面").length)} / 组件 ${num(perms.filter((item) => item.group === "组件").length)} / 动作 ${num(perms.filter((item) => item.group === "动作").length)} / 字段数据 ${num(perms.filter((item) => item.group === "字段" || item.group === "数据").length)}`} />
-          <Kpi label="数据范围" value={num(Object.keys(permsQuery.data?.scope_dims || {}).length)} unit="维"
-            sub={Object.values(permsQuery.data?.scope_dims || {}).join(" / ") || "—"} />
         </KpiBand>
       )}
 
       {tab === "users" && renderUsers()}
       {tab === "groups" && renderGroups()}
       {tab === "permissions" && renderPermissions()}
-      {tab === "scopes" && renderScopes()}
 
       {editingUser && (
         <UserModal

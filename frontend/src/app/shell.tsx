@@ -602,12 +602,6 @@ export function Shell() {
         <div className="menu" onClick={(event) => event.stopPropagation()}>
           <div style={{ padding: "6px 10px 8px", color: "#7b8794", fontSize: 12 }}>
             {me?.user?.display_name || ""}
-            {me?.scopes && Object.keys(me.scopes).length > 0 && (
-              <>
-                <br />
-                数据范围：{JSON.stringify(me.scopes)}
-              </>
-            )}
           </div>
           <div className="sep" />
           <button

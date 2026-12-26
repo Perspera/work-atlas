@@ -64,16 +64,12 @@ PERMISSIONS = [
     ("action.plan.override", "动作", "调整计划数量", "修改建议/最终调拨数量"),
     ("action.plan.params", "动作", "维护计划参数", "修改服务水平/成本等参数"),
     ("action.plan.no_transfer", "动作", "维护不做调拨清单", "手工增删不做调拨件"),
-    ("action.plan.ml_train", "动作", "训练预测模型", "调用 ML 环境训练 LightGBM 模型"),
-    ("action.users.manage", "动作", "管理用户与权限", "建用户/组、分配权限与数据范围"),
+    ("action.users.manage", "动作", "管理用户与权限", "建用户/组、分配权限"),
     ("action.users.resetpwd", "动作", "重置他人密码", "给用户重置为临时密码"),
     ("action.audit.view", "动作", "查看审计日志", "查询操作记录"),
 
     # 字段与数据
     ("field.amount", "字段", "查看金额", "金额（元/万元）相关指标"),
-    ("field.dealer_full", "字段", "查看经销商全称", "经销商完整名称"),
-    ("field.part_cost", "字段", "查看备件单价", "备件单价类字段"),
-    ("data.unmapped", "数据", "查看未映射数据", "未映射经销商/未匹配运输单"),
 ]
 
 PERM_CODES = [p[0] for p in PERMISSIONS]
@@ -123,15 +119,6 @@ PRESETS = {
 }
 
 ROLE_TITLES = {"admin": "管理员", "editor": "登记员", "viewer": "只读"}
-
-# 数据范围维度（行级过滤）
-SCOPE_DIMS = {
-    "region": "区域",
-    "route": "承运商/线路",
-    "zone": "库区",
-    "doc_type": "单据类型",
-    "waves": "波次（own=仅本人登记）",
-}
 
 # 维度 -> 事实表列（后端白名单，禁止拼接任意列名）
 DIMENSIONS = {

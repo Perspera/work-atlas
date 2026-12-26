@@ -72,53 +72,6 @@ class ArchiveMixin:
         self.require("page.orders")
         self.json_out({"rows": archive.list_dates(self.conn)})
 
-    def api_archive_list(self, _match, _query):
-        """数据源页：订单组归档 + 人效归档清单。"""
-        self.require("page.sources")
-        self.json_out(
-            {
-                "orders": archive.list_dates(self.conn),
-                "labor": rules.labor_archive_dates(self.conn),
-                "last_archive_scan": db.get_meta(self.conn, "last_archive_scan"),
-                "auto_enabled": True,
-            }
-        )
-
-    def api_archive_view(self, _match, query):
-        """查看某日归档明细（订单组台账 / 人效）。"""
-        self.require("page.sources")
-        kind = (query.get("type") or ["orders"])[0]
-        date = (query.get("date") or [""])[0].strip()
-        if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
-            raise ApiError(400, "日期格式不正确")
-        if kind == "labor":
-            stats = rules.labor_archive_stats(self.conn, date, apply_roster=False)
-            self.json_out(
-                {
-                    "type": "labor",
-                    "date": date,
-                    "rows": stats["rows"],
-                    "totals": stats["totals"],
-                    "archived_at": stats.get("archived_at"),
-                    "raw": rules.labor_archive_get(self.conn, date),
-                }
-            )
-            return
-        data = rules.order_groups(
-            self.conn, date, self.user["id"], self.with_amount(),
-            mode="archive", included="all", page=1, size=1000,
-        )
-        self.json_out(
-            {
-                "type": "orders",
-                "date": date,
-                "rows": data["rows"],
-                "total": data.get("total"),
-                "summary": data.get("summary"),
-                "archived_at": data.get("archived_at"),
-            }
-        )
-
     def api_outbound_archive_dates(self, _match, _query):
         self.require("page.outbound")
         self.json_out({"rows": _outbound_dates(self.conn)})

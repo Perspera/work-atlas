@@ -694,7 +694,6 @@ class DataMixin:
             "AND NOT EXISTS (SELECT 1 FROM part_master p WHERE p.sku = TRIM(i.part_code)) "
             "GROUP BY sku ORDER BY lines DESC LIMIT 20"
         ).fetchall()
-        price_visible = "field.part_cost" in self.perms
         self.json_out({
             "ok": True,
             "total_skus": total,
@@ -708,57 +707,34 @@ class DataMixin:
                 {"sku": r["sku"], "lines": r["lines"]} for r in unmatched_rows
             ],
             "import": dict(PART_IMPORT_STATE),
-            "price_visible": price_visible,
         })
 
-    def api_parts_import(self, _match, query):
-        """导入备件主数据：?scan=1 读源目录最新「备件主数据*.xlsx」，否则用请求体上传的 xlsx。
+    def api_parts_import(self, _match, _query):
+        """导入备件主数据（调拨价）：只接受请求体上传的 xlsx 文件。
 
-        解析耗时 1~2 分钟，放到后台线程，立刻返回 started，前端轮询 /api/parts/import/status。
+        解析耗时 1~2 分钟，放到后台线程，立刻返回 started；进度由 GET /api/parts 的 import 字段返回。
+        历史「从数据源目录（Z 盘）自动找最新主数据」入口已下线，统一走页面上传文件。
         """
         self.require("action.parts.import")
-        scan = (query.get("scan") or ["0"])[0] == "1"
-        raw = b""
-        if not scan:
-            raw = self.read_body(limit=256 * 1024 * 1024)
-            if raw[:1] == b"{":
-                try:
-                    body = json.loads(raw.decode("utf-8"))
-                except Exception:  # noqa: BLE001
-                    body = {}
-                if isinstance(body, dict) and body.get("scan"):
-                    scan = True
-                    raw = b""
+        raw = self.read_body(limit=256 * 1024 * 1024)
         if PART_IMPORT_STATE["state"] == "running":
             raise ApiError(409, "备件主数据正在导入，请稍候")
-        path = None
-        source = ""
-        remove_after = False
-        if scan:
-            dirs = ingest.resolve_dirs(CONFIG)
-            path = ingest.find_part_master_file(dirs)
-            if not path:
-                raise ApiError(400, "源目录里没找到「备件主数据*.xlsx」，请先放到 Z 盘测试目录")
-            source = os.path.basename(path)
-        else:
-            if not raw:
-                raise ApiError(400, "没有内容")
-            if raw[:4] != b"PK\x03\x04":
-                raise ApiError(400, "备件主数据需要 xlsx 文件（CSV 不支持，单价表通常是多 sheet）")
-            tmp = tempfile.NamedTemporaryFile(prefix="parts_", suffix=".xlsx", delete=False)
-            tmp.write(raw)
-            tmp.close()
-            path = tmp.name
-            remove_after = True
-            source = (self.headers.get("X-Filename") or "上传文件").strip()[:120]
+        if not raw:
+            raise ApiError(400, "请选择要上传的备件主数据 xlsx 文件")
+        if raw[:4] != b"PK\x03\x04":
+            raise ApiError(400, "备件主数据需要 xlsx 文件（CSV 不支持，单价表通常是多 sheet）")
+        tmp = tempfile.NamedTemporaryFile(prefix="parts_", suffix=".xlsx", delete=False)
+        tmp.write(raw)
+        tmp.close()
+        path = tmp.name
+        source = (self.headers.get("X-Filename") or "上传文件").strip()[:120]
         with PART_IMPORT_LOCK:
             if PART_IMPORT_STATE["state"] == "running":
                 # 判重与置位原子化：两个请求同时到达时只会启动一个 worker。
-                if remove_after:
-                    try:
-                        os.remove(path)
-                    except OSError:
-                        pass
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
                 raise ApiError(409, "备件主数据正在导入，请稍候")
             PART_IMPORT_STATE.update({
                 "state": "running",
@@ -773,13 +749,9 @@ class DataMixin:
             worker = threading.Thread(
                 target=_part_import_worker,
                 args=(path, source, self.user["id"], self.user["username"], self.client_ip()),
-                kwargs={"remove_after": remove_after},
+                kwargs={"remove_after": True},
                 daemon=True,
                 name="part-import",
             )
             worker.start()
         self.json_out({"ok": True, "started": True, "source": source, "status": dict(PART_IMPORT_STATE)})
-
-    def api_parts_import_status(self, _match, _query):
-        self.require("page.sources")
-        self.json_out({"ok": True, **{k: v for k, v in PART_IMPORT_STATE.items() if k != "user_id"}})

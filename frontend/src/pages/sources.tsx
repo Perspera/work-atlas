@@ -1,12 +1,11 @@
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
-import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
+import { Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
 import WmsPanel from "../features/wms-download";
-import SourceArchives from "../features/source-archives";
 import { ZoneNamesPanel } from "../features/zone-names";
 
 interface SourceDir {
@@ -14,39 +13,9 @@ interface SourceDir {
   ok: boolean;
 }
 
-interface SourceFile {
-  id: number;
-  name: string;
-  kind: string | null;
-  rows: number;
-  status: string;
-  error: string | null;
-  imported_at: string | null;
-  size: number;
-  biz_dates: string;
-  exists: boolean;
-  logical_key: string;
-  content_date_mismatch: boolean;
-  versions?: number;
-}
-
-interface ArchivedDate {
-  biz_date: string;
-  rows: number;
-}
-
 interface SourcesData {
   dirs: SourceDir[];
-  files: SourceFile[];
-  file_total: number;
-  file_pages: number;
-  file_page: number;
-  file_page_size: number;
-  last_scan: string;
-  last_scan_error: string;
-  scan_sec: number;
   data_range: { min: string | null; max: string | null; days: number };
-  archived_dates: ArchivedDate[];
 }
 
 interface PartsImportState {
@@ -70,46 +39,18 @@ interface PartsData {
   unmatched_parts: number;
   unmatched_rows: { sku: string; lines: number }[];
   import: PartsImportState;
-  price_visible: boolean;
-}
-
-const STATUS_TEXT: Record<string, { kind: string; label: string }> = {
-  ok: { kind: "ok", label: "正常" },
-  unknown: { kind: "warn", label: "未识别" },
-  partial: { kind: "danger", label: "部分成功" },
-};
-
-function statusOf(status: string) {
-  return STATUS_TEXT[status] || { kind: "danger", label: "失败" };
 }
 
 export default function SourcesPage() {
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
-  const canScan = hasPerm(me, "action.scan");
-  const [filePage, setFilePage] = useState(1);
-  const [fileGroup, setFileGroup] = useState(false);
   const [zoneOpen, setZoneOpen] = useState(false);
-  const [archiveOpen, setArchiveOpen] = useState(false);
   const [partsBusy, setPartsBusy] = useState(false);
   const canPartsImport = hasPerm(me, "action.parts.import");
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ["sources", filePage, fileGroup],
-    queryFn: () =>
-      api<SourcesData>("/api/sources", {
-        query: { file_page: filePage, file_page_size: 10, file_group: fileGroup ? "1" : "0" },
-      }),
-  });
-
-  const scan = useMutation({
-    mutationFn: () => api<{ skipped_tms?: number }>("/api/scan", { method: "POST" }),
-    onSuccess: (result) => {
-      const skipped = result?.skipped_tms || 0;
-      toast(skipped ? `扫描完成，已跳过 ${skipped} 个运输单文件` : "扫描完成", "ok");
-      void refetch();
-    },
-    onError: (err) => toast((err as Error).message, "err"),
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["sources"],
+    queryFn: () => api<SourcesData>("/api/sources"),
   });
 
   const parts = useQuery({
@@ -119,15 +60,10 @@ export default function SourcesPage() {
       query.state.data?.import.state === "running" ? 2000 : false,
   });
 
-  const importParts = async (file?: File) => {
+  const importParts = async (file: File) => {
     setPartsBusy(true);
     try {
-      const result = file
-        ? await api<{ started: boolean }>("/api/parts/import", { method: "POST", rawBody: file })
-        : await api<{ started: boolean }>("/api/parts/import", {
-            method: "POST",
-            body: { scan: true },
-          });
+      const result = await api<{ started: boolean }>("/api/parts/import", { method: "POST", rawBody: file });
       toast(result?.started ? "已开始导入备件主数据，稍后自动刷新" : "导入已提交", "ok");
       void parts.refetch();
     } catch (error) {
@@ -151,43 +87,21 @@ export default function SourcesPage() {
       {data && (
         <>
           <Panel
-            title="数据源与扫描"
+            title="数据覆盖范围"
+            sub="发运/收货数据由 DM 同步接管；经销商、电池等本地文件已停止扫描，文件台账已下线。"
             actions={
-              <>
-                <button className="btn btn-sm" onClick={() => setZoneOpen(true)}>库区名称</button>
-                <button className="btn btn-sm" onClick={() => setArchiveOpen(true)}>归档查询</button>
-                {canScan && (
-                  <button className="btn btn-sm btn-primary" disabled={scan.isPending} onClick={() => scan.mutate()}>
-                    {scan.isPending ? "扫描中…" : "立即扫描"}
-                  </button>
-                )}
-              </>
+              <button className="btn btn-sm" onClick={() => setZoneOpen(true)}>库区名称</button>
             }
           >
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {data.dirs.map((dir) => (
-                <div key={dir.path}>
-                  <Badge kind={dir.ok ? "ok" : "danger"}>{dir.ok ? "可达" : "不可达"}</Badge>{" "}
-                  <span className="small mono">{dir.path}</span>
-                </div>
-              ))}
-            </div>
-            <div className="small" style={{ marginTop: 10 }}>
+            <div className="small">
               发运数据覆盖：<b>{range?.min || "-"} ~ {range?.max || "-"}</b>（{range?.days || 0} 天）
             </div>
-            <div className="small muted" style={{ marginTop: 4 }}>
-              每 {data.scan_sec} 秒自动扫描一次 · 上次扫描：{data.last_scan || "-"}
-            </div>
-            {data.last_scan_error && (
-              <div className="small" style={{ marginTop: 6, color: "#c92a2a" }}>
-                上次扫描告警：{data.last_scan_error}
+            {data.dirs.some((dir) => !dir.ok) && (
+              <div className="small muted" style={{ marginTop: 6 }}>
+                数据源目录当前不可达：
+                {data.dirs.filter((dir) => !dir.ok).map((dir) => dir.path).join("、")}
               </div>
             )}
-            <div className="toolbar" style={{ marginTop: 12, gap: 8 }}>
-              <button className="btn btn-sm btn-ghost" onClick={() => setArchiveOpen(true)}>
-                已归档日期 <Badge>{num(data.archived_dates.length)}</Badge>
-              </button>
-            </div>
           </Panel>
 
           <div style={{ height: 14 }} />
@@ -196,29 +110,20 @@ export default function SourcesPage() {
             title="备件主数据（调拨价）"
             actions={
               canPartsImport ? (
-                <>
-                  <label className="btn btn-sm" style={{ cursor: "pointer" }}>
-                    {partsBusy ? "提交中…" : "上传文件"}
-                    <input
-                      type="file"
-                      accept=".xlsx,.xlsm"
-                      style={{ display: "none" }}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = "";
-                        if (file) void importParts(file);
-                      }}
-                    />
-                  </label>
-                  <button
-                    className="btn btn-sm btn-primary"
-                    disabled={partsBusy || partsImport?.state === "running"}
-                    title="主数据取自 Z 盘「备件主数据*.xlsx」；收货/上架金额 = 报表数量 × 主数据调拨价"
-                    onClick={() => void importParts()}
-                  >
-                    {partsImport?.state === "running" ? "导入中…" : "导入 Z 盘最新主数据"}
-                  </button>
-                </>
+                <label className="btn btn-sm" style={{ cursor: "pointer" }}
+                  title="上传备件主数据 xlsx（调拨价）；收货/上架金额 = 报表数量 × 主数据调拨价">
+                  {partsBusy ? "提交中…" : partsImport?.state === "running" ? "导入中…" : "上传文件"}
+                  <input
+                    type="file"
+                    accept=".xlsx,.xlsm"
+                    style={{ display: "none" }}
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      event.target.value = "";
+                      if (file) void importParts(file);
+                    }}
+                  />
+                </label>
               ) : (
                 <span className="small muted">需要「导入备件主数据」权限</span>
               )
@@ -292,108 +197,6 @@ export default function SourcesPage() {
 
           <div style={{ height: 14 }} />
 
-          <Panel
-            title="文件台账"
-            actions={
-              <label className="check small">
-                <input
-                  type="checkbox"
-                  checked={fileGroup}
-                  onChange={(event) => {
-                    setFileGroup(event.target.checked);
-                    setFilePage(1);
-                  }}
-                />
-                合并同名版本
-              </label>
-            }
-            flush
-          >
-            <div className="table-wrap" style={{ maxHeight: 430 }}>
-              <table className="tbl">
-                <thead>
-                  <tr>
-                    <th>文件</th>
-                    <th>类型</th>
-                    <th className="num">行数</th>
-                    <th className="num">版本</th>
-                    <th>内容日期</th>
-                    <th>状态</th>
-                    <th>导入时间</th>
-                    <th>说明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.files.length === 0 && (
-                    <tr>
-                      <td colSpan={8} className="empty-cell">
-                        <Empty text="还没有导入任何文件" />
-                      </td>
-                    </tr>
-                  )}
-                  {data.files.map((file) => {
-                    const state = statusOf(file.status);
-                    return (
-                      <tr key={file.id}>
-                        <td>
-                          {file.name}
-                          {file.exists === false && (
-                            <>
-                              {" "}
-                              <span title="Z 盘已不存在该文件，保留历史台账">
-                                <Badge kind="warn">源文件已移除</Badge>
-                              </span>
-                            </>
-                          )}
-                        </td>
-                        <td>{file.kind || "-"}</td>
-                        <td className="num">{num(file.rows)}</td>
-                        <td className="num">{num(file.versions || 1)}</td>
-                        <td className="small">
-                          {file.biz_dates || "-"}
-                          {file.content_date_mismatch && (
-                            <>
-                              {" "}
-                              <span title="文件名日期不在实际订单日期中">
-                                <Badge kind="warn">日期不一致</Badge>
-                              </span>
-                            </>
-                          )}
-                        </td>
-                        <td>
-                          <Badge kind={state.kind}>{state.label}</Badge>
-                        </td>
-                        <td>{file.imported_at || ""}</td>
-                        <td className="small muted">{file.error || ""}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <div className="pager">
-              <span>
-                共 {num(data.file_total)} 个文件 · 第 {num(data.file_page)}/{num(data.file_pages)} 页
-              </span>
-              <button
-                className="btn btn-sm"
-                disabled={Number(data.file_page) <= 1}
-                onClick={() => setFilePage(Math.max(1, data.file_page - 1))}
-              >
-                上一页
-              </button>
-              <button
-                className="btn btn-sm"
-                disabled={Number(data.file_page) >= Number(data.file_pages)}
-                onClick={() => setFilePage(data.file_page + 1)}
-              >
-                下一页
-              </button>
-            </div>
-          </Panel>
-
-          <div style={{ height: 14 }} />
-
           <WmsPanel />
 
           {zoneOpen && (
@@ -404,22 +207,6 @@ export default function SourcesPage() {
               footer={<button className="btn" onClick={() => setZoneOpen(false)}>关闭</button>}
             >
               <ZoneNamesPanel bare />
-            </Modal>
-          )}
-
-          {archiveOpen && (
-            <Modal
-              title="归档查询"
-              wide
-              onClose={() => setArchiveOpen(false)}
-              footer={<button className="btn" onClick={() => setArchiveOpen(false)}>关闭</button>}
-            >
-              {data.archived_dates.length > 0 && (
-                <div className="small muted" style={{ marginBottom: 10 }}>
-                  已存档日期：{data.archived_dates.map((item) => `${item.biz_date}(${item.rows})`).join("、")}
-                </div>
-              )}
-              <SourceArchives bare />
             </Modal>
           )}
 

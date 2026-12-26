@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""端到端验收：登录/权限/数据范围/订单组台账/存档/组件取数。
+"""端到端验收：登录/权限/订单组台账/存档/组件取数。
 
 用法：
     python tools/tests/smoke_test.py [http://127.0.0.1:8787] [admin密码]
@@ -8,7 +8,7 @@
 - 会临时登记 2 个"有数据"的波次 + 1 个"待数据"波次，跑完自动删除登记；
   候选按波次号倒序，脚本优先挑带最终订单组号的波次（groups>1），
   避开无组号的在途波次，否则订单组台账为空会让断言崩溃；
-- 会创建/重置两个测试账号（yue 只读+广东范围、clerk 登记员），跑完恢复原状；
+- 会创建/重置两个测试账号（yue 只读、clerk 登记员），跑完恢复原状；
 - 存档会真实写入 daily_archive（force 覆盖同日快照），跑完清理本次写入；
 - P1 起后端对 must_change_pwd=1 / pwd_is_default=1 的账号强制改密（428），
   新建/重置的测试账号登录后必须先调 /api/change-password 才能取数。
@@ -108,14 +108,13 @@ def xlsx_table(body):
 
 
 # 测试账号在数据库里的原始状态：None 表示原本不存在；dict 表示原本存在，
-# 用于退出时精确恢复（口令/角色/范围），使脚本可重复运行且不留垃圾账号。
+# 用于退出时精确恢复（口令/角色/权限），使脚本可重复运行且不留垃圾账号。
 _test_user_backup = {}
 
 
 def _delete_test_user(conn, uid):
     for table in ("sessions", "user_permissions", "group_members"):
         conn.execute("DELETE FROM %s WHERE user_id=?" % table, (uid,))
-    conn.execute("DELETE FROM data_scopes WHERE owner_type='user' AND owner_id=?", (uid,))
     conn.execute("DELETE FROM users WHERE id=?", (uid,))
 
 
@@ -132,8 +131,6 @@ def backup_test_users():
             uid = row["id"]
             _test_user_backup[username] = {
                 "user": dict(row),
-                "scopes": [dict(r) for r in conn.execute(
-                    "SELECT dim, values_json FROM data_scopes WHERE owner_type='user' AND owner_id=?", (uid,))],
                 "perms": [dict(r) for r in conn.execute(
                     "SELECT perm_code, effect FROM user_permissions WHERE user_id=?", (uid,))],
                 "groups": [dict(r) for r in conn.execute(
@@ -144,7 +141,7 @@ def backup_test_users():
 
 
 def restore_test_users():
-    """幂等清理：新建的账号删掉，原有账号逐字段还原（含口令哈希/salt/范围/权限/组）。"""
+    """幂等清理：新建的账号删掉，原有账号逐字段还原（含口令哈希/salt/权限/组）。"""
     if not _test_user_backup:
         return
     conn = sqlite3.connect(DB_PATH)
@@ -164,11 +161,6 @@ def restore_test_users():
                 "INSERT INTO users(id,%s) VALUES(?,%s)" % (",".join(cols), placeholders),
                 [u["id"]] + [u[c] for c in cols],
             )
-            for s in backup["scopes"]:
-                conn.execute(
-                    "INSERT INTO data_scopes(owner_type, owner_id, dim, values_json) VALUES('user',?,?,?)",
-                    (u["id"], s["dim"], s["values_json"]),
-                )
             for p in backup["perms"]:
                 conn.execute(
                     "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,?)",
@@ -774,19 +766,17 @@ def main():
         })[1]
         check("ERP 明细可读（%s）" % status,
               detail.get("kind") == "rows" and "columns" in detail, str(detail.get("total")))
-    status, lst = admin.call("GET", "/api/archive/list")
-    check("数据源归档清单可读",
-          status == 200 and isinstance(lst.get("orders"), list) and isinstance(lst.get("labor"), list),
-          str(status))
-    if lst.get("orders"):
-        day = lst["orders"][0]["biz_date"]
-        status, view = admin.call("GET", "/api/archive/view?type=orders&date=" + day)
-        check("归档明细可查看", status == 200 and (view.get("total") or 0) > 0, str(view.get("total")))
+    status, dates = admin.call("GET", "/api/archive/dates")
+    check("订单归档日期可读", status == 200 and isinstance(dates.get("rows"), list), str(status))
+    if dates.get("rows"):
+        day = dates["rows"][0]["biz_date"]
         status, body = admin.call("GET", "/api/export/archive?type=orders&from=%s&to=%s" % (day, day))
         table = xlsx_table(body) or []
         check("归档可导出 XLSX", status == 200 and bool(table) and "业务日期" in table[0], str(status))
-    if lst.get("labor"):
-        day = lst["labor"][0]["biz_date"]
+    status, labor_dates = admin.call("GET", "/api/labor/archive/dates")
+    check("人效归档日期可读", status == 200 and isinstance(labor_dates.get("rows"), list), str(status))
+    if labor_dates.get("rows"):
+        day = labor_dates["rows"][0]["biz_date"]
         status, body = admin.call("GET", "/api/export/archive?type=labor&from=%s&to=%s" % (day, day))
         table = xlsx_table(body) or []
         check("人效归档可导出 XLSX", status == 200 and bool(table) and "作业日期" in table[0], str(status))
@@ -827,9 +817,8 @@ def main():
         check("出库归档元数据可读", False, "没有归档")
 
     status, sources = admin.call("GET", "/api/sources?file_page=1&file_page_size=2&file_group=1")
-    check("文件台账按逻辑文件归并/分页",
-          status == 200 and len(sources.get("files") or []) <= 2 and
-          (sources.get("file_total") or 0) >= len(sources.get("files") or []),
+    check("文件台账已下线（接口返回空列表）",
+          status == 200 and (sources.get("files") or []) == [] and (sources.get("file_total") or 0) == 0,
           str(sources.get("file_total")))
 
     status, body = admin.call("GET", "/api/export/unmapped-dealers")
@@ -936,15 +925,9 @@ def main():
           and cmp_widget.get("delta") is not None,
           str(cmp_widget.get("delta")))
     status, files_all = admin.call("GET", "/api/sources?file_group=0&file_page_size=50")
-    status_grouped, files_grouped = admin.call("GET", "/api/sources?file_group=1&file_page_size=50")
-    check("数据源可按全部文件展示",
-          status == 200 and len(files_all.get("files") or []) == files_all.get("file_total"),
+    check("文件台账已下线（全部为空）",
+          status == 200 and (files_all.get("files") or []) == [] and (files_all.get("file_total") or 0) == 0,
           "%s / %s" % (len(files_all.get("files") or []), files_all.get("file_total")))
-    check("合并同名版本少于全部文件",
-          (files_grouped.get("file_total") or 0) <= (files_all.get("file_total") or 0),
-          "%s / %s" % (files_grouped.get("file_total"), files_all.get("file_total")))
-    check("文件台账带内容日期字段",
-          all("biz_dates" in item for item in (files_all.get("files") or [])[:1]))
 
     # ---------- v19：动力电池登记 ----------
     status, bat = admin.call("GET", "/api/battery/rows?from=2000-01-01&to=2099-12-31&page=1&page_size=100")
@@ -982,20 +965,15 @@ def main():
                 "username": username, "password": password, "display_name": display, "role": role,
             })
             uid = res.get("id")
-        if username == "yue" and uid:
-            admin.call("PUT", "/api/scopes/user/%d" % uid, {"scopes": {"region": ["广东"]}})
 
     yue = Client()
     # 新建/重置账号带 must_change_pwd=1，先改密解除 428 门禁再取数
     ensure_change_password(yue, "yue", "Yue12345")
-    me_yue = yue.call("GET", "/api/me")[1]
-    check("受限用户数据范围=广东", me_yue["scopes"].get("region") == ["广东"], str(me_yue.get("scopes")))
     ov_yue = yue.call("GET", "/api/overview?date=" + date)[1]
-    check("受限用户行数不超过全量", ov_yue["kpi"]["lines"] <= expected["lines"],
+    check("只读用户行数不超过全量", ov_yue["kpi"]["lines"] <= expected["lines"],
           "%s vs %s" % (ov_yue["kpi"]["lines"], expected["lines"]))
-    gd = yue.call("GET", "/api/order-groups?date=%s&size=1000" % date)[1]
-    regions = sorted({r["region"] for r in (gd.get("rows") or [])})
-    check("受限用户台账只含广东", all(r == "广东" for r in regions), str(regions))
+    status, gd = yue.call("GET", "/api/order-groups?date=%s&size=1000" % date)
+    check("只读用户台账可读", status == 200 and isinstance(gd.get("rows"), list), str(status))
     status, _ = yue.call("PUT", "/api/order-groups/%s?date=%s" % (target["group_no"], date), {"note": "x"})
     check("只读用户改订单组被拒", status == 403, str(status))
     status, _ = yue.call("POST", "/api/archive", {"date": date})

@@ -14,7 +14,6 @@ from backend.domain import alerts
 from backend.archives import archive_refresh
 from backend.core import auth
 from backend.core import db
-from backend.collect import ingest
 from backend.domain import metrics as pms_metrics
 from backend.archives import source_archive
 from backend.core import templates
@@ -519,7 +518,6 @@ NEW_PERMISSION_GRANTS = (
     ("action.plan.override", "action.scan"),
     ("action.plan.params", "action.scan"),
     ("action.plan.no_transfer", "action.scan"),
-    ("action.plan.ml_train", "action.plan.run"),
 )
 
 #: 已下线的权限点。版本合并成一个策略后 V1.5/V2 的专属码不再存在；审批发布流程
@@ -531,6 +529,10 @@ OBSOLETE_PERMISSIONS = (
     "action.plan.v2_run",
     "action.plan.review",
     "action.plan.publish",
+    "field.dealer_full",
+    "data.unmapped",
+    "field.part_cost",
+    "action.plan.ml_train",
 )
 
 
@@ -768,38 +770,34 @@ def scanner_loop():
     while True:
         try:
             before = db.get_version(conn)
-            report = ingest.scan(conn, CONFIG, wait=False)
-            if not report.get("busy"):
-                db.set_meta(conn, "last_scan_at", db.now_str())
-                db.set_meta(conn, "last_scan_error", "；".join(report.get("errors") or []) or "")
-                try:
-                    refreshed = archive_refresh.refresh(conn, report)
-                    if refreshed.get("orders") or refreshed.get("labor") or refreshed.get("battery_filled"):
-                        log_line(
-                            "自动归档：订单组 %s；人效 %s；电池 %s（新增 %d 行 / 变更 %d 行）"
-                            % (
-                                ",".join(refreshed.get("orders") or []) or "-",
-                                ",".join(refreshed.get("labor") or []) or "-",
-                                ",".join(refreshed.get("battery_filled") or []) or "-",
-                                refreshed.get("added_rows") or 0,
-                                refreshed.get("changed_rows") or 0,
-                            )
+            # 本地文件扫描已停用（发运/收货由 DM 同步；经销商/电池等不再扫描）。
+            # 后台循环保留自动归档补缺、PMS 采集、预警、会话清理与每日备份。
+            try:
+                refreshed = archive_refresh.refresh(conn, {})
+                if refreshed.get("orders") or refreshed.get("labor") or refreshed.get("battery_filled"):
+                    log_line(
+                        "自动归档：订单组 %s；人效 %s；电池 %s"
+                        % (
+                            ",".join(refreshed.get("orders") or []) or "-",
+                            ",".join(refreshed.get("labor") or []) or "-",
+                            ",".join(refreshed.get("battery_filled") or []) or "-",
                         )
-                except Exception:  # noqa: BLE001
-                    log_line("自动归档失败\n%s" % traceback.format_exc())
-                try:
-                    source_archive.cleanup(conn)
-                except Exception:  # noqa: BLE001
-                    log_line("归档清理失败\n%s" % traceback.format_exc())
-                try:
-                    pms = pms_metrics.maybe_scan(conn, CONFIG)
-                    if pms and not pms.get("skipped"):
-                        log_line(
-                            "PMS 指标采集：%s 行（导出日 %s，用时 %ss）"
-                            % (pms.get("lines"), pms.get("export_date"), pms.get("seconds"))
-                        )
-                except Exception:  # noqa: BLE001
-                    log_line("PMS 指标采集失败\n%s" % traceback.format_exc())
+                    )
+            except Exception:  # noqa: BLE001
+                log_line("自动归档失败\n%s" % traceback.format_exc())
+            try:
+                source_archive.cleanup(conn)
+            except Exception:  # noqa: BLE001
+                log_line("归档清理失败\n%s" % traceback.format_exc())
+            try:
+                pms = pms_metrics.maybe_scan(conn, CONFIG)
+                if pms and not pms.get("skipped"):
+                    log_line(
+                        "PMS 指标采集：%s 行（导出日 %s，用时 %ss）"
+                        % (pms.get("lines"), pms.get("export_date"), pms.get("seconds"))
+                    )
+            except Exception:  # noqa: BLE001
+                log_line("PMS 指标采集失败\n%s" % traceback.format_exc())
             try:
                 created = alerts.generate(conn)
                 if created:
@@ -812,11 +810,7 @@ def scanner_loop():
             auth.cleanup_sessions(conn)
             maybe_backup(conn)
         except Exception:  # noqa: BLE001
-            log_line("扫描失败\n%s" % traceback.format_exc())
-            try:
-                db.set_meta(conn, "last_scan_error", "%s %s" % (db.now_str(), "后台扫描异常，见日志"))
-            except Exception:
-                pass
+            log_line("后台循环异常\n%s" % traceback.format_exc())
         time.sleep(max(15, int(CONFIG.get("scan_sec", 60))))
 
 def flag_default_passwords(conn):

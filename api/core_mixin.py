@@ -9,7 +9,6 @@ from backend.core import warehouses
 from backend.collect import ingest
 import json
 import os
-import re
 from backend.domain import rules
 from backend.archives import outbound_archive
 from backend.archives import outbound_ship
@@ -194,71 +193,24 @@ class CoreMixin:
                  "", json.dumps({z: n for z, n in cleaned}, ensure_ascii=False))
         self.json_out({"ok": True, "saved": len(cleaned)})
 
-    def api_sources(self, _match, query):
+    def api_sources(self, _match, _query):
         self.require("page.sources")
-        try:
-            file_page = max(1, int((query.get("file_page") or ["1"])[0]))
-        except ValueError:
-            file_page = 1
-        try:
-            file_page_size = max(1, min(50, int((query.get("file_page_size") or ["10"])[0])))
-        except ValueError:
-            file_page_size = 10
-        group_files = (query.get("file_group") or ["0"])[0] == "1"
-        all_files = []
-        for r in self.conn.execute("SELECT * FROM source_files ORDER BY imported_at DESC, id DESC"):
-            item = {
-                "id": r["id"],
-                "name": r["name"],
-                "kind": r["kind"],
-                "rows": r["rows"],
-                "status": r["status"],
-                "error": r["error"],
-                "imported_at": r["imported_at"],
-                "size": r["size"],
-                "biz_dates": (r["biz_dates"] or "").strip(),
-                "exists": os.path.isfile(r["path"] or ""),
-                "logical_key": source_archive.logical_file_key(r["name"] or ""),
-            }
-            rdate = re.search(r"(\d{4}-\d{2}-\d{2})", item["name"] or "")
-            item["content_date_mismatch"] = bool(
-                rdate and item["biz_dates"] and rdate.group(1) not in
-                [x.strip() for x in item["biz_dates"].split(",") if x.strip()]
-            )
-            all_files.append(item)
-        if group_files:
-            grouped = {}
-            for item in all_files:
-                key = item["logical_key"]
-                if key not in grouped:
-                    grouped[key] = dict(item, versions=1)
-                else:
-                    grouped[key]["versions"] = grouped[key].get("versions", 1) + 1
-            file_total = len(grouped)
-            files = list(grouped.values())
-        else:
-            file_total = len(all_files)
-            files = all_files
-        file_pages = max(1, (file_total + file_page_size - 1) // file_page_size)
-        file_page = min(file_page, file_pages)
-        start = (file_page - 1) * file_page_size
-        files = files[start : start + file_page_size]
         dirs = ingest.resolve_dirs(CONFIG)
-        unmapped = self._unmapped_dealers()
         self.json_out(
             {
                 "dirs": [{"path": d, "ok": os.path.isdir(d)} for d in dirs],
-                "files": files,
-                "file_total": file_total,
-                "file_pages": file_pages,
-                "file_page": file_page,
-                "file_page_size": file_page_size,
+                # 文件台账已下线（2026-12-26）；保留空字段兼容尚未重新构建的旧前端。
+                "files": [],
+                "file_total": 0,
+                "file_pages": 1,
+                "file_page": 1,
+                "file_page_size": 10,
                 "last_scan": db.get_meta(self.conn, "last_scan_at", ""),
                 "last_scan_error": db.get_meta(self.conn, "last_scan_error", ""),
                 "scan_sec": CONFIG.get("scan_sec", 60),
-                "unmapped": unmapped[:200],
-                "unmapped_count": len(unmapped),
                 "data_range": rules.data_range(self.conn),
+                # 兼容旧前端构建产物（重新构建部署前仍会读取 archived_dates.length）；
+                # 前端重新构建上线后可删除本字段。
                 "archived_dates": archive.list_dates(self.conn),
             }
         )

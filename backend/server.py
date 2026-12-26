@@ -424,7 +424,6 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
                 "must_change_pwd": bool(self.user["must_change_pwd"] or self.user["pwd_is_default"]),
             },
             "permissions": sorted(auth.effective_permissions(self.conn, uid)),
-            "scopes": auth.scope_summary(self.conn, uid),
             "warehouse_scope": warehouses.user_scope(self.conn, self.user),
             "is_admin": auth.is_admin(self.conn, uid),
             "unread_alerts": alerts.unread_count(self.conn, uid),

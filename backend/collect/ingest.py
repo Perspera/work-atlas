@@ -851,6 +851,9 @@ def _scan_locked(conn, config, force=False, verbose=True):
             kind, header_idx, mapping, hits = detect_kind(rows)
             if not kind:
                 continue
+            if kind in ("dealer", "battery_dealer"):
+                # 经销商/动力电池等本地文件已停扫（2026-12-26），不再写入映射表或文件台账。
+                continue
             if kind in ("ship", "inbound") and legacy_wms_blocked(conn):
                 legacy_blocked_kinds.add(kind)
                 continue
@@ -877,10 +880,8 @@ def _scan_locked(conn, config, force=False, verbose=True):
                     change_acc["added"] += changes["added"]
                     change_acc["changed"] += changes["changed"]
                     file_dates |= changes["dates"]
-                elif kind == "battery_dealer":
-                    parsed = _import_battery_dealer_rows(conn, rows, header_idx, mapping)
                 else:
-                    parsed = _import_dealer_rows(conn, rows, header_idx, mapping)
+                    continue
                 total += len(parsed)
                 kinds.add(kind)
             except Exception as exc:  # noqa: BLE001
@@ -904,8 +905,8 @@ def _scan_locked(conn, config, force=False, verbose=True):
                 if verbose:
                     print("  已跳过 %-40s 运输单状态表（停止导入）" % os.path.basename(path))
                 continue
-            report["errors"].append("%s：未识别出表头（需要 发运表 的列名）" % os.path.basename(path))
-            _save_file_row(conn, path, size, mtime, None, 0, "unknown", "未识别表头", row)
+            # 未识别文件 / 经销商、电池等非 WMS 文件：静默跳过，不再记错误或写文件台账。
+            report["skipped"] += 1
             continue
 
         kind_str = "+".join(sorted(kinds))

@@ -11,7 +11,6 @@ export interface Me {
     must_change_pwd: boolean;
   };
   permissions?: string[];
-  scopes?: Record<string, unknown>;
   is_admin?: boolean;
   unread_alerts?: number;
 }
