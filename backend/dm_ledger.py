@@ -191,6 +191,27 @@ def _hex_text(value):
     return str(value or "").encode("utf-8").hex().upper()
 
 
+def _same_value(stored, incoming):
+    """账本现值与本次 DM 值是否等价（数值 int/float 视为相等）。"""
+    if stored is None and incoming is None:
+        return True
+    if isinstance(stored, bool) or isinstance(incoming, bool):
+        return stored == incoming
+    if isinstance(stored, (int, float)) and isinstance(incoming, (int, float)):
+        return float(stored) == float(incoming)
+    return stored == incoming
+
+
+def _changed_columns(columns, data, existing):
+    """返回与现值不同、需要写回的列；空列表表示整行无需更新。
+
+    增量每 5 分钟重放整个滚动窗口，其中绝大多数非终态行没有任何字段变化；
+    旧实现每轮把约 5,000 行整行重写（45 列、7 个索引），写事务长达 20–40 秒。
+    跳过未变化行后，写锁只覆盖真正有变化的行。
+    """
+    return [c for c in columns if not _same_value(existing.get(c), data.get(c))]
+
+
 # ---------------------------------------------------------------- 终态判定
 def is_ship_terminal(row):
     """发运：作业完成且 ERP 条件满足（或明确无需回传）。"""
@@ -391,6 +412,8 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
       ``takeover_legacy=False`` 时所有旧行只读，不接管（线上切换完成后的增量落账使用）；
     - 旧账本没有的 DM 新行直接插入；
     - DM 已接管且已达到终态的行冻结；未达终态的下轮继续更新；
+    - 未达终态、但本次 DM 值与库里现值完全相同的行**不写**（计 ``unchanged``）：
+      滚动窗口每轮重放，多数行没有变化，不重写可把写事务从秒级降到毫秒级；
     - 旧窗口外行不会被本函数触碰（只处理传入行匹配到的键）。
     返回对账计数；写操作在一个事务内完成。
     """
@@ -439,6 +462,7 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
         "inserted": 0,
         "taken_over": 0,
         "updated": 0,
+        "unchanged": 0,
         "frozen_legacy": 0,
         "frozen_dm": 0,
         "skipped_legacy": 0,
@@ -489,13 +513,30 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
     if counts["conflicts"] and not dry_run:
         raise LedgerError("接管存在 %d 个键冲突，本次不写入" % len(counts["conflicts"]))
     if dry_run:
-        for op, _existing, _dmkey, _linekey, _row in operations:
+        for op, existing, dmkey, linekey, row in operations:
             if op == "insert":
                 counts["inserted"] += 1
             elif op == "takeover":
                 counts["taken_over"] += 1
             else:
-                counts["updated"] += 1
+                # 与真实落账同一口径：值没变的行不写（计 unchanged，不计 updated）。
+                mapped = normalized_to_db_row(query_code, row)
+                data = dict(mapped)
+                data.update({
+                    "warehouse_code": warehouse_code,
+                    "source": "dm",
+                    "authority": "dm",
+                    "fact_key": dmkey,
+                })
+                if query_code == QUERY_SHIP:
+                    cols = [c for c in _ship_columns() if c != "updated_at"]
+                else:
+                    data["line_key"] = linekey
+                    cols = _inbound_columns()
+                if _changed_columns(cols, data, existing):
+                    counts["updated"] += 1
+                else:
+                    counts["unchanged"] += 1
         return counts
 
     # 写入（默认单事务；manage_transaction=False 时由调用方包裹事务，便于跨查询原子切换）
@@ -530,10 +571,14 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
                     )
                 else:
                     set_cols = [c for c in cols if c != "updated_at"]
-                    set_sql = ", ".join("%s=?" % c for c in set_cols)
+                    changed = _changed_columns(set_cols, data, existing)
+                    if not changed:
+                        counts["unchanged"] += 1
+                        continue
+                    set_sql = ", ".join("%s=?" % c for c in changed)
                     conn.execute(
                         "UPDATE ship_lines SET %s, updated_at=? WHERE id=?" % set_sql,
-                        [data.get(c) for c in set_cols] + [now, existing["id"]],
+                        [data.get(c) for c in changed] + [now, existing["id"]],
                     )
                 counts["inserted" if op == "insert" else ("taken_over" if op == "takeover" else "updated")] += 1
             else:
@@ -549,10 +594,14 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
                         [data.get(c) for c in cols],
                     )
                 else:
-                    set_sql = ", ".join("%s=?" % c for c in cols)
+                    changed = _changed_columns(cols, data, existing)
+                    if not changed:
+                        counts["unchanged"] += 1
+                        continue
+                    set_sql = ", ".join("%s=?" % c for c in changed)
                     conn.execute(
                         "UPDATE inbound_lines SET %s WHERE id=?" % set_sql,
-                        [data.get(c) for c in cols] + [existing["id"]],
+                        [data.get(c) for c in changed] + [existing["id"]],
                     )
                 counts["inserted" if op == "insert" else ("taken_over" if op == "takeover" else "updated")] += 1
     return counts

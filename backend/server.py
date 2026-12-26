@@ -11,6 +11,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,6 +78,12 @@ from api.startup import (
 
 # ---------------------------------------------------------------- 模板与初始化
 
+#: 慢请求日志阈值（毫秒）：超过就写一行 data/server.log，方便定位回到哪一层慢。
+SLOW_REQUEST_MS = float(CONFIG.get("slow_request_ms", 300))
+#: TCP listen backlog。socketserver 默认只有 5：并发一上来 accept 队列就溢出，
+#: 内核丢 SYN，客户端按 1s/3s 重试，表现为"所有请求都慢半拍"。
+LISTEN_BACKLOG = int(CONFIG.get("listen_backlog", 512))
+
 
 
 
@@ -103,9 +110,17 @@ from api.startup import (
 
 
 # ---------------------------------------------------------------- Handler
+class DashboardHTTPServer(ThreadingHTTPServer):
+    """放大 accept 队列（默认 5）；其余行为与 ThreadingHTTPServer 一致。"""
+
+    request_queue_size = LISTEN_BACKLOG
+
+
 class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, DmSyncMixin, WarehouseMixin, MetricsMixin, PlanMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "OpsDashboard/1.0"
+    #: keep-alive 连接空闲超过这个秒数就关掉，避免空闲连接长期占着一个线程。
+    timeout = 65
     conn = None
     user = None
     perms = frozenset()
@@ -195,6 +210,7 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
         self.handle_any("DELETE")
 
     def handle_any(self, method):
+        started = time.perf_counter()
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
         query = urllib.parse.parse_qs(parsed.query)
@@ -222,6 +238,12 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
                 self.error_out(500, "服务端错误：%s" % exc)
             except Exception:
                 pass
+        finally:
+            # SSE 是长连接（直到断开才走到这里），不算慢请求。
+            if path != "/api/events":
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                if elapsed_ms >= SLOW_REQUEST_MS:
+                    log_line("慢请求 %s %s %.0fms" % (method, path, elapsed_ms))
 
     # ---------- 静态文件
     def serve_static(self, path):
@@ -652,6 +674,38 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
 
 
+def wal_keeper_loop(interval=15.0):
+    """后台收敛 WAL：连接关闭了 commit 自动 checkpoint（wal_autocheckpoint=0），
+    由这里定期 PASSIVE checkpoint，大事务的 commit 不必顺带做 WAL 回写。
+
+    PASSIVE 不阻塞读写；WAL 超过 WAL_SIZE_LIMIT 时再尝试 TRUNCATE 截断文件。
+    """
+    conn = None
+    ticks = 0
+    while True:
+        try:
+            if conn is None:
+                conn = db.connect()
+            size = db._wal_bytes()
+            if size > db.WAL_SIZE_LIMIT:
+                db.wal_checkpoint(conn, "TRUNCATE")
+            elif size > 0:
+                db.wal_checkpoint(conn, "PASSIVE")
+            ticks += 1
+            if ticks % 240 == 0:
+                # 约每小时一次：SQLite 建议定期 optimize（按需 ANALYZE），
+                # 让新加的发运时间索引等被查询计划器采纳。
+                conn.execute("PRAGMA optimize")
+        except Exception:  # noqa: BLE001 - 维护线程自己重启连接，不影响服务
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:
+                pass
+            conn = None
+        time.sleep(interval)
+
+
 def check_dependencies():
     """启动自检：缺 openpyxl 时 xlsx/xlsm 导入会失败，提前给出可执行的修复命令。
 
@@ -758,8 +812,9 @@ def main(argv):
 
     thread = threading.Thread(target=scanner_loop, name="scanner", daemon=True)
     thread.start()
+    threading.Thread(target=wal_keeper_loop, name="wal-keeper", daemon=True).start()
 
-    server = ThreadingHTTPServer((bind, port), Handler)
+    server = DashboardHTTPServer((bind, port), Handler)
     server.daemon_threads = True
     log_line("看板服务已启动 http://%s:%d  （数据源：%s）" % (bind, port, ", ".join(ingest.resolve_dirs(CONFIG)) or "无"))
     print("看板服务已启动： http://127.0.0.1:%d" % port)

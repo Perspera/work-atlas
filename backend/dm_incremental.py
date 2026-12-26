@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from backend import dm_ledger
 from backend.core import db
@@ -49,6 +50,13 @@ def _int_value(raw, label):
         return int(raw)
     except (TypeError, ValueError):
         _fail("%s 必须是整数：%r" % (label, raw), 422)
+
+
+def _touch_meta_max(conn, key, value):
+    """meta 里记录“最近一次发运落账时间”：只前进不后退（格式与 now_str 相同可直接比较）。"""
+    old = db.get_meta(conn, key, "") or ""
+    if value > old:
+        db.set_meta(conn, key, value)
 
 
 def _applied_row(conn, run_id):
@@ -212,6 +220,7 @@ def _ensure_not_stale(conn, batch):
 
 def apply_committed_batch(conn, run_id, applied_by="dm_sync"):
     """把一个 committed 批次增量落账；同批次重复调用返回首次结果，不重复写。"""
+    started = time.perf_counter()
     run_id = str(run_id or "").strip()
     _need(run_id, "run_id 不能为空", 422)
     existing = _applied_row(conn, run_id)
@@ -231,6 +240,7 @@ def apply_committed_batch(conn, run_id, applied_by="dm_sync"):
     except ValueError:
         _fail("批次日窗口时区非法，拒绝增量落账", 409)
     applied_by = str(applied_by or "dm_sync").strip()[:120] or "dm_sync"
+    t_load = time.perf_counter()
 
     with db.transaction(conn):
         # 双检：可能在上面的只读校验期间另一连接已落账同一批次。
@@ -259,5 +269,26 @@ def apply_committed_batch(conn, run_id, applied_by="dm_sync"):
                 now, applied_by, json.dumps(counts, ensure_ascii=False),
             ),
         )
+        if query_code == dm_ledger.QUERY_SHIP:
+            # 侧栏「出库数据更新」读这个时间：即使本批全部行与库内相同（未写任何行），
+            # 也代表该仓发运数据刚完成一次落账核对。
+            _touch_meta_max(conn, "ship_applied_at:" + warehouse_code, now)
+            _touch_meta_max(conn, "ship_applied_at", now)
         saved = _applied_row(conn, run_id)
+        # 落账成功即删除该批次的暂存正文（审计只需批次摘要与落账计数；重复 apply
+        # 直接返回审计里的首次结果，不再读正文）。回滚/失败时事务回滚，正文保留，
+        # 仍可同窗口重放。不删会以约 2.7GB/天/仓 的速度撑爆磁盘并拖慢全库。
+        conn.execute("DELETE FROM dm_sync_rows WHERE run_id=?", (run_id,))
+    done = time.perf_counter()
+    try:
+        db.log(
+            "增量落账 %s %s run_id=%s 行数=%d 更新=%s 未变=%s 新增=%s 加载=%.0fms 写阶段=%.0fms 总计=%.0fms"
+            % (
+                query_code, warehouse_code, run_id, len(rows),
+                counts.get("updated"), counts.get("unchanged"), counts.get("inserted"),
+                (t_load - started) * 1000, (done - t_load) * 1000, (done - started) * 1000,
+            )
+        )
+    except Exception:  # noqa: BLE001 - 日志失败不影响落账结果
+        pass
     return _apply_response(saved, duplicate=False)

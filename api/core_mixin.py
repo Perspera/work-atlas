@@ -5,6 +5,7 @@ from backend.archives import archive
 from backend.archives import archive_refresh
 from backend.core import db
 from backend.core import perms
+from backend.core import warehouses
 from backend.collect import ingest
 import json
 import os
@@ -19,9 +20,66 @@ from api.runtime import CONFIG, HUB, ApiError, log_line
 import time
 
 # shell 元信息（版本/日期/站点标题/区域名…）每次导航都拉一遍，且要跑十几条
-# 小查询。按「库版本 + 业务日 + 用户权限」缓存 10 秒：数据一变版本就变，
+# 小查询。按「库版本 + 业务日 + 用户权限 + 仓库范围」缓存 10 秒：数据一变版本就变，
 # 跨零点时业务日变化也会自然失效。
 _META_CACHE = {}  # type: dict
+# 元信息里的重查询部分（biz_dates / data_range 全表扫、outbound_updated_at 取
+# MAX(updated_at)、归档日期、区域名）按「库版本 + 业务日 + 仓库范围」另行缓存 30 秒，
+# 同一分公司/总部的多个账号共享同一份，避免每个页面加载都重算。
+_META_DATA_CACHE = {}  # type: dict
+_META_DATA_TTL = 30.0
+
+
+def _meta_scope_key(conn, user, perms_set):
+    """元信息缓存用的仓库范围键：总部=("hq",)，普通账号=("branch", 可见仓编码元组)。"""
+    if "action.users.manage" in perms_set:
+        return ("hq",)
+    try:
+        codes = warehouses.effective_warehouse_codes(conn, user)
+    except Exception:  # noqa: BLE001 - 范围算不出来时按无仓处理（fail closed）
+        codes = []
+    return ("branch", tuple(sorted(codes)))
+
+
+def _ship_applied_at(conn, scope_key):
+    """最近一次发运批次落账时间（apply 时写 meta；无变化批次也推进），按仓库范围取最大。"""
+    if scope_key[0] == "hq":
+        return db.get_meta(conn, "ship_applied_at", "") or ""
+    best = ""
+    for code in scope_key[1]:
+        value = db.get_meta(conn, "ship_applied_at:" + code, "") or ""
+        if value > best:
+            best = value
+    return best
+
+
+def _meta_data(conn, version, today, scope_key):
+    """按「库版本 + 业务日 + 仓库范围」缓存的元信息重查询部分。"""
+    key = (version, today, scope_key)
+    cached = _META_DATA_CACHE.get(key)
+    if cached and time.monotonic() - cached[0] < _META_DATA_TTL:
+        return cached[1]
+    rows = conn.execute("SELECT COUNT(*) AS c FROM source_files").fetchone()
+    ship_time = outbound_ship.latest_updated(conn) or ""
+    applied = _ship_applied_at(conn, scope_key)
+    if applied > ship_time:
+        ship_time = applied
+    data = {
+        "version": version,
+        "biz_dates": rules.biz_dates(conn),
+        "default_biz_date": rules.default_biz_date(conn),
+        "today": today,
+        # 侧栏「出库数据更新」：优先取发运账本最近一次落账时间（含无变化批次的核对）；
+        # 尚未接入 DM 发运数据时回退到旧出库归档时间。
+        "outbound_updated_at": ship_time or outbound_archive.latest_updated(conn),
+        "data_range": rules.data_range(conn),
+        "archived_dates": [x["biz_date"] for x in archive.list_dates(conn)],
+        "zone_names": rules.zone_name_map(conn),
+        "files": rows["c"] or 0,
+    }
+    _META_DATA_CACHE.clear()
+    _META_DATA_CACHE[key] = (time.monotonic(), data)
+    return data
 
 
 class CoreMixin:
@@ -29,31 +87,22 @@ class CoreMixin:
     def api_meta(self, _match, _query):
         # 只要拥有任一页面权限，就能加载 shell 元信息；避免只授权单页的账号被 403。
         self.require(*[code for code in perms.PERM_CODES if code.startswith("page.")])
-        key = (db.get_version(self.conn), db.today_str(), tuple(sorted(self.perms)))
+        version = db.get_version(self.conn)
+        today = db.today_str()
+        scope_key = _meta_scope_key(self.conn, self.user, self.perms)
+        key = (version, today, tuple(sorted(self.perms)), scope_key)
         cached = _META_CACHE.get(key)
         if cached and time.monotonic() - cached[0] < 10:
             return self.json_out(cached[1])
-        rows = self.conn.execute("SELECT COUNT(*) AS c FROM source_files").fetchone()
-        payload = {
+        payload = dict(_meta_data(self.conn, version, today, scope_key))
+        payload.update({
             "site_title": CONFIG.get("site_title"),
-            "version": db.get_version(self.conn),
-            "biz_dates": rules.biz_dates(self.conn),
-            "default_biz_date": rules.default_biz_date(self.conn),
-            "today": db.today_str(),
-            # 侧栏「出库数据更新」：优先取发运账本最近一次实际落账时间；
-            # 尚未接入 DM 发运数据时回退到旧出库归档时间。
-            "outbound_updated_at": (outbound_ship.latest_updated(self.conn)
-                                    or outbound_archive.latest_updated(self.conn)),
             "cutoff": CONFIG.get("cutoff_time", "16:00"),
             "last_scan": db.get_meta(self.conn, "last_scan_at", ""),
             "source_dirs": ingest.resolve_dirs(CONFIG),
-            "files": rows["c"] or 0,
             "scan_sec": CONFIG.get("scan_sec", 60),
-            "data_range": rules.data_range(self.conn),
-            "archived_dates": [x["biz_date"] for x in archive.list_dates(self.conn)],
             "permissions": sorted(self.perms),
-            "zone_names": rules.zone_name_map(self.conn),
-        }
+        })
         _META_CACHE.clear()
         _META_CACHE[key] = (time.monotonic(), payload)
         return self.json_out(payload)

@@ -8,7 +8,7 @@ import tempfile
 BASE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, BASE)
 
-from api.core_mixin import CoreMixin, _META_CACHE  # noqa: E402
+from api.core_mixin import CoreMixin, _META_CACHE, _META_DATA_CACHE  # noqa: E402
 from backend.archives import outbound_ship  # noqa: E402
 from backend.core import auth, db, warehouses  # noqa: E402
 
@@ -41,7 +41,9 @@ class MetaFake(CoreMixin):
 
 
 def meta(conn, user):
+    # 测试里直接改库（不推 data_version），两层缓存都要清掉再取。
     _META_CACHE.clear()
+    _META_DATA_CACHE.clear()
     handle = MetaFake(conn, user)
     CoreMixin.api_meta(handle, None, {})
     return handle.result or {}
@@ -134,6 +136,7 @@ def main():
             pass
         db._local.conn = old[2]
         _META_CACHE.clear()
+        _META_DATA_CACHE.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
     print("PASSED=%d FAILED=%d" % (PASSED, FAILED))

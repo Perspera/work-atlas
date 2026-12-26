@@ -5,6 +5,7 @@ import hmac
 import os
 import re
 import secrets
+import sqlite3
 from datetime import datetime, timedelta
 
 from backend.core import db
@@ -164,22 +165,43 @@ def create_session(conn, user_id, ip, ua, hours=12):
 
 
 def session_user(conn, token, touch_hours=12):
+    """按 Cookie 令牌解析登录用户。
+
+    滑动续期写库必须节流：每个请求都 `UPDATE sessions` 会让所有 GET 都去抢
+    SQLite 唯一的写锁，一遇到 DM 落账这类长写事务就整站排队（线上 2026-12-26
+    的页面变慢根因之一）。这里只在剩余有效期不足 `touch_hours - 1` 小时时
+    才续期一次（连续使用时约每小时一次）；续期失败（写锁被占等）不影响本次请求。
+    """
     if not token:
         return None
     row = conn.execute("SELECT * FROM sessions WHERE token=?", (token,)).fetchone()
     if not row:
         return None
-    if row["expires_at"] < db.now_str():
-        conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+    now = datetime.now()
+    now_text = now.strftime("%Y-%m-%d %H:%M:%S")
+    if row["expires_at"] < now_text:
+        try:
+            conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+        except sqlite3.OperationalError:
+            pass
         return None
-    # 滑动续期
-    conn.execute(
-        "UPDATE sessions SET expires_at=? WHERE token=?",
-        (
-            (datetime.now() + timedelta(hours=touch_hours)).strftime("%Y-%m-%d %H:%M:%S"),
-            token,
-        ),
-    )
+    # 滑动续期节流：剩余有效期 ≤ touch_hours - 1 小时才 UPDATE（约每小时最多一次）。
+    try:
+        expires = datetime.strptime(str(row["expires_at"] or ""), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        expires = None
+    threshold = now + timedelta(hours=max(0, float(touch_hours) - 1))
+    if expires is None or expires <= threshold:
+        try:
+            conn.execute(
+                "UPDATE sessions SET expires_at=? WHERE token=?",
+                (
+                    (now + timedelta(hours=touch_hours)).strftime("%Y-%m-%d %H:%M:%S"),
+                    token,
+                ),
+            )
+        except sqlite3.OperationalError:
+            pass  # 续期失败不阻断本次请求；下一请求仍会重试（当前有效期仍然足够）
     user = get_user(conn, row["user_id"])
     if not user or user["status"] != "active":
         return None

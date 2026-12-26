@@ -752,6 +752,19 @@ def scanner_loop():
         source_archive.cleanup(conn)
     except Exception:  # noqa: BLE001
         log_line("归档初始化失败\n%s" % traceback.format_exc())
+    try:
+        # 升级前已落账批次残留的 dm_sync_rows 正文只在历史库里有：启动时后台清一次
+        # （分小块删，不久占写锁）；之后每次落账成功都会在落账事务里顺手删掉本批正文。
+        from backend.dm_sync import ledger as dm_sync_ledger
+
+        cleaned = dm_sync_ledger.cleanup_applied_rows(conn, chunk=2000, sleep_s=0.05)
+        if cleaned.get("deleted"):
+            log_line(
+                "已清理已落账批次的 dm_sync_rows 正文：%s 个批次 / %s 行"
+                % (cleaned.get("run_ids"), cleaned.get("deleted"))
+            )
+    except Exception:  # noqa: BLE001
+        log_line("清理 dm_sync_rows 历史正文失败\n%s" % traceback.format_exc())
     while True:
         try:
             before = db.get_version(conn)

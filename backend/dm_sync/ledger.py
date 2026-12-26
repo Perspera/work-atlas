@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import re
+import time
 
 from backend.core import db
 from backend.dm_sync.timewindow import effective_schedule_offset, normalize_utc_offset
@@ -350,17 +351,25 @@ def add_chunk(conn, run_id, body):
     _need(_is_int(row_start) and row_start >= 0, "row_start 必须是非负整数")
     _need(isinstance(rows, list) and len(rows) > 0, "rows 必须是非空数组")
     now = now_str()
+    row_count = len(rows)
+
+    # 行校验、规范化 JSON 与 sha256 都放在写事务之外（读快照即可）：写锁只覆盖最后
+    # 插入分片、更新计数的一瞬间，不再一边做重活一边占着全库唯一的写锁。
+    batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
+    _need(batch is not None, "批次不存在", 404)
+    _need(batch["status"] == "staging", "批次状态为 %s，不能继续写分片" % batch["status"], 409)
+    _need(chunk_index < batch["total_chunks"], "chunk_index 超出 total_chunks", 422)
+    _need(row_start + row_count <= batch["expected_rows"], "分片行范围超出 expected_rows", 422)
+    columns = json.loads(batch["columns_json"])
+    clean = _validate_chunk_rows(rows, columns, "chunk %d" % chunk_index)
+    rows_json = canonical_json(clean)
+    digest = sha256_text(rows_json)
+
     with db.transaction(conn):
+        # 进写事务后复核批次状态，避免与 finalize / 失败标记并发时写进已关闭的批次。
         batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
         _need(batch is not None, "批次不存在", 404)
         _need(batch["status"] == "staging", "批次状态为 %s，不能继续写分片" % batch["status"], 409)
-        _need(chunk_index < batch["total_chunks"], "chunk_index 超出 total_chunks", 422)
-        row_count = len(rows)
-        _need(row_start + row_count <= batch["expected_rows"], "分片行范围超出 expected_rows", 422)
-        columns = json.loads(batch["columns_json"])
-        clean = _validate_chunk_rows(rows, columns, "chunk %d" % chunk_index)
-        rows_json = canonical_json(clean)
-        digest = sha256_text(rows_json)
 
         old = conn.execute(
             "SELECT * FROM dm_sync_chunks WHERE run_id=? AND chunk_index=?", (run_id, chunk_index)
@@ -416,110 +425,138 @@ def finalize_batch(conn, run_id, body):
     _need(_valid_run, "run_id 不合法")
     _need(isinstance(body, dict), "请求体必须是 JSON 对象")
     now = now_str()
+
+    def _committed_response(batch_row):
+        # 幂等提交：返回已提交信息，但不能用不同的声明数据覆盖。
+        if "rows_sha256" in body:
+            _need(body.get("rows_sha256") == batch_row["rows_sha256"], "批次已提交，rows_sha256 不一致", 409)
+        if "row_count" in body:
+            _need(body.get("row_count") == batch_row["expected_rows"], "批次已提交，行数不一致", 409)
+        return {
+            "run_id": run_id, "status": "committed", "duplicate": True,
+            "stored_rows": batch_row["stored_rows"], "rows_sha256": batch_row["rows_sha256"],
+            "committed_at": batch_row["committed_at"],
+        }
+
+    def _check_status(row):
+        if row["status"] == "committed":
+            return _committed_response(row)
+        if row["status"] == "failed":
+            raise LedgerError(409, "批次已失败，不能提交：%s" % row["error"])
+        return None
+
+    # ---- 写事务之外：声明校验、分片解析与整批摘要（重活不再占着写锁）----
+    batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
+    _need(batch is not None, "批次不存在", 404)
+    early = _check_status(batch)
+    if early is not None:
+        return early
+
     failure = None
+    # 可选的提交声明必须与 create 一致。
+    provided_count = body.get("row_count", body.get("expected_rows"))
+    if provided_count is not None and provided_count != batch["expected_rows"]:
+        failure = "finalize 行数与 create.expected_rows 不一致"
+    if failure is None and "total_chunks" in body and body.get("total_chunks") != batch["total_chunks"]:
+        failure = "finalize total_chunks 与 create 不一致"
+    if failure is None and "rows_sha256" in body and body.get("rows_sha256") != batch["rows_sha256"]:
+        failure = "finalize rows_sha256 与 create 不一致"
+
+    chunks = conn.execute(
+        "SELECT chunk_index, row_start, row_count, rows_sha256, rows_json FROM dm_sync_chunks "
+        "WHERE run_id=? ORDER BY chunk_index",
+        (run_id,),
+    ).fetchall()
+    rows = []
+    expected_start = 0
+    if failure is None and len(chunks) != batch["total_chunks"]:
+        failure = "分片数不完整：期望 %d，收到 %d" % (batch["total_chunks"], len(chunks))
+    if failure is None:
+        for pos, chunk in enumerate(chunks):
+            if chunk["chunk_index"] != pos:
+                failure = "分片编号不连续：缺少分片 %d" % pos
+                break
+            if chunk["row_start"] != expected_start:
+                failure = "分片 %d 起始行应为 %d，实际 %d" % (pos, expected_start, chunk["row_start"])
+                break
+            try:
+                chunk_rows = json.loads(chunk["rows_json"])
+            except Exception:
+                failure = "分片 %d 的行数据损坏" % pos
+                break
+            if not isinstance(chunk_rows, list) or len(chunk_rows) != chunk["row_count"]:
+                failure = "分片 %d 行数与登记不一致" % pos
+                break
+            if sha256_text(chunk["rows_json"]) != chunk["rows_sha256"]:
+                failure = "分片 %d 的行哈希不一致" % pos
+                break
+            rows.extend(chunk_rows)
+            expected_start += chunk["row_count"]
+    if failure is None and len(rows) != batch["expected_rows"]:
+        failure = "最终行数不一致：期望 %d，收到 %d" % (batch["expected_rows"], len(rows))
+    digest = None
+    if failure is None:
+        digest = rows_digest(rows)
+        if digest != batch["rows_sha256"]:
+            failure = "整批 rows_sha256 校验失败"
+
+    # ---- 写事务：只做状态复核 + 落库/失败标记 ----
+    if failure is not None:
+        with db.transaction(conn):
+            current = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
+            _need(current is not None, "批次不存在", 404)
+            early = _check_status(current)
+            if early is not None:
+                return early
+            _fail_staging(conn, current, failure, now)
+        # 走到这里说明 finalize 校验失败；事务已提交为 failed，再向机器人报 422。
+        raise LedgerError(422, failure or "finalize 校验失败")
+
     with db.transaction(conn):
-        batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
-        _need(batch is not None, "批次不存在", 404)
-        if batch["status"] == "committed":
-            # 幂等提交：返回已提交信息，但不能用不同的声明数据覆盖。
-            if "rows_sha256" in body:
-                _need(body.get("rows_sha256") == batch["rows_sha256"], "批次已提交，rows_sha256 不一致", 409)
-            if "row_count" in body:
-                _need(body.get("row_count") == batch["expected_rows"], "批次已提交，行数不一致", 409)
-            return {
-                "run_id": run_id, "status": "committed", "duplicate": True,
-                "stored_rows": batch["stored_rows"], "rows_sha256": batch["rows_sha256"],
-                "committed_at": batch["committed_at"],
-            }
-        if batch["status"] == "failed":
-            raise LedgerError(409, "批次已失败，不能提交：%s" % batch["error"])
-
-        # 可选的提交声明必须与 create 一致。
-        provided_count = body.get("row_count", body.get("expected_rows"))
-        if provided_count is not None and provided_count != batch["expected_rows"]:
-            failure = "finalize 行数与 create.expected_rows 不一致"
-        if failure is None and "total_chunks" in body and body.get("total_chunks") != batch["total_chunks"]:
-            failure = "finalize total_chunks 与 create 不一致"
-        if failure is None and "rows_sha256" in body and body.get("rows_sha256") != batch["rows_sha256"]:
-            failure = "finalize rows_sha256 与 create 不一致"
-
-        chunks = conn.execute(
-            "SELECT chunk_index, row_start, row_count, rows_sha256, rows_json FROM dm_sync_chunks "
-            "WHERE run_id=? ORDER BY chunk_index",
-            (run_id,),
-        ).fetchall()
-        rows = []
-        expected_start = 0
-        if failure is None and len(chunks) != batch["total_chunks"]:
-            failure = "分片数不完整：期望 %d，收到 %d" % (batch["total_chunks"], len(chunks))
-        if failure is None:
-            for pos, chunk in enumerate(chunks):
-                if chunk["chunk_index"] != pos:
-                    failure = "分片编号不连续：缺少分片 %d" % pos
-                    break
-                if chunk["row_start"] != expected_start:
-                    failure = "分片 %d 起始行应为 %d，实际 %d" % (pos, expected_start, chunk["row_start"])
-                    break
-                try:
-                    chunk_rows = json.loads(chunk["rows_json"])
-                except Exception:
-                    failure = "分片 %d 的行数据损坏" % pos
-                    break
-                if not isinstance(chunk_rows, list) or len(chunk_rows) != chunk["row_count"]:
-                    failure = "分片 %d 行数与登记不一致" % pos
-                    break
-                if sha256_text(chunk["rows_json"]) != chunk["rows_sha256"]:
-                    failure = "分片 %d 的行哈希不一致" % pos
-                    break
-                rows.extend(chunk_rows)
-                expected_start += chunk["row_count"]
-        if failure is None and len(rows) != batch["expected_rows"]:
-            failure = "最终行数不一致：期望 %d，收到 %d" % (batch["expected_rows"], len(rows))
-        if failure is None:
-            digest = rows_digest(rows)
-            if digest != batch["rows_sha256"]:
-                failure = "整批 rows_sha256 校验失败"
-
-        if failure is not None:
-            _fail_staging(conn, batch, failure, now)
-        else:
-            conn.execute("DELETE FROM dm_sync_rows WHERE run_id=?", (run_id,))
-            conn.executemany(
-                "INSERT INTO dm_sync_rows (run_id, row_index, row_json) VALUES (?, ?, ?)",
-                [(run_id, i, canonical_json(row)) for i, row in enumerate(rows)],
-            )
-            # 提交后释放暂存分片中的行正文，元数据/哈希仍保留供审计。
-            conn.execute("UPDATE dm_sync_chunks SET rows_json='' WHERE run_id=?", (run_id,))
-            conn.execute(
-                "UPDATE dm_sync_batches SET status='committed', stored_rows=?, received_chunks=?, "
-                "error='', updated_at=?, committed_at=? WHERE run_id=?",
-                (len(rows), len(chunks), now, now, run_id),
-            )
-            conn.execute(
-                """
-                INSERT INTO dm_sync_state
-                    (query_code, warehouse_code, last_attempt_at, last_success_at, last_error,
-                     consecutive_failures, last_run_id, updated_at)
-                VALUES (?, ?, ?, ?, '', 0, ?, ?)
-                ON CONFLICT(query_code, warehouse_code) DO UPDATE SET
-                    last_attempt_at=excluded.last_attempt_at,
-                    last_success_at=excluded.last_success_at,
-                    last_error='',
-                    consecutive_failures=0,
-                    last_run_id=excluded.last_run_id,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    batch["query_code"], batch["warehouse_code"], now, now, run_id, now,
-                ),
-            )
-            return {
-                "run_id": run_id, "status": "committed", "duplicate": False,
-                "stored_rows": len(rows), "rows_sha256": digest, "committed_at": now,
-            }
-
-    # 走到这里说明 finalize 校验失败；事务已提交为 failed，再向机器人报 422。
-    raise LedgerError(422, failure or "finalize 校验失败")
+        current = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
+        _need(current is not None, "批次不存在", 404)
+        early = _check_status(current)
+        if early is not None:
+            return early
+        # 校验期间不应再有分片写入；数量变了说明和并发写入撞上，让机器人重试。
+        chunk_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM dm_sync_chunks WHERE run_id=?", (run_id,)
+        ).fetchone()["c"]
+        _need(chunk_total == len(chunks), "分片在提交校验期间发生变化，请重试", 409)
+        conn.execute("DELETE FROM dm_sync_rows WHERE run_id=?", (run_id,))
+        conn.executemany(
+            "INSERT INTO dm_sync_rows (run_id, row_index, row_json) VALUES (?, ?, ?)",
+            [(run_id, i, canonical_json(row)) for i, row in enumerate(rows)],
+        )
+        # 提交后释放暂存分片中的行正文，元数据/哈希仍保留供审计。
+        conn.execute("UPDATE dm_sync_chunks SET rows_json='' WHERE run_id=?", (run_id,))
+        conn.execute(
+            "UPDATE dm_sync_batches SET status='committed', stored_rows=?, received_chunks=?, "
+            "error='', updated_at=?, committed_at=? WHERE run_id=?",
+            (len(rows), len(chunks), now, now, run_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO dm_sync_state
+                (query_code, warehouse_code, last_attempt_at, last_success_at, last_error,
+                 consecutive_failures, last_run_id, updated_at)
+            VALUES (?, ?, ?, ?, '', 0, ?, ?)
+            ON CONFLICT(query_code, warehouse_code) DO UPDATE SET
+                last_attempt_at=excluded.last_attempt_at,
+                last_success_at=excluded.last_success_at,
+                last_error='',
+                consecutive_failures=0,
+                last_run_id=excluded.last_run_id,
+                updated_at=excluded.updated_at
+            """,
+            (
+                current["query_code"], current["warehouse_code"], now, now, run_id, now,
+            ),
+        )
+        return {
+            "run_id": run_id, "status": "committed", "duplicate": False,
+            "stored_rows": len(rows), "rows_sha256": digest, "committed_at": now,
+        }
 
 
 def record_failure(conn, body):
@@ -612,3 +649,36 @@ def list_state(conn):
         "SELECT * FROM dm_sync_state ORDER BY query_code, warehouse_code"
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def cleanup_applied_rows(conn, chunk=2000, sleep_s=0.0):
+    """删除已落账批次残留的 `dm_sync_rows` 正文（升级前积累的历史行）。
+
+    - 只删已有 `dm_ledger_applies` 审计的 run_id：已落账批次不再需要正文
+      （重复 apply 直接返回首次结果；审计看 `dm_sync_batches` 摘要与计数）；
+    - committed 但尚未落账的批次保留正文，供同窗口重放；
+    - 按小块事务删除（默认 2000 行），每块之间可选 sleep，避免长时间占写锁。
+
+    返回 {"run_ids": 涉及的批次数, "deleted": 删除行数}。
+    """
+    rows = conn.execute(
+        "SELECT DISTINCT r.run_id AS run_id FROM dm_sync_rows r "
+        "JOIN dm_ledger_applies a ON a.run_id = r.run_id"
+    ).fetchall()
+    deleted = 0
+    for row in rows:
+        rid = row["run_id"]
+        while True:
+            with db.transaction(conn):
+                cur = conn.execute(
+                    "DELETE FROM dm_sync_rows WHERE rowid IN ("
+                    " SELECT rowid FROM dm_sync_rows WHERE run_id=? LIMIT ?)",
+                    (rid, int(chunk)),
+                )
+                n = cur.rowcount or 0
+            deleted += n
+            if n < int(chunk):
+                break
+            if sleep_s:
+                time.sleep(sleep_s)
+    return {"run_ids": len(rows), "deleted": deleted}

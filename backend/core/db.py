@@ -814,6 +814,11 @@ def _log(message):
         pass
 
 
+def log(message):
+    """给 backend 模块写一行运行日志（走 api.runtime.log_line 注入的钩子）。"""
+    _log(message)
+
+
 class DatabaseBusy(RuntimeError):
     """等待写锁超时：调用方应转成用户能看懂的提示，而不是裸 SQLite 文案。"""
 
@@ -905,6 +910,12 @@ def connect(timeout=20):
         try:
             # 立即截断到上限，避免 WAL 无限增长（旧库重启时立即生效）。
             conn.execute("PRAGMA journal_size_limit=%d" % WAL_SIZE_LIMIT)
+        except sqlite3.Error:
+            pass
+        try:
+            # 关闭 commit 时的自动 checkpoint：大事务（finalize/apply）的 commit 不再
+            # 顺带做几百毫秒到数秒的 WAL 回写，改由后台 wal_keeper_loop 定期 PASSIVE 收敛。
+            conn.execute("PRAGMA wal_autocheckpoint=0")
         except sqlite3.Error:
             pass
         # 临时表/排序溢写强制走内存，不依赖 OS 临时目录（%TEMP%）。
@@ -1374,6 +1385,8 @@ def _migrate_ledger(conn):
         CREATE UNIQUE INDEX IF NOT EXISTS ux_ship_fact
           ON ship_lines(warehouse_code, fact_key);
         CREATE INDEX IF NOT EXISTS ix_ship_wh_date ON ship_lines(warehouse_code, biz_date);
+        CREATE INDEX IF NOT EXISTS ix_ship_updated ON ship_lines(updated_at);
+        CREATE INDEX IF NOT EXISTS ix_ship_wh_updated ON ship_lines(warehouse_code, updated_at);
         CREATE UNIQUE INDEX IF NOT EXISTS ux_inbound_fact
           ON inbound_lines(warehouse_code, fact_key);
         CREATE UNIQUE INDEX IF NOT EXISTS ux_inbound_line
