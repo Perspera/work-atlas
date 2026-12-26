@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """用户、用户组、权限、数据范围与审计"""
 
+from backend.core import audit_actions
 from backend.core import auth
 from backend.core import db
+from backend import exporting
 from backend.collect import ingest
 from backend.domain import user_import
 import json
@@ -11,13 +13,14 @@ from backend.core import perms
 from backend.core import warehouses as wh
 import re
 import tempfile
+import urllib.parse
 
 from api.runtime import ApiError
 
 
 class AdminMixin:
 
-    def api_users(self, _match, _query):
+    def api_users(self, _match, query):
         self.require("action.users.manage")
         rows = self.conn.execute(
             "SELECT u.*, b.name AS branch_name FROM users u "
@@ -326,17 +329,100 @@ class AdminMixin:
 
     def api_audit(self, _match, query):
         self.require("action.audit.view")
-        page = max(1, int((query.get("page") or ["1"])[0] or 1))
-        size = 50
-        total = self.conn.execute("SELECT COUNT(*) AS c FROM audit_log").fetchone()["c"]
+        query = query or {}
+
+        def arg(name, default=""):
+            return (query.get(name) or [default])[0]
+
+        user = arg("user").strip()
+        action = arg("action").strip()
+        target = arg("target").strip()
+        date_from = arg("date_from").strip()
+        date_to = arg("date_to").strip()
+        only_error = arg("only_error") in ("1", "true", "yes")
+        try:
+            page = max(1, int(arg("page", "1") or 1))
+        except ValueError:
+            page = 1
+        try:
+            size = int(arg("page_size", "50") or 50)
+        except ValueError:
+            size = 50
+        size = max(1, min(200, size))
+
+        clauses = ["1=1"]
+        params = []
+        if user:
+            clauses.append("LOWER(COALESCE(username,'')) LIKE ?")
+            params.append("%" + user.lower() + "%")
+        if action:
+            matched = audit_actions.match_codes(action)
+            clause = "LOWER(COALESCE(action,'')) LIKE ?"
+            params.append("%" + action.lower() + "%")
+            if matched:
+                clause = "(" + clause + " OR action IN (" + ",".join("?" for _ in matched) + "))"
+                params.extend(matched)
+            clauses.append(clause)
+        if target:
+            clauses.append("LOWER(COALESCE(target,'')) LIKE ?")
+            params.append("%" + target.lower() + "%")
+        if date_from:
+            clauses.append("substr(COALESCE(ts,''),1,10) >= ?")
+            params.append(date_from[:10])
+        if date_to:
+            clauses.append("substr(COALESCE(ts,''),1,10) <= ?")
+            params.append(date_to[:10])
+        where = " AND ".join(clauses)
+        error_clause = (
+            "(LOWER(COALESCE(action,'')) LIKE '%fail%' "
+            "OR LOWER(COALESCE(action,'')) LIKE '%error%' "
+            "OR LOWER(COALESCE(action,'')) LIKE '%deny%')"
+        )
+        if only_error:
+            where += " AND " + error_clause
+        total = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE " + where, params
+        ).fetchone()["c"]
+        user_total = self.conn.execute(
+            "SELECT COUNT(DISTINCT COALESCE(username,'—')) AS c FROM audit_log WHERE " + where, params
+        ).fetchone()["c"]
+        error_total = self.conn.execute(
+            "SELECT COUNT(*) AS c FROM audit_log WHERE " + where + " AND " + error_clause, params
+        ).fetchone()["c"]
+        pages = max(1, (int(total) + size - 1) // size)
+        page = min(page, pages)
         rows = self.conn.execute(
-            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?", (size, (page - 1) * size)
+            "SELECT * FROM audit_log WHERE " + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
+            params + [size, (page - 1) * size],
         ).fetchall()
+        actions = [r["action"] for r in self.conn.execute(
+            "SELECT DISTINCT action FROM audit_log WHERE COALESCE(action,'')<>'' ORDER BY action"
+        )]
+        users = [r["username"] for r in self.conn.execute(
+            "SELECT DISTINCT username FROM audit_log WHERE COALESCE(username,'')<>'' ORDER BY username"
+        )]
         self.json_out(
             {
                 "total": total,
                 "page": page,
                 "size": size,
+                "pages": pages,
+                "user_total": user_total,
+                "error_total": error_total,
+                "actions": actions,
+                "action_labels": {
+                    code: audit_actions.label_for(code)
+                    for code in actions
+                },
+                "users": users,
+                "filters": {
+                    "user": user,
+                    "action": action,
+                    "target": target,
+                    "date_from": date_from,
+                    "date_to": date_to,
+                    "only_error": only_error,
+                },
                 "rows": [
                     {
                         "id": r["id"],
@@ -344,12 +430,75 @@ class AdminMixin:
                         "username": r["username"],
                         "ip": r["ip"],
                         "action": r["action"],
+                        "action_label": audit_actions.label_for(r["action"]),
                         "target": r["target"],
                         "detail": r["detail"],
                     }
                     for r in rows
                 ],
             }
+        )
+
+    def api_audit_export(self, _match, query):
+        self.require("action.audit.view")
+        query = query or {}
+
+        def arg(name, default=""):
+            return (query.get(name) or [default])[0]
+
+        user = arg("user").strip()
+        action = arg("action").strip()
+        target = arg("target").strip()
+        date_from = arg("date_from").strip()
+        date_to = arg("date_to").strip()
+        only_error = arg("only_error") in ("1", "true", "yes")
+        clauses = ["1=1"]
+        params = []
+        if user:
+            clauses.append("LOWER(COALESCE(username,'')) LIKE ?")
+            params.append("%" + user.lower() + "%")
+        if action:
+            matched = audit_actions.match_codes(action)
+            clause = "LOWER(COALESCE(action,'')) LIKE ?"
+            params.append("%" + action.lower() + "%")
+            if matched:
+                clause = "(" + clause + " OR action IN (" + ",".join("?" for _ in matched) + "))"
+                params.extend(matched)
+            clauses.append(clause)
+        if target:
+            clauses.append("LOWER(COALESCE(target,'')) LIKE ?")
+            params.append("%" + target.lower() + "%")
+        if date_from:
+            clauses.append("substr(COALESCE(ts,''),1,10) >= ?")
+            params.append(date_from[:10])
+        if date_to:
+            clauses.append("substr(COALESCE(ts,''),1,10) <= ?")
+            params.append(date_to[:10])
+        if only_error:
+            clauses.append(
+                "(LOWER(COALESCE(action,'')) LIKE '%fail%' "
+                "OR LOWER(COALESCE(action,'')) LIKE '%error%' "
+                "OR LOWER(COALESCE(action,'')) LIKE '%deny%')"
+            )
+        rows = self.conn.execute(
+            "SELECT ts, username, ip, action, target, detail FROM audit_log WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY id DESC LIMIT 50000",
+            params,
+        ).fetchall()
+        table = [["时间", "用户", "IP", "动作", "动作编码", "对象", "详情"]]
+        for row in rows:
+            table.append([
+                row["ts"], row["username"] or "", row["ip"] or "",
+                audit_actions.label_for(row["action"]), row["action"] or "",
+                row["target"] or "", row["detail"] or "",
+            ])
+        body = exporting.csv_bytes(table)
+        stamp = db.now_str().replace("-", "").replace(":", "").replace(" ", "_")
+        filename = "审计日志_%s.csv" % stamp
+        self._send(
+            200, body, "text/csv; charset=utf-8",
+            {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
         )
 
     def _groups_payload(self):

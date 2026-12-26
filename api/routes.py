@@ -105,6 +105,7 @@ ROUTES = [
             ("GET", r"^/api/permissions$", "api_permissions"),
             ("PUT", r"^/api/permissions/group/(\d+)$", "api_permission_group"),
             ("GET", r"^/api/audit$", "api_audit"),
+            ("GET", r"^/api/audit/export$", "api_audit_export"),
             ("GET", r"^/api/export/summary$", "api_export_summary"),
             ("GET", r"^/api/export/archive$", "api_export_archive"),
             ("GET", r"^/api/wms-download$", "api_wms_download_state"),
