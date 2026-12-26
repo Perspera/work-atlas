@@ -8,7 +8,7 @@
 #   1. 本地打包（排除 .git / 缓存 / 运行数据）
 #   2. 上传到 releases/<时间戳>/，data 指向 shared/data
 #   3. 原子切换 current 软链并重启服务
-#   4. 健康检查失败自动切回上一个版本
+#   4. 健康检查（含首次迁移等待）失败自动切回上一个版本
 #   5. 只保留最近 N 个版本
 #
 # 注意：本文件必须保持 UTF-8 with BOM，否则 PowerShell 5 会按 ANSI 解析中文而报错。
@@ -18,10 +18,13 @@ param(
     [string]$AppDir = '/opt/work-atlas',
     [string]$Service = 'work-atlas',
     [int]$Port = 18082,
-    [int]$Keep = 5
+    [int]$Keep = 5,
+    [int]$HealthTimeoutSeconds = 300
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Keep -lt 1) { throw 'Keep 必须 >= 1' }
+if ($HealthTimeoutSeconds -lt 1) { throw 'HealthTimeoutSeconds 必须 >= 1' }
 
 $repo = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -42,15 +45,25 @@ if (Test-Path $localTgz) { Remove-Item $localTgz -Force }
     --exclude='./.trae' `
     --exclude='./.trae-html-share-packages' `
     --exclude='./.scratch' `
+    --exclude='./.tmp' `
+    --exclude='./.venv' `
+    --exclude='./.idea' `
+    --exclude='./.taste-skill' `
     --exclude='./data' `
     --exclude='./__pycache__' `
     --exclude='./tools/__pycache__' `
+    --exclude='./dm_incremental_flow_*' `
+    --exclude='./dm_ledger_m2_*' `
+    --exclude='./m3_archive_test_*' `
+    --exclude='./wa-release-*.sh' `
     --exclude='./frontend/node_modules' `
     --exclude='./tools/wms_download/logs' `
     --exclude='./tools/wms_download/downloads' `
     --exclude='./tools/wms_download/profile' `
     --exclude='./tools/wms_download/node_modules' `
     --exclude='./tools/wms_download/secrets.local.json' `
+    --exclude='./tools/dm_sync/logs' `
+    --exclude='./tools/dm_sync/__pycache__' `
     -C $repo .
 if ($LASTEXITCODE -ne 0) { throw '打包失败' }
 Write-Host ("  已生成 {0:N1} MB" -f ((Get-Item $localTgz).Length / 1MB))
@@ -66,6 +79,7 @@ REL=$APP/releases/__STAMP__
 PORT=__PORT__
 SVC=__SERVICE__
 KEEP=__KEEP__
+WAIT=__WAIT__
 TGZ=__TGZ__
 
 # 首次迁移：把原来散在 APP/data 的运行数据收拢到 shared/data
@@ -111,16 +125,26 @@ ln -sfn "$REL" "$APP/current"
 systemctl restart "$SVC"
 
 OK=0
-for i in $(seq 1 30); do
+for i in $(seq 1 "$WAIT"); do
     if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then OK=1; break; fi
     sleep 1
 done
 
 if [ "$OK" != "1" ]; then
-    echo "  健康检查失败，回滚到 ${PREV:-无}"
+    echo "  健康检查失败（已等待 ${WAIT} 秒），回滚到 ${PREV:-无}"
     if [ -n "$PREV" ] && [ -d "$PREV" ]; then
         ln -sfn "$PREV" "$APP/current"
         systemctl restart "$SVC"
+        RESTORED=0
+        for i in $(seq 1 30); do
+            if curl -fsS "http://127.0.0.1:$PORT/api/health" >/dev/null 2>&1; then RESTORED=1; break; fi
+            sleep 1
+        done
+        if [ "$RESTORED" = "1" ]; then
+            echo "  已回滚，旧版本健康检查通过"
+        else
+            echo "  警告：已切回旧版本，但 30 秒内健康检查仍未通过，请人工检查"
+        fi
     fi
     tail -20 /var/log/work-atlas.log 2>/dev/null
     rm -f "$TGZ"
@@ -150,6 +174,7 @@ $remote = $remote.Replace('__STAMP__', $stamp)
 $remote = $remote.Replace('__PORT__', [string]$Port)
 $remote = $remote.Replace('__SERVICE__', $Service)
 $remote = $remote.Replace('__KEEP__', [string]$Keep)
+$remote = $remote.Replace('__WAIT__', [string]$HealthTimeoutSeconds)
 $remote = $remote.Replace('__TGZ__', $remoteTgz)
 $remote = $remote -replace "`r`n", "`n"
 
@@ -161,7 +186,11 @@ Write-Host "== 3/4 上传部署脚本 ==" -ForegroundColor Cyan
 if ($LASTEXITCODE -ne 0) { throw '上传部署脚本失败' }
 
 Write-Host "== 4/4 切换与校验 ==" -ForegroundColor Cyan
-& ssh -o BatchMode=yes -o StrictHostKeyChecking=no $Target "bash $remoteSh; rm -f $remoteSh"
+Write-Host "  健康检查最多等待 $HealthTimeoutSeconds 秒（首次迁移可能较慢）"
+# 注意保留远程 bash 的真实退出码：不能把 rm 放在 bash 后面直接作为最后一条命令，
+# 否则 ssh 返回的是 rm 的状态，发布失败会被显示成成功。
+$sshCommand = "bash '$remoteSh'; rc=`$?; rm -f '$remoteSh'; exit `$rc"
+& ssh -o BatchMode=yes -o StrictHostKeyChecking=no $Target $sshCommand
 $code = $LASTEXITCODE
 
 Remove-Item $localTgz, $localSh -Force -ErrorAction SilentlyContinue
