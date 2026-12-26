@@ -64,3 +64,12 @@ dist/
 frontend/.build-tmp/
 
 .wa-build-tmp/
+
+# ===== Local runtime backups, rehearsals and test residue (never commit) =====
+/data/backups/
+/data/rehearsal/
+/data/m4_online/
+/data/run_m3_server.cmd
+/dm_*/
+/m3_*_test_*/
+/wa-release-*.sh
