@@ -6,12 +6,32 @@ from backend.archives import battery_archive
 from backend.core import db
 from backend import exporting
 import os
-from backend.archives import outbound_archive
+from backend.archives import outbound_archive, outbound_ship
 import re
 from backend.domain import rules
 import urllib.parse
 
 from api.runtime import CONFIG, ApiError
+
+
+def _outbound_source(conn, date):
+    """与出库归档页面一致的来源选择：指定日期有发运数据优先；否则回退旧快照。"""
+    day = (date or "").strip()
+    if day:
+        if outbound_ship.get_meta(conn, day):
+            return "ship", day
+        if outbound_archive.get_meta(conn, day):
+            return "archive", day
+        return None, day
+    ship_dates = outbound_ship.list_dates(conn)
+    old_dates = outbound_archive.list_dates(conn)
+    best_ship = ship_dates[0]["biz_date"] if ship_dates else ""
+    best_old = old_dates[0]["biz_date"] if old_dates else ""
+    if best_old > best_ship:
+        return "archive", best_old
+    if best_ship:
+        return "ship", best_ship
+    return None, ""
 
 
 class ExportMixin:
@@ -233,20 +253,28 @@ class ExportMixin:
         self.require("action.export")
         filters = self._outbound_filters(query)
         date = (query.get("date") or [""])[0].strip()
-        table = outbound_archive.export_table(
-            self.conn, filters=filters,
+        source, resolved = _outbound_source(self.conn, date)
+        kwargs = dict(
+            filters=filters,
             date_col=(query.get("date_col") or [""])[0].strip(),
             date_from=(query.get("from") or [""])[0].strip(),
             date_to=(query.get("to") or [""])[0].strip(),
-            biz_date=date or None,
+            biz_date=resolved or None,
         )
+        if source == "ship":
+            table = outbound_ship.export_table(self.conn, **kwargs)
+            meta = outbound_ship.get_meta(self.conn, resolved) or {}
+        elif source == "archive":
+            table = outbound_archive.export_table(self.conn, **kwargs)
+            meta = outbound_archive.get_meta(self.conn, resolved) or {}
+        else:
+            table, meta = None, {}
         if table is None:
             raise ApiError(404, "还没有出库文件归档")
         header, rows = table
-        meta = outbound_archive.get_meta(self.conn, date or None) or {}
         db.audit(self.conn, self.user, self.client_ip(), "outbound_archive.export",
                  meta.get("name") or "", "筛选导出")
-        name = os.path.splitext(meta.get("name") or "出库归档")[0] + "_" + (date or "最新") + "_筛选"
+        name = os.path.splitext(meta.get("name") or "出库归档")[0] + "_" + (resolved or "最新") + "_筛选"
         self._table_export(name, "出库归档", header, rows)
 
     def api_export_labor_summary(self, _match, query):

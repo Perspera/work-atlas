@@ -22,6 +22,9 @@ export function useMeta() {
     queryKey: META_KEY,
     queryFn: () => api<Meta>("/api/meta"),
     staleTime: 30_000,
+    // 侧栏“出库数据更新”时间随 DM 增量落账变化；SSE 失效是主通道，
+    // 这里保留 30 秒兜底轮询，避免长开页面一直显示旧时间。
+    refetchInterval: 30_000,
   });
 }
 

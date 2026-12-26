@@ -11,6 +11,7 @@ interface OutboundDate {
   rows: number;
   archived_at: string;
   name: string;
+  source?: "ship" | "archive";
 }
 
 interface OutboundMeta {
@@ -28,6 +29,7 @@ interface OutboundMeta {
 interface OutboundMetaResponse {
   archive: OutboundMeta | null;
   dates: OutboundDate[];
+  source?: "ship" | "archive" | "";
 }
 
 interface OutboundQueryData {
@@ -335,10 +337,11 @@ export default function OutboundPage() {
   });
 
   const archive = metaQuery.data?.archive || null;
+  const source = metaQuery.data?.source || (archive ? "" : "");
   const sub = metaQuery.isLoading
     ? "加载中…"
     : archive
-      ? `${archive.biz_date || date} · ${archive.name || ""} · 更新 ${archive.updated_at || "-"} · 共 ${num(
+      ? `${source === "ship" ? "数据来源：发运表（统一账本）" : "数据来源：历史出库快照"} · ${archive.biz_date || date} · ${archive.name || ""} · 更新 ${archive.updated_at || "-"} · 共 ${num(
           archive.rows,
         )} 行 · ${num(archive.headers.length)} 列 · ${fmtBytes(archive.stored_bytes)}`
       : "尚未归档";

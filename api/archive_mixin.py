@@ -4,11 +4,41 @@
 from backend.archives import archive
 from backend.core import db
 import json
-from backend.archives import outbound_archive
+from backend.archives import outbound_archive, outbound_ship
 import re
 from backend.domain import rules
 
 from api.runtime import HUB, ApiError
+
+
+def _outbound_dates(conn):
+    """发运表直查结果优先；同一天旧快照保留为回退来源，不丢弃旧日期。"""
+    merged = {}
+    for row in outbound_archive.list_dates(conn):
+        merged[row["biz_date"]] = dict(row, source="archive")
+    for row in outbound_ship.list_dates(conn):
+        merged[row["biz_date"]] = dict(row, source="ship")
+    return [merged[k] for k in sorted(merged, reverse=True)]
+
+
+def _outbound_resolve(conn, date):
+    """返回 (来源, 实际业务日)。来源优先 ship_lines；该日无发运行时回退旧快照。"""
+    day = (date or "").strip()
+    if day:
+        if outbound_ship.get_meta(conn, day):
+            return "ship", day
+        if outbound_archive.get_meta(conn, day):
+            return "archive", day
+        return None, day
+    ship_dates = outbound_ship.list_dates(conn)
+    old_dates = outbound_archive.list_dates(conn)
+    best_ship = ship_dates[0]["biz_date"] if ship_dates else ""
+    best_old = old_dates[0]["biz_date"] if old_dates else ""
+    if best_old > best_ship:
+        return "archive", best_old
+    if best_ship:
+        return "ship", best_ship
+    return None, ""
 
 
 class ArchiveMixin:
@@ -91,15 +121,22 @@ class ArchiveMixin:
 
     def api_outbound_archive_dates(self, _match, _query):
         self.require("page.outbound")
-        self.json_out({"rows": outbound_archive.list_dates(self.conn)})
+        self.json_out({"rows": _outbound_dates(self.conn)})
 
     def api_outbound_archive(self, _match, query):
         """出库流程节点时间跟踪归档元数据。"""
         self.require("page.outbound")
         date = (query.get("date") or [""])[0].strip()
+        source, resolved = _outbound_resolve(self.conn, date)
+        archive = None
+        if source == "ship":
+            archive = outbound_ship.get_meta(self.conn, resolved)
+        elif source == "archive":
+            archive = outbound_archive.get_meta(self.conn, resolved)
         self.json_out({
-            "archive": outbound_archive.get_meta(self.conn, date or None),
-            "dates": outbound_archive.list_dates(self.conn),
+            "archive": archive,
+            "dates": _outbound_dates(self.conn),
+            "source": source or "",
         })
 
     def api_outbound_archive_query(self, _match, query):
@@ -114,16 +151,24 @@ class ArchiveMixin:
             page_size = int((query.get("page_size") or ["50"])[0])
         except ValueError:
             page_size = 50
-        data = outbound_archive.query(
-            self.conn,
+        source, resolved = _outbound_resolve(self.conn, (query.get("date") or [""])[0].strip())
+        kwargs = dict(
             filters=filters,
             date_col=(query.get("date_col") or [""])[0].strip(),
             date_from=(query.get("from") or [""])[0].strip(),
             date_to=(query.get("to") or [""])[0].strip(),
             page=page,
             page_size=page_size,
-            biz_date=(query.get("date") or [""])[0].strip() or None,
+            biz_date=(resolved or None),
         )
+        if source == "ship":
+            data = outbound_ship.query(self.conn, **kwargs)
+        elif source == "archive":
+            data = outbound_archive.query(self.conn, **kwargs)
+            if data:
+                data["source"] = "archive"
+        else:
+            data = None
         if not data:
             raise ApiError(404, "还没有出库文件归档，请先扫描数据源目录")
         if not self.with_amount():

@@ -246,7 +246,7 @@ export function Shell() {
   };
 
   const today = meta.data?.today || date;
-  // 侧栏底部展示「出库数据更新」：最近一次出库流程节点(配送中心)文件归档时间
+  // 侧栏底部展示「出库数据更新」：最近一次发运账本落账时间（无 DM 发运数据时回退旧归档）
   const outboundUpdated = (meta.data?.outbound_updated_at || "").slice(0, 16);
   const dates = meta.data?.biz_dates || [];
   const monthGroups: { month: string; items: typeof dates }[] = [];
@@ -667,4 +667,3 @@ function NavParent({
     </div>
   );
 }
-
