@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "source": "M0 口径冻结截图逐行核对（M1 本地种子；M3 换 wh_warehouse）",
+  "warehouses": [
+    {
+      "code": "WMWHSE1",
+      "name": "万友尊达广州",
+      "schema": "wmswh1",
+      "ds_id": 5,
+      "legacy_code": "1",
+      "priority": 1,
+      "legacy_wh_no": 1,
+      "default_window_days": {
+        "ship_tracking": 10,
+        "receipt_putaway": 10
+      }
+    },
+    {
+      "code": "WMWHSE2",
+      "name": "万友尊达辽宁",
+      "schema": "wmswh2",
+      "ds_id": 5,
+      "legacy_code": "2",
+      "priority": 2,
+      "legacy_wh_no": 2,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE3",
+      "name": "万友尊达江苏",
+      "schema": "wmswh3",
+      "ds_id": 5,
+      "legacy_code": "3",
+      "priority": 3,
+      "legacy_wh_no": 3,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE4",
+      "name": "万友尊达武汉",
+      "schema": "wmswh4",
+      "ds_id": 5,
+      "legacy_code": "4",
+      "priority": 4,
+      "legacy_wh_no": 4,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE6",
+      "name": "万友尊达湖南",
+      "schema": "wmswh6",
+      "ds_id": 5,
+      "legacy_code": "6",
+      "priority": 6,
+      "legacy_wh_no": 6,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE7",
+      "name": "万友尊达陕西",
+      "schema": "wmswh7",
+      "ds_id": 5,
+      "legacy_code": "7",
+      "priority": 7,
+      "legacy_wh_no": 7,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE8",
+      "name": "万友尊达贵州",
+      "schema": "wmswh8",
+      "ds_id": 5,
+      "legacy_code": "8",
+      "priority": 8,
+      "legacy_wh_no": 8,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE9",
+      "name": "万友尊达云南",
+      "schema": "wmswh9",
+      "ds_id": 5,
+      "legacy_code": "9",
+      "priority": 9,
+      "legacy_wh_no": 9,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE10",
+      "name": "万友尊达河北",
+      "schema": "wmswh10",
+      "ds_id": 5,
+      "legacy_code": "10",
+      "priority": 10,
+      "legacy_wh_no": 10,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE11",
+      "name": "万友尊达山东",
+      "schema": "wmswh11",
+      "ds_id": 5,
+      "legacy_code": "11",
+      "priority": 11,
+      "legacy_wh_no": 11,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE12",
+      "name": "万友尊达新疆",
+      "schema": "wmswh12",
+      "ds_id": 5,
+      "legacy_code": "12",
+      "priority": 12,
+      "legacy_wh_no": 12,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE13",
+      "name": "万友尊达浙江",
+      "schema": "wmswh13",
+      "ds_id": 5,
+      "legacy_code": "13",
+      "priority": 13,
+      "legacy_wh_no": 13,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE14",
+      "name": "万友尊达重庆",
+      "schema": "wmswh14",
+      "ds_id": 5,
+      "legacy_code": "14",
+      "priority": 14,
+      "legacy_wh_no": 14,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE15",
+      "name": "万友尊达河南",
+      "schema": "wmswh15",
+      "ds_id": 5,
+      "legacy_code": "15",
+      "priority": 15,
+      "legacy_wh_no": 15,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE16",
+      "name": "万友尊达四川",
+      "schema": "wmswh16",
+      "ds_id": 5,
+      "legacy_code": "16",
+      "priority": 16,
+      "legacy_wh_no": 16,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    },
+    {
+      "code": "WMWHSE17",
+      "name": "万友尊达兰州",
+      "schema": "wmswh17",
+      "ds_id": 5,
+      "legacy_code": "17",
+      "priority": 17,
+      "legacy_wh_no": 17,
+      "default_window_days": {
+        "ship_tracking": 2,
+        "receipt_putaway": 5
+      }
+    }
+  ]
+}

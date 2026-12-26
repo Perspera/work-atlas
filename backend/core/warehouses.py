@@ -1,0 +1,281 @@
+# -*- coding: utf-8 -*-
+"""分公司 / 仓库维度与数据范围（M2）。
+
+- `wh_branch`、`wh_warehouse`、`users.branch_id` 是 M3 配置页的数据底座。
+- 初始种子只读 `tools/dm_sync/warehouses.json` 的仓库元数据，不预设分公司归属；
+  试点前由管理员创建分公司并把仓库/账号绑定过去。
+- 统一权限口径：管理员/总部看全国；普通账号只看本分公司下属且启用的仓；
+  未分配分公司的普通账号看不到任何仓库数据。
+"""
+import json
+import os
+import re
+
+from backend import paths
+from backend.core import db
+
+BASE_DIR = paths.BASE_DIR
+WAREHOUSES_FILE = os.path.join(BASE_DIR, "tools", "dm_sync", "warehouses.json")
+_CODE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+_WINDOW_KEYS = ("ship_tracking", "receipt_putaway")
+SCOPE_TABLES = ("ship_lines", "inbound_lines")
+ARCHIVE_TABLES = ("daily_archive", "labor_archive", "battery_daily_archive", "outbound_archive_snapshots")
+READ_SCOPE_TABLES = SCOPE_TABLES + ARCHIVE_TABLES
+
+
+class WarehouseError(ValueError):
+    pass
+
+
+def _now():
+    return db.now_str()
+
+
+def load_seed_warehouses(path=None):
+    """读取迁移期种子文件（warehouses.json）；文件缺失/非法时明确报错。"""
+    source = path or WAREHOUSES_FILE
+    try:
+        with open(source, "r", encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise WarehouseError("读取仓库种子失败：%s" % exc) from exc
+    items = payload.get("warehouses") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or not items:
+        raise WarehouseError("仓库种子为空或格式错误")
+    return items
+
+
+def seed_warehouses(conn, path=None):
+    """幂等种入 16 仓。只插入缺失仓，不覆盖管理员后续修改；branch_id 留空。"""
+    items = load_seed_warehouses(path)
+    now = _now()
+    added = 0
+    for item in items:
+        if not isinstance(item, dict):
+            raise WarehouseError("仓库种子条目必须是对象")
+        code = str(item.get("code") or "").strip()
+        name = str(item.get("name") or "").strip()
+        schema_name = str(item.get("schema") or item.get("schema_name") or "").strip()
+        if not _CODE_RE.match(code) or not name or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", schema_name):
+            raise WarehouseError("仓库种子字段非法：%s" % item)
+        existing = conn.execute("SELECT id FROM wh_warehouse WHERE code=?", (code,)).fetchone()
+        if existing:
+            continue
+        window_days = item.get("default_window_days") or {}
+        if not isinstance(window_days, dict):
+            raise WarehouseError("仓库 %s default_window_days 必须是对象" % code)
+        for qcode, days in window_days.items():
+            if (
+                qcode not in _WINDOW_KEYS
+                or isinstance(days, bool)
+                or not isinstance(days, int)
+                or days < 1
+                or days > 90
+            ):
+                raise WarehouseError("仓库 %s 的 default_window_days 非法" % code)
+        conn.execute(
+            "INSERT INTO wh_warehouse(code, name, schema_name, ds_id, branch_id, enabled, priority, "
+            "legacy_code, legacy_wh_no, default_window_days, note, created_at, updated_at) "
+            "VALUES(?,?,?,?,NULL,1,?,?,?,?,?,?,?)",
+            (
+                code,
+                name,
+                schema_name,
+                int(item.get("ds_id") if item.get("ds_id") is not None else 5),
+                item.get("priority"),
+                None if item.get("legacy_code") is None else str(item.get("legacy_code")),
+                None if item.get("legacy_wh_no") is None else str(item.get("legacy_wh_no")),
+                json.dumps(window_days, ensure_ascii=False, sort_keys=True),
+                "初始种子（branch_id 待管理员配置）",
+                now,
+                now,
+            ),
+        )
+        added += 1
+    return {"added": added, "total": len(items)}
+
+
+def ensure_seeded(conn, path=None):
+    """首次初始化时种入仓库；flag 防止管理员删除/改名后被重新种回。"""
+    row = conn.execute("SELECT value FROM meta WHERE key='wh_seed_v1'").fetchone()
+    if row and row["value"] == "1":
+        return {"seeded": False}
+    result = seed_warehouses(conn, path)
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES('wh_seed_v1','1') "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+    )
+    return {"seeded": True, "added": result["added"]}
+
+
+def _row_to_wh(row):
+    if row is None:
+        return None
+    item = dict(row)
+    raw = item.get("default_window_days")
+    try:
+        item["default_window_days"] = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        item["default_window_days"] = {}
+    return item
+
+
+def list_warehouses(conn, enabled_only=False):
+    sql = (
+        "SELECT w.*, b.name AS branch_name FROM wh_warehouse w "
+        "LEFT JOIN wh_branch b ON b.id = w.branch_id"
+    )
+    if enabled_only:
+        sql += " WHERE w.enabled = 1"
+    sql += " ORDER BY COALESCE(w.priority, 999999), w.code"
+    return [_row_to_wh(row) for row in conn.execute(sql)]
+
+
+def get_warehouse(conn, code):
+    row = conn.execute(
+        "SELECT w.*, b.name AS branch_name FROM wh_warehouse w "
+        "LEFT JOIN wh_branch b ON b.id = w.branch_id WHERE w.code=?",
+        (str(code or "").strip(),),
+    ).fetchone()
+    return _row_to_wh(row)
+
+
+def list_branches(conn):
+    return [dict(row) for row in conn.execute("SELECT * FROM wh_branch ORDER BY id")]
+
+
+def get_branch(conn, branch_id):
+    if branch_id is None:
+        return None
+    row = conn.execute("SELECT * FROM wh_branch WHERE id=?", (int(branch_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def set_user_branch(conn, user_id, branch_id):
+    """给账号设置所属分公司；branch_id=None 表示清空（普通账号默认看不到数据）。"""
+    if branch_id is not None:
+        branch_id = int(branch_id)
+        if not conn.execute("SELECT 1 FROM wh_branch WHERE id=?", (branch_id,)).fetchone():
+            raise WarehouseError("分公司不存在")
+    cur = conn.execute("UPDATE users SET branch_id=? WHERE id=?", (branch_id, int(user_id)))
+    if cur.rowcount == 0:
+        raise WarehouseError("账号不存在")
+    return True
+
+
+def get_user_branch_id(conn, user_id):
+    row = conn.execute("SELECT branch_id FROM users WHERE id=?", (int(user_id),)).fetchone()
+    return None if row is None else row["branch_id"]
+
+
+def is_hq_user(conn, user_id):
+    """管理员/总部角色看全国：沿用现有 action.users.manage 授权口径。"""
+    from backend.core import auth
+
+    return bool(auth.is_admin(conn, int(user_id)))
+
+
+def enabled_warehouse_codes(conn):
+    return [row["code"] for row in conn.execute(
+        "SELECT code FROM wh_warehouse WHERE enabled=1 ORDER BY COALESCE(priority, 999999), code"
+    )]
+
+
+def effective_warehouse_codes(conn, user):
+    """返回账号可见仓库编码列表（列表同时代表“总部=全部启用仓”）。"""
+    if not user or user["id"] is None:
+        return []
+    uid = int(user["id"])
+    if is_hq_user(conn, uid):
+        return enabled_warehouse_codes(conn)
+    row = conn.execute("SELECT branch_id FROM users WHERE id=?", (uid,)).fetchone()
+    if row is None or row["branch_id"] is None:
+        return []
+    return [r["code"] for r in conn.execute(
+        "SELECT code FROM wh_warehouse WHERE enabled=1 AND branch_id=? "
+        "ORDER BY COALESCE(priority, 999999), code",
+        (row["branch_id"],),
+    )]
+
+
+def scope_clause(conn, user, column="warehouse_code", alias=""):
+    """统一范围过滤入口，返回 (SQL 片段, 参数列表)。
+
+    - 总部/管理员：("", [])，不加仓限制；
+    - 普通账号：限制在本分公司启用仓；无分公司/无仓时返回 " AND 1=0"。
+    `column` 可为 `warehouse_code` 或 `alias.warehouse_code`，不在白名单直接报错。
+    旧自游范围（区域/承运商等）在调用方继续取交集。
+    """
+    col = str(column or "")
+    if alias:
+        col = "%s.%s" % (alias, col)
+    if not _IDENT_RE.match(col):
+        raise WarehouseError("非法的仓库范围列名")
+    if is_hq_user(conn, int(user["id"]) if user else -1):
+        return "", []
+    codes = effective_warehouse_codes(conn, user)
+    if not codes:
+        return " AND 1=0", []
+    marks = ",".join("?" * len(codes))
+    return " AND %s IN (%s)" % (col, marks), codes
+
+
+def user_scope(conn, user):
+    """给 API 返回的权限描述。"""
+    codes = effective_warehouse_codes(conn, user)
+    uid = int(user["id"]) if user and user["id"] is not None else None
+    return {
+        "is_hq": bool(uid is not None and is_hq_user(conn, uid)),
+        "branch_id": None if uid is None else get_user_branch_id(conn, uid),
+        "warehouse_codes": codes,
+    }
+
+
+def _sql_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def install_session_scope(conn, user, tables=SCOPE_TABLES):
+    """在请求连接上安装仓库范围的 TEMP VIEW（M3 统一读取入口）。
+
+    SQLite 的 TEMP 对象优先级高于 main，因此现有页面、组件、导出和打印里的
+    `FROM ship_lines` / `FROM inbound_lines` 都会自动经过同一层范围过滤，不需要
+    每条 SQL 各自拼条件。管理员/总部不受限；普通账号只看到本分公司启用的仓，
+    未分配分公司或没有启用仓时视图返回空集（fail closed）。
+
+    仅用于只读业务请求。PDF 导出、机器人 DM 写入、旧文件导入不走用户会话，
+    不调用本函数；若普通账号调用写 `ship_lines`/`inbound_lines` 的接口，TEMP
+    VIEW 会拒绝修改，这是有意的保护。
+    """
+    for table in tables:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
+        conn.execute("DROP VIEW IF EXISTS temp.%s" % table)
+    if user is None:
+        return {"unrestricted": True, "warehouse_codes": []}
+    if is_hq_user(conn, int(user["id"])):
+        return {"unrestricted": True, "warehouse_codes": []}
+    codes = effective_warehouse_codes(conn, user)
+    if codes:
+        in_list = ",".join(_sql_literal(code) for code in codes)
+        where = "warehouse_code IN (%s)" % in_list
+    else:
+        where = "0"
+    for table in tables:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            continue
+        conn.execute(
+            "CREATE TEMP VIEW %s AS SELECT * FROM main.%s WHERE %s" % (table, table, where)
+        )
+    return {"unrestricted": False, "warehouse_codes": codes}
+
+
+def clear_session_scope(conn, tables=SCOPE_TABLES):
+    for table in tables:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
+        conn.execute("DROP VIEW IF EXISTS temp.%s" % table)

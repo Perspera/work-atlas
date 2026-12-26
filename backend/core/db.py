@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS outbound_archive_snapshots (
   rows_path TEXT,
   stored_bytes INTEGER DEFAULT 0,
   archived_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   UNIQUE(biz_date, sha256)
 );
 CREATE INDEX IF NOT EXISTS ix_oa_snapshot_date ON outbound_archive_snapshots(biz_date);
@@ -104,9 +105,23 @@ CREATE TABLE IF NOT EXISTS ship_lines (
   erp_message TEXT,
   erp_time TEXT,
   src_file_id INTEGER,
-  updated_at TEXT
+  updated_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  source TEXT NOT NULL DEFAULT 'wms_file',
+  authority TEXT NOT NULL DEFAULT 'legacy',
+  fact_key TEXT,
+  biz_date TEXT,
+  external_no TEXT,
+  external_no2 TEXT,
+  external_line_no TEXT,
+  customer_code TEXT,
+  customer_type TEXT,
+  order_created_date TEXT,
+  is_bo TEXT,
+  out_warehouse_code TEXT,
+  custody_exempt TEXT,
+  is_adjust TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_ship_line ON ship_lines(wms_no, line_no);
 CREATE INDEX IF NOT EXISTS ix_ship_wave ON ship_lines(wave_no);
 CREATE INDEX IF NOT EXISTS ix_ship_group ON ship_lines(group_no);
 CREATE INDEX IF NOT EXISTS ix_ship_date ON ship_lines(order_date);
@@ -238,6 +253,7 @@ CREATE TABLE IF NOT EXISTS battery_daily_archive (
   confirmed INTEGER DEFAULT 0,
   archived_at TEXT,
   archived_by INTEGER,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   PRIMARY KEY(biz_date, order_date, group_no, part_code)
 );
 CREATE INDEX IF NOT EXISTS ix_battery_archive_date ON battery_daily_archive(biz_date, seq);
@@ -278,7 +294,8 @@ CREATE TABLE IF NOT EXISTS users (
   status TEXT DEFAULT 'active',
   must_change_pwd INTEGER DEFAULT 0,
   last_login_at TEXT,
-  created_at TEXT
+  created_at TEXT,
+  branch_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS groups (
@@ -382,6 +399,7 @@ CREATE TABLE IF NOT EXISTS daily_archive (
   included INTEGER DEFAULT 1,
   archived_at TEXT,
   archived_by INTEGER,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   PRIMARY KEY (biz_date, group_no)
 );
 CREATE INDEX IF NOT EXISTS ix_archive_date ON daily_archive(biz_date, seq);
@@ -473,6 +491,7 @@ CREATE TABLE IF NOT EXISTS labor_archive (
   amount REAL DEFAULT 0,
   archived_at TEXT,
   archived_by INTEGER,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   PRIMARY KEY (biz_date, person, role)
 );
 CREATE INDEX IF NOT EXISTS ix_labor_archive_date ON labor_archive(biz_date, role, rows DESC);
@@ -530,7 +549,19 @@ CREATE TABLE IF NOT EXISTS inbound_lines (
   put_location TEXT,                 -- 上架库位
   pms_no TEXT,                       -- pms单号
   erp_status TEXT,                   -- erp回传状态
-  line_key TEXT UNIQUE               -- 同一物理行的稳定指纹，重复下载 UPSERT
+  line_key TEXT,                     -- 同一物理行的稳定指纹；唯一范围是 (warehouse_code, line_key)
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  source TEXT NOT NULL DEFAULT 'wms_file',
+  authority TEXT NOT NULL DEFAULT 'legacy',
+  fact_key TEXT,
+  biz_date TEXT,
+  recv_month TEXT,
+  suggest_loc TEXT,                  -- 推荐库位
+  supplier TEXT,                     -- 发出单位
+  erp_resp TEXT,                     -- erp响应信息
+  erp_dt TEXT,                       -- 回传erp时间
+  ship_no TEXT,                      -- 发运单号
+  invoice_no TEXT                    -- 发票号
 );
 CREATE INDEX IF NOT EXISTS ix_inbound_recv ON inbound_lines(recv_date);
 CREATE INDEX IF NOT EXISTS ix_inbound_put ON inbound_lines(put_date);
@@ -573,6 +604,146 @@ CREATE TABLE IF NOT EXISTS source_archive (
   error TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_source_archive_scan ON source_archive(scan_at);
+
+-- ===== DM 同步批次台账（M1）=====
+-- 仅 dm_* 表承接 MCP 机器人推送的暂存/已提交批次；旧页面/旧账本不读取这些表。
+CREATE TABLE IF NOT EXISTS dm_sync_batches (
+  run_id TEXT PRIMARY KEY,
+  query_code TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL,
+  schema_name TEXT NOT NULL,
+  ds_id INTEGER NOT NULL,
+  mode TEXT NOT NULL,
+  target_table TEXT,
+  window_start TEXT NOT NULL,
+  window_end TEXT NOT NULL,
+  schedule_utc_offset TEXT,
+  expected_rows INTEGER NOT NULL DEFAULT 0,
+  total_chunks INTEGER NOT NULL DEFAULT 0,
+  rows_sha256 TEXT NOT NULL,
+  stored_rows INTEGER NOT NULL DEFAULT 0,
+  received_chunks INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'staging',
+  error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  committed_at TEXT,
+  columns_json TEXT NOT NULL,
+  key_fields_json TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  manifest_sha256 TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_dm_sync_batches_state
+  ON dm_sync_batches(query_code, warehouse_code, created_at);
+CREATE INDEX IF NOT EXISTS ix_dm_sync_batches_status ON dm_sync_batches(status);
+
+CREATE TABLE IF NOT EXISTS dm_sync_chunks (
+  run_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  row_start INTEGER NOT NULL,
+  row_count INTEGER NOT NULL,
+  rows_sha256 TEXT NOT NULL,
+  rows_json TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS ix_dm_sync_chunks_run_start ON dm_sync_chunks(run_id, row_start);
+
+CREATE TABLE IF NOT EXISTS dm_sync_rows (
+  run_id TEXT NOT NULL,
+  row_index INTEGER NOT NULL,
+  row_json TEXT NOT NULL,
+  PRIMARY KEY (run_id, row_index)
+);
+
+CREATE TABLE IF NOT EXISTS dm_sync_state (
+  query_code TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL,
+  last_attempt_at TEXT,
+  last_success_at TEXT,
+  last_error TEXT NOT NULL DEFAULT '',
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  last_run_id TEXT,
+  updated_at TEXT,
+  PRIMARY KEY (query_code, warehouse_code)
+);
+
+CREATE TABLE IF NOT EXISTS dm_query_catalog (
+  query_code TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  manifest_json TEXT NOT NULL,
+  manifest_sha256 TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- ===== M4：广州试点的预检/切换台账（离线演练与线上执行共用）=====
+CREATE TABLE IF NOT EXISTS dm_cutover_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  warehouse_code TEXT NOT NULL,
+  window_start TEXT NOT NULL,
+  window_end TEXT NOT NULL,
+  status TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'rehearsal',
+  operator TEXT,
+  note TEXT,
+  preflight_json TEXT,
+  counts_json TEXT,
+  backup_path TEXT,
+  backup_sha256 TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  rolled_back_at TEXT,
+  rollback_note TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_dm_cutover_wh ON dm_cutover_runs(warehouse_code, started_at);
+
+-- ===== DM 增量落账审计（M4.1）=====
+-- 每个已提交批次最多成功落账一次；主键 run_id 同时承担幂等键与顺序基准。
+-- batch_rowid 是 dm_sync_batches 的隐式自增 rowid（批次创建顺序），用于拒绝旧批次覆盖新批次。
+CREATE TABLE IF NOT EXISTS dm_ledger_applies (
+  run_id TEXT PRIMARY KEY,
+  batch_rowid INTEGER NOT NULL,
+  query_code TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL,
+  window_start TEXT NOT NULL,
+  window_end TEXT NOT NULL,
+  schedule_utc_offset TEXT,
+  committed_at TEXT NOT NULL,
+  applied_at TEXT NOT NULL,
+  applied_by TEXT NOT NULL DEFAULT '',
+  counts_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_dm_ledger_applies_order
+  ON dm_ledger_applies(query_code, warehouse_code, batch_rowid);
+
+-- ===== M2：分公司 / 仓库维度 / 账号归属 =====
+CREATE TABLE IF NOT EXISTS wh_branch (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  code TEXT UNIQUE,
+  note TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS wh_warehouse (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  schema_name TEXT NOT NULL,
+  ds_id INTEGER NOT NULL DEFAULT 5,
+  branch_id INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  priority INTEGER,
+  legacy_code TEXT,
+  legacy_wh_no TEXT,
+  data_start_on TEXT,
+  default_window_days TEXT NOT NULL DEFAULT '{}',
+  note TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_wh_warehouse_branch ON wh_warehouse(branch_id);
 
 INSERT OR IGNORE INTO meta(key, value) VALUES ('data_version', '1');
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
@@ -751,6 +922,9 @@ def init_db():
     conn.executescript(SCHEMA)
     _migrate(conn)
     ensure_views(conn)
+    from backend.core import warehouses
+
+    warehouses.ensure_seeded(conn)
     return conn
 
 
@@ -1022,6 +1196,297 @@ def _migrate(conn):
                 )
     except sqlite3.Error:
         pass
+
+    # M2 统一账本迁移（仓库维度 / 更新权 / 事实键 / 索引与触发器）。
+    # 放在 _migrate 末尾，保证沿用旧测试脚手架（executescript(SCHEMA); _migrate）的库
+    # 也具备完整的新唯一键，而不是只有 _migrate_ledger 单独调用时才升级。
+    _migrate_ledger(conn)
+    # M3 收尾：旧归档表补仓库维度，旧数据统一归属 WMWHSE1。
+    _migrate_archive_scope(conn)
+    # DM 批次日窗口时区：保留创建当时生效的 ±HH:MM，历史批次只回填空值。
+    _migrate_dm_window_offsets(conn)
+
+
+def _migrate_dm_window_offsets(conn):
+    """DM 窗口时区字段升级与历史回填（幂等）。
+
+    旧批次没有时区：默认按上线时长期使用的 +09:00；若当时已有云端调度配置审计，
+    则按批次创建时间前最近一次保存的 after.schedule_utc_offset 精确回填。
+    dm_ledger_applies 跟随对应批次的时区。新批次由创建接口显式写值，永不被改写。
+    """
+    from backend.dm_sync.timewindow import normalize_utc_offset
+
+    _ensure_column(conn, "dm_sync_batches", "schedule_utc_offset", "TEXT")
+    _ensure_column(conn, "dm_ledger_applies", "schedule_utc_offset", "TEXT")
+    try:
+        rows = conn.execute(
+            "SELECT ts, detail FROM audit_log WHERE action='dm_sync.scheduler.update' "
+            "ORDER BY ts, id"
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    changes = []
+    for row in rows:
+        try:
+            detail = json.loads(row["detail"] or "{}")
+            offset = normalize_utc_offset((detail.get("after") or {}).get("schedule_utc_offset"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        if not changes or changes[-1][1] != offset:
+            changes.append((str(row["ts"] or ""), offset))
+    batches = conn.execute(
+        "SELECT rowid, created_at, schedule_utc_offset FROM dm_sync_batches"
+    ).fetchall()
+    for batch in batches:
+        if str(batch["schedule_utc_offset"] or "").strip():
+            continue
+        chosen = "+09:00"
+        created_at = str(batch["created_at"] or "")
+        for changed_at, offset in changes:
+            if changed_at and changed_at <= created_at:
+                chosen = offset
+            else:
+                break
+        conn.execute(
+            "UPDATE dm_sync_batches SET schedule_utc_offset=? WHERE rowid=?",
+            (chosen, batch["rowid"]),
+        )
+    conn.execute(
+        "UPDATE dm_ledger_applies SET schedule_utc_offset=("
+        " SELECT b.schedule_utc_offset FROM dm_sync_batches b"
+        " WHERE b.run_id=dm_ledger_applies.run_id"
+        ") WHERE (schedule_utc_offset IS NULL OR TRIM(schedule_utc_offset)='') "
+        "AND EXISTS (SELECT 1 FROM dm_sync_batches b"
+        " WHERE b.run_id=dm_ledger_applies.run_id AND b.schedule_utc_offset IS NOT NULL)"
+    )
+    conn.execute(
+        "UPDATE dm_ledger_applies SET schedule_utc_offset='+09:00' "
+        "WHERE schedule_utc_offset IS NULL OR TRIM(schedule_utc_offset)=''"
+    )
+
+
+def _migrate_archive_scope(conn):
+    """M3：给历史归档表加 warehouse_code（旧行默认 WMWHSE1）与仓库日期索引。
+
+    旧归档快照只来自 WMWHSE1，新增列默认值即可安全回填。归档快照的
+    PRIMARY KEY 仍沿用旧结构；多仓归档表的复合键升级留到 M4/M5 全量切换时处理。
+    """
+    for table in ("daily_archive", "labor_archive", "battery_daily_archive",
+                  "outbound_archive_snapshots"):
+        _ensure_column(conn, table, "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+        conn.execute(
+            "UPDATE %s SET warehouse_code='WMWHSE1' "
+            "WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''" % table
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_%s_wh_date ON %s(warehouse_code, biz_date)"
+            % (table, table)
+        )
+
+
+def _migrate_ledger(conn):
+    """M2：统一账本的仓库维度 / 更新权 / 事实键迁移。
+
+    旧行只补新列，不改任何业务字段；旧发运/收货行统一归属 WMWHSE1、authority='legacy'。
+    新的唯一身份是 (warehouse_code, fact_key)；旧库的 ux_ship_line 在回填完成后删除。
+    """
+    now = now_str()
+    # 发运：仓库/来源/更新权/事实键/业务日 + M0 字段映射补齐的 10 列
+    _ensure_column(conn, "ship_lines", "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    _ensure_column(conn, "ship_lines", "source", "TEXT NOT NULL DEFAULT 'wms_file'")
+    _ensure_column(conn, "ship_lines", "authority", "TEXT NOT NULL DEFAULT 'legacy'")
+    _ensure_column(conn, "ship_lines", "fact_key", "TEXT")
+    _ensure_column(conn, "ship_lines", "biz_date", "TEXT")
+    for col in (
+        "external_no", "external_no2", "external_line_no", "customer_code",
+        "customer_type", "order_created_date", "is_bo", "out_warehouse_code",
+        "custody_exempt", "is_adjust",
+    ):
+        _ensure_column(conn, "ship_lines", col, "TEXT")
+    # 收货：仓库/来源/更新权/事实键/业务日 + 补齐 25 列 SQL 的存储字段
+    _ensure_column(conn, "inbound_lines", "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    _ensure_column(conn, "inbound_lines", "source", "TEXT NOT NULL DEFAULT 'wms_file'")
+    _ensure_column(conn, "inbound_lines", "authority", "TEXT NOT NULL DEFAULT 'legacy'")
+    _ensure_column(conn, "inbound_lines", "fact_key", "TEXT")
+    _ensure_column(conn, "inbound_lines", "biz_date", "TEXT")
+    for col in (
+        "recv_month", "suggest_loc", "supplier", "erp_resp", "erp_dt",
+        "ship_no", "invoice_no",
+    ):
+        _ensure_column(conn, "inbound_lines", col, "TEXT")
+    _ensure_column(conn, "users", "branch_id", "INTEGER")
+
+    if get_meta(conn, "m2_ledger_v1") != "1":
+        # 旧发运行：legacy:ship:<hex(wms_no)>:<hex(line_no)>；主键缺失时退化为 id。
+        conn.execute(
+            """
+            UPDATE ship_lines SET
+              warehouse_code = COALESCE(NULLIF(warehouse_code, ''), 'WMWHSE1'),
+              source = COALESCE(NULLIF(source, ''), 'wms_file'),
+              authority = COALESCE(NULLIF(authority, ''), 'legacy'),
+              fact_key = CASE
+                WHEN COALESCE(wms_no, '') = '' OR COALESCE(line_no, '') = ''
+                  THEN 'legacy:ship:id:' || CAST(id AS TEXT)
+                ELSE 'legacy:ship:' || HEX(CAST(wms_no AS TEXT)) || ':' || HEX(CAST(line_no AS TEXT))
+              END,
+              biz_date = COALESCE(NULLIF(biz_date, ''), SUBSTR(COALESCE(order_date, ''), 1, 10))
+            WHERE fact_key IS NULL OR fact_key = ''
+               OR warehouse_code IS NULL OR warehouse_code = ''
+               OR source IS NULL OR source = '' OR authority IS NULL OR authority = ''
+               OR biz_date IS NULL OR biz_date = ''
+            """
+        )
+        # 旧收货行：优先沿用旧 line_key 的哈希；无 line_key 时按 id 构造。
+        conn.execute(
+            """
+            UPDATE inbound_lines SET
+              warehouse_code = COALESCE(NULLIF(warehouse_code, ''), 'WMWHSE1'),
+              source = COALESCE(NULLIF(source, ''), 'wms_file'),
+              authority = COALESCE(NULLIF(authority, ''), 'legacy'),
+              fact_key = CASE
+                WHEN fact_key IS NOT NULL AND fact_key <> '' THEN fact_key
+                WHEN line_key IS NOT NULL AND line_key <> ''
+                  THEN 'legacy:inbound:' || HEX(CAST(line_key AS TEXT))
+                ELSE 'legacy:inbound:id:' || CAST(id AS TEXT)
+              END,
+              biz_date = COALESCE(NULLIF(biz_date, ''), recv_date, SUBSTR(COALESCE(recv_time, ''), 1, 10)),
+              recv_month = COALESCE(NULLIF(recv_month, ''), SUBSTR(COALESCE(recv_time, ''), 1, 7))
+            WHERE fact_key IS NULL OR fact_key = ''
+               OR warehouse_code IS NULL OR warehouse_code = ''
+               OR source IS NULL OR source = '' OR authority IS NULL OR authority = ''
+               OR biz_date IS NULL OR biz_date = ''
+               OR recv_month IS NULL OR recv_month = ''
+            """
+        )
+
+    # 旧库的 line_key 是表级 UNIQUE（全局唯一）；统一账本要支持同一业务键出现在不同仓，
+    # 因此重建 inbound_lines 去掉该列约束，改由稍后创建的 (warehouse_code, line_key) 唯一索引约束。
+    table_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='inbound_lines'"
+    ).fetchone()
+    if table_sql_row and "line_key TEXT UNIQUE" in (table_sql_row["sql"] or ""):
+        _rebuild_inbound_lines_without_unique_line_key(conn)
+
+    # 旧的单列唯一约束不能承载 16 仓；新约束按 (warehouse_code, fact_key)。
+    conn.execute("DROP INDEX IF EXISTS ux_ship_line")
+    conn.executescript(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_ship_fact
+          ON ship_lines(warehouse_code, fact_key);
+        CREATE INDEX IF NOT EXISTS ix_ship_wh_date ON ship_lines(warehouse_code, biz_date);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_inbound_fact
+          ON inbound_lines(warehouse_code, fact_key);
+        CREATE UNIQUE INDEX IF NOT EXISTS ux_inbound_line
+          ON inbound_lines(warehouse_code, line_key);
+        CREATE INDEX IF NOT EXISTS ix_inbound_wh_date ON inbound_lines(warehouse_code, biz_date);
+        CREATE INDEX IF NOT EXISTS ix_inbound_recv ON inbound_lines(recv_date);
+        CREATE INDEX IF NOT EXISTS ix_inbound_put ON inbound_lines(put_date);
+        CREATE INDEX IF NOT EXISTS ix_inbound_recv_person ON inbound_lines(recv_person);
+        CREATE INDEX IF NOT EXISTS ix_inbound_put_person ON inbound_lines(put_person);
+
+        CREATE TRIGGER IF NOT EXISTS trg_ship_require_dm_fact
+        AFTER INSERT ON ship_lines
+        WHEN NEW.source = 'dm' AND (NEW.fact_key IS NULL OR NEW.fact_key = '')
+        BEGIN
+          SELECT RAISE(ABORT, 'dm ship row requires fact_key');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_ship_fill_legacy_fact
+        AFTER INSERT ON ship_lines
+        WHEN (NEW.fact_key IS NULL OR NEW.fact_key = '')
+             AND COALESCE(NEW.source, '') <> 'dm'
+        BEGIN
+          UPDATE ship_lines SET
+            warehouse_code = COALESCE(NULLIF(warehouse_code, ''), 'WMWHSE1'),
+            source = COALESCE(NULLIF(source, ''), 'wms_file'),
+            authority = COALESCE(NULLIF(authority, ''), 'legacy'),
+            fact_key = CASE
+              WHEN COALESCE(NEW.wms_no, '') = '' OR COALESCE(NEW.line_no, '') = ''
+                THEN 'legacy:ship:id:' || CAST(NEW.id AS TEXT)
+              ELSE 'legacy:ship:' || HEX(CAST(NEW.wms_no AS TEXT)) || ':' || HEX(CAST(NEW.line_no AS TEXT))
+            END,
+            biz_date = COALESCE(NULLIF(biz_date, ''), SUBSTR(COALESCE(NEW.order_date, ''), 1, 10))
+          WHERE id = NEW.id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_inbound_require_dm_fact
+        AFTER INSERT ON inbound_lines
+        WHEN NEW.source = 'dm' AND (NEW.fact_key IS NULL OR NEW.fact_key = '')
+        BEGIN
+          SELECT RAISE(ABORT, 'dm inbound row requires fact_key');
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS trg_inbound_fill_legacy_fact
+        AFTER INSERT ON inbound_lines
+        WHEN (NEW.fact_key IS NULL OR NEW.fact_key = '')
+             AND COALESCE(NEW.source, '') <> 'dm'
+        BEGIN
+          UPDATE inbound_lines SET
+            warehouse_code = COALESCE(NULLIF(warehouse_code, ''), 'WMWHSE1'),
+            source = COALESCE(NULLIF(source, ''), 'wms_file'),
+            authority = COALESCE(NULLIF(authority, ''), 'legacy'),
+            fact_key = CASE
+              WHEN NEW.line_key IS NOT NULL AND NEW.line_key <> ''
+                THEN 'legacy:inbound:' || HEX(CAST(NEW.line_key AS TEXT))
+              ELSE 'legacy:inbound:id:' || CAST(NEW.id AS TEXT)
+            END,
+            biz_date = COALESCE(NULLIF(biz_date, ''), NEW.recv_date, SUBSTR(COALESCE(NEW.recv_time, ''), 1, 10)),
+            recv_month = COALESCE(NULLIF(recv_month, ''), SUBSTR(COALESCE(NEW.recv_time, ''), 1, 7))
+          WHERE id = NEW.id;
+        END;
+        """
+    )
+    if get_meta(conn, "m2_ledger_v1") != "1":
+        set_meta(conn, "m2_ledger_v1", "1")
+
+
+def _rebuild_inbound_lines_without_unique_line_key(conn):
+    """重建旧 inbound_lines，去掉 line_key 列内 UNIQUE；逐列复制，不丢数据。
+
+    旧库升级路径：新列已经由 _ensure_column 补齐并完成 legacy 回填。
+    只用显式列清单，避免依赖旧表列顺序。新表结构与 SCHEMA 中的定义一致。
+    """
+    cols = [
+        "id", "src_file_id", "recv_no", "batch_no", "part_code", "part_name", "lpn",
+        "erp_wh", "order_type", "qty_recv", "qty_put", "recv_person", "recv_time",
+        "recv_date", "put_person", "put_time", "put_date", "put_location", "pms_no",
+        "erp_status", "line_key", "warehouse_code", "source", "authority", "fact_key",
+        "biz_date", "recv_month", "suggest_loc", "supplier", "erp_resp", "erp_dt",
+        "ship_no", "invoice_no",
+    ]
+    col_sql = ", ".join(cols)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE inbound_lines__m2_new (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              src_file_id INTEGER DEFAULT 0,
+              recv_no TEXT, batch_no TEXT, part_code TEXT, part_name TEXT, lpn TEXT,
+              erp_wh TEXT, order_type TEXT,
+              qty_recv REAL DEFAULT 0, qty_put REAL DEFAULT 0,
+              recv_person TEXT, recv_time TEXT, recv_date TEXT,
+              put_person TEXT, put_time TEXT, put_date TEXT, put_location TEXT,
+              pms_no TEXT, erp_status TEXT,
+              line_key TEXT,
+              warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+              source TEXT NOT NULL DEFAULT 'wms_file',
+              authority TEXT NOT NULL DEFAULT 'legacy',
+              fact_key TEXT, biz_date TEXT, recv_month TEXT,
+              suggest_loc TEXT, supplier TEXT, erp_resp TEXT, erp_dt TEXT,
+              ship_no TEXT, invoice_no TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO inbound_lines__m2_new (%s) SELECT %s FROM inbound_lines" % (col_sql, col_sql)
+        )
+        conn.execute("DROP TABLE inbound_lines")
+        conn.execute("ALTER TABLE inbound_lines__m2_new RENAME TO inbound_lines")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def get_meta(conn, key, default=None):

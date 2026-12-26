@@ -25,6 +25,7 @@ import sys
 import threading
 from datetime import date, datetime, time, timedelta
 
+from backend import dm_ledger
 from backend.core import db
 from backend.archives import outbound_archive
 
@@ -477,9 +478,9 @@ INSERT INTO ship_lines(
   wave_time, pick_time, check_time, out_time, pick_qty, out_qty, mode, warehouse,
   pick_person, check_person, wave_person,
   erp_required, erp_status, erp_message, erp_time,
-  src_file_id, updated_at)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(wms_no, line_no) DO UPDATE SET
+  src_file_id, updated_at, warehouse_code, source, authority, fact_key, biz_date)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(warehouse_code, fact_key) DO UPDATE SET
   order_date=excluded.order_date, wave_no=excluded.wave_no, group_no=excluded.group_no,
   dealer_full=excluded.dealer_full, zone=excluded.zone, doc_type=excluded.doc_type,
   freight_free=excluded.freight_free, part_code=excluded.part_code, part_name=excluded.part_name,
@@ -491,7 +492,8 @@ ON CONFLICT(wms_no, line_no) DO UPDATE SET
   wave_person=excluded.wave_person,
   erp_required=excluded.erp_required, erp_status=excluded.erp_status,
   erp_message=excluded.erp_message, erp_time=excluded.erp_time,
-  src_file_id=excluded.src_file_id, updated_at=excluded.updated_at
+  src_file_id=excluded.src_file_id, updated_at=excluded.updated_at,
+  source=excluded.source, authority=excluded.authority, biz_date=excluded.biz_date
 """
 
 # 变更检测：只关心会影响台账/进度/人效/ERP 的字段
@@ -537,11 +539,15 @@ def _existing_ship_map(conn, rows):
         part = wms_nos[start : start + 400]
         marks = ",".join("?" * len(part))
         for row in conn.execute(
-            "SELECT wms_no, line_no, group_no, %s FROM ship_lines WHERE wms_no IN (%s)"
+            "SELECT wms_no, line_no, group_no, authority, %s FROM ship_lines "
+            "WHERE warehouse_code='WMWHSE1' AND wms_no IN (%s)"
             % (columns, marks),
             part,
         ):
-            existing[_row_key(row)] = _fp([row[c] for c in SHIP_FP_FIELDS])
+            existing[_row_key(row)] = (
+                _fp([row[c] for c in SHIP_FP_FIELDS]),
+                row["authority"],
+            )
     return existing
 
 
@@ -553,7 +559,12 @@ def _upsert_ship(conn, rows, file_id):
     for r in rows:
         key = _row_key(r)
         fingerprint = _fp([r[c] for c in SHIP_FP_FIELDS])
-        previous = existing.get(key)
+        current_existing = existing.get(key)
+        authority = current_existing[1] if current_existing else None
+        if authority == "dm":
+            # 已被 DM 接管的行只能由 DM 更新，旧下载文件不得再覆盖。
+            continue
+        previous = current_existing[0] if current_existing else None
         is_new = previous is None
         is_changed = previous is not None and previous != fingerprint
         if is_new or is_changed:
@@ -564,6 +575,9 @@ def _upsert_ship(conn, rows, file_id):
                 day = _date_part(r[field])
                 if day:
                     changes[bucket].add(day)
+        fact_key = None
+        if r.get("wms_no") and r.get("line_no"):
+            fact_key = dm_ledger.legacy_ship_fact_key(r["wms_no"], r["line_no"])
         payload.append(
             (
                 r["order_date"], r["wave_no"], r["wms_no"], r["line_no"], r["group_no"],
@@ -573,7 +587,8 @@ def _upsert_ship(conn, rows, file_id):
                 r["pick_qty"], r["out_qty"], r["mode"], r["warehouse"],
                 r["pick_person"], r["check_person"], r["wave_person"],
                 r["erp_required"], r["erp_status"], r["erp_message"], r["erp_time"],
-                file_id, now,
+                file_id, now, "WMWHSE1", "wms_file", "legacy", fact_key,
+                _date_part(r.get("order_date")),
             )
         )
     conn.executemany(SHIP_UPSERT, payload)
@@ -584,9 +599,9 @@ INBOUND_UPSERT = """
 INSERT INTO inbound_lines(
   src_file_id, recv_no, batch_no, part_code, part_name, lpn, erp_wh, order_type,
   qty_recv, qty_put, recv_person, recv_time, recv_date,
-  put_person, put_time, put_date, put_location, pms_no, erp_status, line_key)
-VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-ON CONFLICT(line_key) DO UPDATE SET
+  put_person, put_time, put_date, put_location, pms_no, erp_status, line_key, warehouse_code)
+VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ON CONFLICT(warehouse_code, line_key) DO UPDATE SET
   src_file_id=excluded.src_file_id, recv_no=excluded.recv_no, batch_no=excluded.batch_no,
   part_code=excluded.part_code, part_name=excluded.part_name, lpn=excluded.lpn,
   erp_wh=excluded.erp_wh, order_type=excluded.order_type, qty_recv=excluded.qty_recv,
@@ -604,8 +619,8 @@ def _existing_inbound_map(conn, rows):
         part = keys[start : start + 400]
         marks = ",".join("?" * len(part))
         for row in conn.execute(
-            "SELECT line_key, recv_person, put_person, put_time, put_location, qty_put, erp_status "
-            "FROM inbound_lines WHERE line_key IN (%s)" % marks,
+            "SELECT line_key, recv_person, put_person, put_time, put_location, qty_put, erp_status, authority "
+            "FROM inbound_lines WHERE warehouse_code='WMWHSE1' AND line_key IN (%s)" % marks,
             part,
         ):
             existing[row["line_key"]] = (
@@ -615,6 +630,7 @@ def _existing_inbound_map(conn, rows):
                 row["put_location"],
                 round(float(row["qty_put"] or 0.0), 4),
                 row["erp_status"],
+                row["authority"],
             )
     return existing
 
@@ -633,7 +649,10 @@ def _upsert_inbound(conn, rows, file_id):
             round(float(r["qty_put"] or 0.0), 4),
             r["erp_status"],
         )
-        previous = existing.get(r["line_key"])
+        previous_full = existing.get(r["line_key"])
+        if previous_full is not None and previous_full[6] == "dm":
+            continue
+        previous = previous_full[:6] if previous_full is not None else None
         if previous is None:
             changes["added"] += 1
         elif previous != current:
@@ -649,7 +668,7 @@ def _upsert_inbound(conn, rows, file_id):
                 r["lpn"], r["erp_wh"], r["order_type"], r["qty_recv"], r["qty_put"],
                 r["recv_person"], r["recv_time"], r["recv_date"],
                 r["put_person"], r["put_time"], r["put_date"], r["put_location"],
-                r["pms_no"], r["erp_status"], r["line_key"],
+                r["pms_no"], r["erp_status"], r["line_key"], "WMWHSE1",
             )
         )
     if payload:
@@ -733,6 +752,24 @@ def is_part_master_name(name):
     return any(hint in base for hint in PART_MASTER_NAME_HINTS) and base.lower().endswith((".xlsx", ".xlsm"))
 
 
+def legacy_wms_blocked(conn):
+    """旧 WMS 旧文件写入口保护。
+
+    旧下载文件只对应历史广州仓 WMWHSE1；一旦该仓在统一账本中已有 DM 权威行，
+    旧下载机文件不得再写船运/收货账本（M4 试点切换后自动生效）。返回 True 时
+    扫描器跳过旧 ship/inbound 文件，但经销商映射、主数据等非 WMS 文件仍照常处理。
+    """
+    row = conn.execute(
+        "SELECT 1 FROM main.ship_lines WHERE warehouse_code='WMWHSE1' AND authority='dm' LIMIT 1"
+    ).fetchone()
+    if row:
+        return True
+    row = conn.execute(
+        "SELECT 1 FROM main.inbound_lines WHERE warehouse_code='WMWHSE1' AND authority='dm' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
 def _scan_locked(conn, config, force=False, verbose=True):
     dirs = resolve_dirs(config)
     report = {
@@ -752,6 +789,7 @@ def _scan_locked(conn, config, force=False, verbose=True):
         "affected_check_dates": [],
         "archived_files": [],
         "archive_errors": [],
+        "skipped_legacy": 0,
         "removed_stale_rows": 0,
         "files": [],
     }
@@ -806,11 +844,15 @@ def _scan_locked(conn, config, force=False, verbose=True):
         file_dates = set()
         ship_keys_by_date = {}
         tms_seen = False
+        legacy_blocked_kinds = set()
         for sheet_name, rows in sheets:
             if not rows:
                 continue
             kind, header_idx, mapping, hits = detect_kind(rows)
             if not kind:
+                continue
+            if kind in ("ship", "inbound") and legacy_wms_blocked(conn):
+                legacy_blocked_kinds.add(kind)
                 continue
             try:
                 if kind == "ship":
@@ -845,6 +887,18 @@ def _scan_locked(conn, config, force=False, verbose=True):
                 problems.append("%s 解析失败：%s" % (sheet_name, exc))
 
         if not kinds:
+            if legacy_blocked_kinds:
+                report["skipped_legacy"] += 1
+                report["files"].append({
+                    "name": os.path.basename(path),
+                    "kind": "+".join(sorted(legacy_blocked_kinds)),
+                    "rows": 0,
+                    "biz_dates": [],
+                    "status": "blocked",
+                })
+                if verbose:
+                    print("  已拒绝 %-38s 旧 WMS 文件（WMWHSE1 已切换为 DM）" % os.path.basename(path))
+                continue
             if tms_seen:
                 report["skipped_tms"] += 1
                 if verbose:

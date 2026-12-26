@@ -201,7 +201,9 @@ def prepare_spill_volume(copy_db):
             n = filtered_rows(conn, col)
             if 0 < n < SPILL_ROWS_SAFE:
                 # 副本里没有唯一索引约束，重复行不影响被验证的 GROUP BY 语义
+                # v3.9 旧唯一索引 + M2 的保管权唯一索引都会挡住故意补行；两者都移除。
                 conn.execute("DROP INDEX IF EXISTS ux_ship_line")
+                conn.execute("DROP INDEX IF EXISTS ux_ship_fact")
                 while n < SPILL_ROWS_SAFE:
                     need = SPILL_ROWS_SAFE - n
                     conn.execute(
