@@ -403,7 +403,7 @@ export default function WmsPanel() {
   return (
     <>
       <Panel
-        title="WMS 自动下载"
+        title="WMS 自动下载（应急备用）"
         sub={data ? statusText(data) : "加载中…"}
         actions={canScan ? undefined : <span className="small muted">只读（缺少扫描权限）</span>}
       >
@@ -414,8 +414,8 @@ export default function WmsPanel() {
             {data.legacyBlocked && (
               <div className="small" style={{ marginBottom: 10, padding: "8px 10px", borderRadius: 6,
                 background: "rgba(180, 83, 9, 0.10)", border: "1px solid rgba(180, 83, 9, 0.35)" }}>
-                旧 WMS 自动下载已停用：WMWHSE1 已有 DM 权威数据，旧文件导入会被跳过，也不再允许重新安装或立即运行旧下载任务。
-                请移除全部旧任务，改用 DM 同步取数。
+                旧 WMS 自动下载已停用并作为应急备用保留：WMWHSE1 已有 DM 权威数据，旧文件导入会被跳过，也不再允许重新安装或立即运行旧下载任务。
+                DM 正常时请保持停用，禁止与 DM 同时写入同一仓库；仅在确认 DM 长时间不可用时按《DM 故障应急回退旧 WMS 下载 SOP》由管理员切换。
               </div>
             )}
             {!localHost && (

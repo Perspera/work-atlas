@@ -25,9 +25,18 @@ function taskStatus(task: WmsTaskConfig, state?: WmsTaskState): string {
 
 export function TaskCard({ task, state, editable, busy, onChange, onScheduleChange, onRemove, onRun, onEditPage }: TaskCardProps) {
   const schedule = task.schedule || {};
+  const [open, setOpen] = useState(false);
   return (
     <div className="wms-task">
-      <div className="wms-task-head">
+      <div className="wms-task-head" style={{ marginBottom: open ? undefined : 0 }}>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? "收起" : "展开"}
+        </button>
         <input
           className="input wms-task-name"
           value={task.name}
@@ -48,6 +57,8 @@ export function TaskCard({ task, state, editable, busy, onChange, onScheduleChan
         {state?.nextRun && <span className="small muted">下次 {state.nextRun}</span>}
       </div>
 
+      {open && (
+        <>
       <div className="grid cols-3">
         <div className="field">
           <label>页面菜单</label>
@@ -197,6 +208,8 @@ export function TaskCard({ task, state, editable, busy, onChange, onScheduleChan
         <button className="btn btn-sm btn-ghost" disabled={!editable || busy} onClick={onRemove}>删除任务</button>
         {state?.lastRun && <span className="small muted">上次运行 {state.lastRun}</span>}
       </div>
+        </>
+      )}
     </div>
   );
 }
