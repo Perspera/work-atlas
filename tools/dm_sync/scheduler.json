@@ -1,0 +1,5 @@
+{
+  "config_source": "cloud",
+  "cloud_base_url": "http://8.163.57.96:18081",
+  "timeout": 10.0
+}

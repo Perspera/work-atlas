@@ -1,0 +1,3 @@
+# Runtime logs, lock and scheduler last-run state are local-only.
+*
+!.gitignore

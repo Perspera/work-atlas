@@ -1,0 +1,39 @@
+{
+  "code": "ship_tracking",
+  "name": "发运/出库跟踪",
+  "description": "原下载机【出库】出库流程节点时间跟踪(配送中心) 39 列口径；按 o.ENTRYDT 半开窗口取数，保留未完成任务状态，同一 WMS 单行存在多个 TASK_STATUS 时按最大状态聚合成一行（9 优先，3 优先于 0）。",
+  "dataset": "ship",
+  "ds_id": 5,
+  "mode": "snapshot_and_dataset",
+  "target_table": "ship_lines",
+  "sql_file": "query.sql",
+  "window_days": 10,
+  "max_window_days": 10,
+  "params": {
+    "window_start": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 10},
+    "window_end": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 10}
+  },
+  "business_time_field": "o.ENTRYDT（订单日期显示同源 max(o.ENTRYDT)）",
+  "key_fields": ["wms单号", "wms单行号"],
+  "slice_dedupe": "reject",
+  "columns": [
+    "订单日期", "外部单号", "外部单号2", "外部行号", "客户编码", "是否免运费", "客户类型",
+    "wms单号", "订单组号", "区", "wms单行号", "交货地", "状态", "订单生成日期", "备件编码",
+    "备件名称", "订单类型", "订单数量", "波次号", "波次号生成时间", "拣货时间", "拣货数量",
+    "拣货人", "复核时间", "复核人", "出库时间", "出库数量", "是否bo", "发运方式", "金额",
+    "出库仓库编码", "出库仓库名称", "是否需要回传erp", "是否托管库例外", "组波人", "是否调整",
+    "回传erp状态", "回传erp信息", "回传erp时间"
+  ],
+  "column_map": {
+    "WMS单号": "wms单号",
+    "WMS单行号": "wms单行号",
+    "是否BO": "是否bo",
+    "是否需要回传ERP": "是否需要回传erp",
+    "回传ERP状态": "回传erp状态",
+    "回传ERP信息": "回传erp信息",
+    "回传ERP时间": "回传erp时间"
+  },
+  "numeric_columns": ["订单数量", "拣货数量", "出库数量", "金额"],
+  "max_rows": 300000,
+  "timeout_seconds": 300
+}

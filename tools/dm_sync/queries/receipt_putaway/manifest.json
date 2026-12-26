@@ -1,0 +1,36 @@
+{
+  "code": "receipt_putaway",
+  "name": "收货上架跟踪",
+  "description": "原下载机【入库】收货上架跟踪 25 列口径；按收货或上架事件半开窗口取数，并按业务键强制去重（Q6b）。",
+  "dataset": "inbound",
+  "ds_id": 5,
+  "mode": "snapshot_and_dataset",
+  "target_table": "inbound_lines",
+  "sql_file": "query.sql",
+  "window_days": 10,
+  "max_window_days": 10,
+  "params": {
+    "window_start": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 10},
+    "window_end": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 10}
+  },
+  "business_time_field": "A.date1（收货事件）或 C.date3（上架事件）",
+  "key_fields": ["收货单号", "批次号", "备件编码", "lpn", "收货日期"],
+  "slice_dedupe": "last",
+  "columns": [
+    "备件编码", "备件名称", "收货单号", "erp仓库名称", "订单类型", "批次号", "收货人", "lpn",
+    "收货量", "收货日期按天", "收货日期按月", "收货日期", "上架量", "上架时间", "上架日期",
+    "上架库位", "上架人", "推荐库位", "pms单号", "发出单位", "erp回传状态", "erp响应信息",
+    "回传erp时间", "发运单号", "发票号"
+  ],
+  "column_map": {
+    "ERP仓库名称": "erp仓库名称",
+    "LPN": "lpn",
+    "PMS单号": "pms单号",
+    "ERP回传状态": "erp回传状态",
+    "ERP响应信息": "erp响应信息",
+    "回传ERP时间": "回传erp时间"
+  },
+  "numeric_columns": ["收货量", "上架量"],
+  "max_rows": 300000,
+  "timeout_seconds": 300
+}
