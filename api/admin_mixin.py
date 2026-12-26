@@ -8,6 +8,7 @@ from backend.domain import user_import
 import json
 import os
 from backend.core import perms
+from backend.core import warehouses as wh
 import re
 import tempfile
 
@@ -18,7 +19,10 @@ class AdminMixin:
 
     def api_users(self, _match, _query):
         self.require("action.users.manage")
-        rows = self.conn.execute("SELECT * FROM users ORDER BY id").fetchall()
+        rows = self.conn.execute(
+            "SELECT u.*, b.name AS branch_name FROM users u "
+            "LEFT JOIN wh_branch b ON b.id=u.branch_id ORDER BY u.id"
+        ).fetchall()
         groups = {}
         for r in self.conn.execute(
             "SELECT gm.user_id, g.id, g.name FROM group_members gm JOIN groups g ON g.id=gm.group_id"
@@ -51,6 +55,8 @@ class AdminMixin:
                     "must_change_pwd": bool(r["must_change_pwd"]),
                     "last_login_at": r["last_login_at"],
                     "created_at": r["created_at"],
+                    "branch_id": r["branch_id"],
+                    "branch_name": r["branch_name"],
                     "groups": groups.get(r["id"], []),
                     "permissions": sorted(effective),
                     "group_allow": sorted(set(via_group["allow"])),
@@ -59,7 +65,11 @@ class AdminMixin:
                     "deny": sorted(own["deny"]),
                 }
             )
-        self.json_out({"rows": result, "groups": self._groups_payload()})
+        self.json_out({
+            "rows": result,
+            "groups": self._groups_payload(),
+            "branches": wh.list_branches(self.conn),
+        })
 
     def api_user_create(self, _match, _query):
         self.require("action.users.manage")

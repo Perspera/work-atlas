@@ -1,0 +1,165 @@
+# -*- coding: utf-8 -*-
+"""DM 定时同步：线上配置存储、校验、审计与执行器运行配置。"""
+from __future__ import annotations
+
+import json
+
+from backend.core import db
+from backend.core import warehouses as wh
+from tools.dm_sync import registry
+from tools.dm_sync import scheduler as local_scheduler
+
+META_KEY = "dm_sync_scheduler_config_v1"
+
+
+class SchedulerConfigError(ValueError):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class SchedulerConfigConflict(SchedulerConfigError):
+    def __init__(self, message="配置已被他人修改，请刷新后重试"):
+        super().__init__(message, status=409)
+
+
+def _query_limits():
+    try:
+        return local_scheduler.load_query_limits()
+    except Exception as exc:  # registry errors should not break config page
+        raise SchedulerConfigError("加载查询注册表失败：%s" % exc, 500)
+
+
+def _warehouse_map(conn):
+    return {item["code"]: item for item in wh.list_warehouses(conn)}
+
+
+def get_config(conn):
+    """返回配置信封；未配置时 configured=False、revision=0、config=None。"""
+    raw = db.get_meta(conn, META_KEY)
+    if raw in (None, ""):
+        return {
+            "configured": False,
+            "revision": 0,
+            "updated_at": None,
+            "updated_by": None,
+            "config": None,
+        }
+    try:
+        doc = json.loads(raw)
+    except (TypeError, ValueError):
+        raise SchedulerConfigError("DM 定时同步配置已损坏，请管理员重新保存", 500)
+    if not isinstance(doc, dict) or not isinstance(doc.get("config"), dict):
+        raise SchedulerConfigError("DM 定时同步配置已损坏，请管理员重新保存", 500)
+    revision = doc.get("revision")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
+        raise SchedulerConfigError("DM 定时同步配置版本非法", 500)
+    return {
+        "configured": True,
+        "revision": revision,
+        "updated_at": doc.get("updated_at"),
+        "updated_by": doc.get("updated_by"),
+        "config": doc["config"],
+    }
+
+
+def save_config(conn, body, user, client_ip=""):
+    """按 revision 乐观锁保存配置并写审计；不负责 commit/广播。"""
+    if not isinstance(body, dict):
+        raise SchedulerConfigError("请求体必须是 JSON 对象")
+    unknown = sorted(set(body) - {"revision", "config"})
+    if unknown:
+        raise SchedulerConfigError("请求含未知字段：%s" % ", ".join(unknown))
+    if "revision" not in body or "config" not in body:
+        raise SchedulerConfigError("请求缺少 revision 或 config")
+    revision = body.get("revision")
+    if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+        raise SchedulerConfigError("revision 必须是非负整数")
+    current = get_config(conn)
+    current_revision = current["revision"] if current["configured"] else 0
+    if revision != current_revision:
+        raise SchedulerConfigConflict()
+
+    warehouses = _warehouse_map(conn)
+    try:
+        cfg = local_scheduler.validate_business_config(
+            body["config"], query_limits=_query_limits(), warehouses=warehouses,
+        )
+    except local_scheduler.SchedulerError as exc:
+        raise SchedulerConfigError(str(exc))
+    target = warehouses.get(cfg["warehouse"])
+    if target is None:
+        raise SchedulerConfigError("所选仓库不存在")
+    if not target.get("enabled"):
+        raise SchedulerConfigError("所选仓库已停用，不能作为定时同步仓库")
+
+    now = db.now_str()
+    actor_info = dict(user) if user is not None else {}
+    actor = str(actor_info.get("display_name") or actor_info.get("username") or "system")
+    doc = {
+        "revision": current_revision + 1,
+        "updated_at": now,
+        "updated_by": actor,
+        "config": cfg,
+    }
+    db.set_meta(conn, META_KEY, json.dumps(doc, ensure_ascii=False, sort_keys=True))
+    db.audit(
+        conn, user, client_ip, "dm_sync.scheduler.update", "DM定时同步",
+        json.dumps({"before": current["config"], "after": cfg}, ensure_ascii=False, sort_keys=True),
+    )
+    return {"configured": True, **doc}
+
+
+def runtime_config(conn):
+    """执行器读取的运行配置：配置信封 + 经校验的仓库定义。"""
+    current = get_config(conn)
+    if not current["configured"]:
+        raise SchedulerConfigError("尚未配置 DM 定时同步，请管理员先在组织与仓库页面保存", 409)
+    warehouses = _warehouse_map(conn)
+    try:
+        cfg = local_scheduler.validate_business_config(
+            current["config"], query_limits=_query_limits(), warehouses=warehouses,
+        )
+    except local_scheduler.SchedulerError as exc:
+        raise SchedulerConfigError("DM 定时同步配置非法：%s" % exc, 409)
+    target = warehouses.get(cfg["warehouse"])
+    if target is None:
+        raise SchedulerConfigError("DM 定时同步所选仓库不存在", 409)
+    if not target.get("enabled"):
+        raise SchedulerConfigError("DM 定时同步所选仓库已停用", 409)
+    spec = {
+        "code": target["code"],
+        "name": target["name"],
+        "schema": target["schema_name"],
+        "ds_id": target["ds_id"],
+    }
+    try:
+        windows = json.loads(target.get("default_window_days") or "{}")
+    except (TypeError, ValueError):
+        windows = {}
+    if isinstance(windows, dict) and windows:
+        spec["default_window_days"] = windows
+    try:
+        warehouse = registry.validate_warehouses([spec])[0]
+    except registry.RegistryError as exc:
+        raise SchedulerConfigError("DM 定时同步仓库定义非法：%s" % exc, 409)
+    return {
+        "revision": current["revision"],
+        "updated_at": current["updated_at"],
+        "updated_by": current["updated_by"],
+        "config": cfg,
+        "warehouse": warehouse,
+    }
+
+
+def references_warehouse(conn, code):
+    """该仓库是否被调度配置引用（无论调度当前启用还是停用）。"""
+    raw = db.get_meta(conn, META_KEY)
+    if raw in (None, ""):
+        return False
+    try:
+        doc = json.loads(raw)
+        return str((doc.get("config") or {}).get("warehouse") or "") == str(code)
+    except (TypeError, ValueError, AttributeError):
+        return True

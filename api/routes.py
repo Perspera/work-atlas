@@ -175,4 +175,22 @@ ROUTES = [
             ("GET", r"^/api/plan/forecast$", "api_plan_forecast"),
             ("POST", r"^/api/plan/forecast/run$", "api_plan_forecast_run"),
             ("GET", r"^/api/plan/backtest$", "api_plan_backtest"),
+            # DM 同步批次台账（M1：只读管理；机器上传在 require_login 前由 DmSyncMixin 接管）
+            ("GET", r"^/api/dm-sync/token$", "api_dm_sync_token_get"),
+            ("POST", r"^/api/dm-sync/token/rotate$", "api_dm_sync_token_rotate"),
+            ("GET", r"^/api/dm-sync/catalog$", "api_dm_sync_catalog"),
+            ("GET", r"^/api/dm-sync/state$", "api_dm_sync_state"),
+            ("PUT", r"^/api/dm-sync/scheduler-config$", "api_dm_sync_scheduler_config_save"),
+            ("GET", r"^/api/dm-sync/scheduler-runtime$", "api_dm_sync_scheduler_runtime"),
+            ("GET", r"^/api/dm-sync/batches$", "api_dm_sync_batches"),
+            ("GET", r"^/api/dm-sync/batches/([^/]+)$", "api_dm_sync_batch_detail"),
+            # M3 分公司 / 仓库配置（仅 action.users.manage）
+            ("GET", r"^/api/wh/config$", "api_wh_config"),
+            ("POST", r"^/api/wh/branches$", "api_wh_branch_create"),
+            ("PUT", r"^/api/wh/branches/(\d+)$", "api_wh_branch_update"),
+            ("DELETE", r"^/api/wh/branches/(\d+)$", "api_wh_branch_delete"),
+            ("POST", r"^/api/wh/warehouses$", "api_wh_warehouse_create"),
+            ("PUT", r"^/api/wh/warehouses/(\d+)$", "api_wh_warehouse_update"),
+            ("DELETE", r"^/api/wh/warehouses/(\d+)$", "api_wh_warehouse_delete"),
+            ("PUT", r"^/api/users/(\d+)/branch$", "api_user_branch"),
 ]

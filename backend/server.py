@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from backend.domain import alerts
 from backend.core import auth
 from backend.core import db
+from backend.core import warehouses
 from backend.collect import ingest
 from backend.domain import rules
 from backend.archives import outbound_archive
@@ -42,6 +43,8 @@ from api.admin_mixin import AdminMixin
 from api.export_mixin import ExportMixin
 from api.archive_mixin import ArchiveMixin
 from api.wms_mixin import WmsMixin
+from api.dm_sync_mixin import DmSyncMixin
+from api.warehouse_mixin import WarehouseMixin
 from api.metrics_mixin import MetricsMixin
 from api.plan_mixin import PlanMixin
 from api.boards_init import (
@@ -100,7 +103,7 @@ from api.startup import (
 
 
 # ---------------------------------------------------------------- Handler
-class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, MetricsMixin, PlanMixin, BaseHTTPRequestHandler):
+class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, DmSyncMixin, WarehouseMixin, MetricsMixin, PlanMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "OpsDashboard/1.0"
     conn = None
@@ -331,8 +334,28 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
         if path == "/api/ingest/upload" and method == "POST":
             self.handle_ingest_upload_public()
             return
+        # DM 同步机器人：独立 X-DM-Token 鉴权，必须在 require_login 之前
+        if method == "GET" and path == "/api/dm-sync/scheduler-runtime":
+            self.handle_dm_sync_scheduler_runtime()
+            return
+        if method == "POST" and path.startswith("/api/dm-sync/"):
+            if self.handle_dm_sync_machine(method, path):
+                return
 
         self.require_login()
+
+        # M3 统一仓库范围：在每个已登录的 API 请求连接上安装 TEMP VIEW，
+        # 让 ShipLines / 入库行以及依赖它们的规则、组件、导出自动经过同一范围入口。
+        # 历史归档表在只读请求（GET 以及只读的 POST /api/widget）同样加范围视图；
+        # 写接口不挂归档视图，保证管理员/授权用户的归档写入仍落到 main 表。
+        scope_tables = warehouses.SCOPE_TABLES
+        if method == "GET" or path == "/api/widget":
+            scope_tables = warehouses.READ_SCOPE_TABLES
+        try:
+            warehouses.install_session_scope(self.conn, self.user, tables=scope_tables)
+        except Exception as exc:
+            log_line("安装仓库范围视图失败：%s" % exc)
+            raise ApiError(500, "仓库数据范围加载失败")
 
         # 默认口令/临时口令必须先改密，避免公网暴露时长期使用弱口令
         if self.user["pwd_is_default"] or self.user["must_change_pwd"]:
@@ -380,6 +403,7 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             },
             "permissions": sorted(auth.effective_permissions(self.conn, uid)),
             "scopes": auth.scope_summary(self.conn, uid),
+            "warehouse_scope": warehouses.user_scope(self.conn, self.user),
             "is_admin": auth.is_admin(self.conn, uid),
             "unread_alerts": alerts.unread_count(self.conn, uid),
         }
