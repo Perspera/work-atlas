@@ -101,6 +101,7 @@ class WarehouseMixin:
         warehouses = []
         for item in wh.list_warehouses(self.conn):
             item["row_counts"] = counts.get(item["code"], {"ship_rows": 0, "inbound_rows": 0})
+            item["has_history"] = self._wh_has_history(item["code"])
             warehouses.append(item)
         branches = wh.list_branches(self.conn)
         for branch in branches:
@@ -111,6 +112,22 @@ class WarehouseMixin:
             "FROM users u LEFT JOIN wh_branch b ON b.id=u.branch_id ORDER BY u.id"
         ):
             users.append(dict(row))
+        for branch in branches:
+            members = [u for u in users if u.get("branch_id") == branch["id"]]
+            branch["account_count"] = len(members)
+            branch["accounts"] = [
+                {"id": u["id"], "username": u["username"], "display_name": u["display_name"]}
+                for u in members
+            ]
+        dm_state = []
+        try:
+            dm_state = [dict(row) for row in self.conn.execute(
+                "SELECT query_code, warehouse_code, last_attempt_at, last_success_at, last_error, "
+                "consecutive_failures, last_run_id, updated_at FROM dm_sync_state "
+                "ORDER BY query_code, warehouse_code"
+            )]
+        except sqlite3.OperationalError:
+            pass
         from backend.dm_sync import scheduler_config as scheduler_cfg
         try:
             dm_scheduler = scheduler_cfg.get_config(self.conn)
@@ -120,6 +137,8 @@ class WarehouseMixin:
             "branches": branches,
             "warehouses": warehouses,
             "users": users,
+            "dm_state": dm_state,
+            "server_now": db.now_str(),
             "scope": wh.user_scope(self.conn, self.user),
             "queries": self._wh_query_catalog(),
             "dm_scheduler": dm_scheduler,

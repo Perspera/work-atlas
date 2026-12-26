@@ -49,7 +49,7 @@ function initialConfig(envelope: SchedulerEnvelope, warehouses: WarehouseOption[
     active_end: "20:05",
     rolling_days: { ship_tracking: 3, receipt_putaway: 5 },
     workers: 2,
-    schedule_utc_offset: "+09:00",
+    schedule_utc_offset: "+08:00",
   };
 }
 
@@ -67,44 +67,119 @@ function fingerprint(config: SchedulerConfig): string {
   ]);
 }
 
+export interface DmSyncStateRow {
+  query_code: string;
+  warehouse_code: string;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  consecutive_failures: number;
+  last_run_id: string | null;
+  updated_at: string | null;
+}
+
+function nextRunText(config: SchedulerConfig, serverNow: string): string {
+  if (!config.enabled) return "未启用";
+  if (!config.warehouse) return "未选择仓库";
+  const base = Date.parse(serverNow.replace(" ", "T") + "+08:00");
+  if (Number.isNaN(base)) return "每 5 分钟由下载机拉取";
+  const offset = Number(config.schedule_utc_offset.slice(0, 3)) * 60 +
+    Number(config.schedule_utc_offset.slice(0, 1) + config.schedule_utc_offset.slice(4, 6));
+  const shift = Number.isFinite(offset) ? offset : 480;
+  const inTz = (ms: number) => new Date(ms + shift * 60000);
+  const mins = (value: string, fallback: number) => {
+    const match = /^(\d{2}):(\d{2})$/.exec(value || "");
+    return match ? Number(match[1]) * 60 + Number(match[2]) : fallback;
+  };
+  const start = mins(config.active_start, 8 * 60 + 5);
+  const end = mins(config.active_end, 20 * 60 + 5);
+  const nowDate = inTz(base);
+  const nowMin = nowDate.getUTCHours() * 60 + nowDate.getUTCMinutes();
+  let target: Date;
+  if (nowMin >= start && nowMin <= end) {
+    const next = Math.ceil((nowMin + 1) / 5) * 5;
+    if (next <= end) {
+      target = new Date(base + (next - nowMin - nowDate.getUTCSeconds() / 60) * 60000);
+    } else {
+      target = new Date(base + (1440 - nowMin + start) * 60000);
+    }
+  } else if (nowMin < start) {
+    target = new Date(base + (start - nowMin - nowDate.getUTCSeconds() / 60) * 60000);
+  } else {
+    target = new Date(base + (1440 - nowMin + start) * 60000);
+  }
+  return target.toISOString().slice(11, 16) + `（${config.schedule_utc_offset}）· 每 5 分钟一轮`;
+}
+
 export function DmSchedulerCard({
   envelope,
   warehouses,
   queries,
+  dmState,
+  serverNow,
   onSaved,
 }: {
   envelope: SchedulerEnvelope;
   warehouses: WarehouseOption[];
   queries: QueryOption[];
+  dmState: DmSyncStateRow[];
+  serverNow: string;
   onSaved: () => void;
 }) {
   const toast = useApp((state) => state.toast);
   const [config, setConfig] = useState<SchedulerConfig>(() => initialConfig(envelope, warehouses));
+  const [baseRevision, setBaseRevision] = useState(envelope.revision);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
   const options = warehouses.filter((item) => item.enabled || item.code === config.warehouse);
   const shipMax = queries.find((item) => item.code === "ship_tracking")?.max_window_days ?? 10;
   const recvMax = queries.find((item) => item.code === "receipt_putaway")?.max_window_days ?? 10;
-  const dirty = fingerprint(config) !== fingerprint(envelope.config ?? initialConfig(envelope, warehouses));
+  const savedConfig = envelope.config ?? initialConfig(envelope, warehouses);
+  const dirty = fingerprint(config) !== fingerprint(savedConfig);
   const badge = dirty
-    ? { kind: "warn", text: config.enabled ? "待启用" : "待停用" }
+    ? { kind: "warn", text: "有未保存修改" }
     : envelope.configured
       ? { kind: envelope.config?.enabled ? "ok" : "muted", text: envelope.config?.enabled ? "已启用" : "已停用" }
       : { kind: "muted", text: "未配置" };
-  const set = <K extends keyof SchedulerConfig>(key: K, value: SchedulerConfig[K]) =>
+  const set = <K extends keyof SchedulerConfig>(key: K, value: SchedulerConfig[K]) => {
+    setError("");
     setConfig((prev) => ({ ...prev, [key]: value }));
+  };
+  const resetDraft = () => {
+    setConfig(envelope.config ?? initialConfig(envelope, warehouses));
+    setBaseRevision(envelope.revision);
+    setError("");
+    setConflict(false);
+  };
+  const selectedStates = dmState
+    .filter((item) => !config.warehouse || item.warehouse_code === config.warehouse)
+    .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+  const latestAttempt = selectedStates.map((item) => item.last_attempt_at).filter(Boolean).sort().pop() || "";
+  const latestSuccess = selectedStates.map((item) => item.last_success_at).filter(Boolean).sort().pop() || "";
+  const failures = selectedStates.filter((item) => (item.consecutive_failures || 0) > 0);
+  const lastError = failures[0]?.last_error || "";
 
   const save = async () => {
     setSaving(true);
+    setError("");
+    setConflict(false);
     try {
       await api("/api/dm-sync/scheduler-config", {
         method: "PUT",
-        body: { revision: envelope.revision, config },
+        body: { revision: baseRevision, config },
       });
       toast(config.enabled ? "定时同步配置已保存并启用" : "定时同步配置已保存（当前停用）", "ok");
       onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
-      if (error instanceof ApiError && error.status === 409) onSaved();
+    } catch (err) {
+      const message = (err as Error).message;
+      if (err instanceof ApiError && err.status === 409) {
+        setConflict(true);
+        onSaved();
+      } else {
+        setError(message);
+        toast(message, "err");
+      }
     } finally {
       setSaving(false);
     }
@@ -117,12 +192,50 @@ export function DmSchedulerCard({
       actions={
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Badge kind={badge.kind}>{badge.text}</Badge>
-          <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => void save()}>
+          {dirty && (
+            <button className="btn btn-sm btn-ghost" disabled={saving} onClick={resetDraft}>
+              恢复已保存值
+            </button>
+          )}
+          <button className="btn btn-primary btn-sm" disabled={saving || !dirty} onClick={() => void save()}>
             {saving ? "保存中…" : "保存配置"}
           </button>
         </div>
       }
     >
+      {error && (
+        <div className="small" style={{ marginBottom: 10, padding: "8px 10px", borderRadius: 6,
+          background: "#fff1f0", border: "1px solid #ffa39e", color: "#a8071a" }}>
+          保存失败：{error}
+        </div>
+      )}
+      {conflict && (
+        <div className="small" style={{ marginBottom: 10, padding: "8px 10px", borderRadius: 6,
+          background: "#fffbe6", border: "1px solid #ffe58f" }}>
+          配置已被他人修改（当前服务器版本 v{envelope.revision}，你基于 v{baseRevision} 编辑），未覆盖服务器配置。
+          <div style={{ marginTop: 6, display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setConfig(envelope.config ?? initialConfig(envelope, warehouses));
+                setBaseRevision(envelope.revision);
+                setConflict(false);
+              }}
+            >
+              加载最新配置
+            </button>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => {
+                setBaseRevision(envelope.revision);
+                setConflict(false);
+              }}
+            >
+              保留我的修改（基于最新版本）
+            </button>
+          </div>
+        </div>
+      )}
       <div className="form-grid">
         <label>总开关
           <select
@@ -215,6 +328,27 @@ export function DmSchedulerCard({
         {envelope.configured
           ? `当前版本 v${envelope.revision} · 最近保存 ${envelope.updated_at || "—"}${envelope.updated_by ? ` · ${envelope.updated_by}` : ""}`
           : "尚未保存过配置；填写后保存才会启用线上配置。"}
+      </div>
+      <div
+        style={{
+          marginTop: 10,
+          padding: "8px 10px",
+          borderRadius: 6,
+          background: "#f8fafc",
+          border: "1px solid var(--rule)",
+        }}
+        className="small"
+      >
+        <b>同步状态</b>
+        <span className="muted">（{config.warehouse || "未选择仓库"}）</span>
+        {" · "}上次运行：{latestAttempt || "暂无记录"}
+        {" · "}上次成功：{latestSuccess || "—"}
+        {" · "}下次触发约：{nextRunText(config, serverNow)}
+        {failures.length > 0 && (
+          <div style={{ color: "#a8071a", marginTop: 4 }}>
+            最近失败：{lastError || "未知错误"}（连续失败 {failures[0].consecutive_failures} 次）
+          </div>
+        )}
       </div>
     </Panel>
   );

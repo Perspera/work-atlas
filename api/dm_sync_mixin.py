@@ -2,6 +2,7 @@
 """DM 同步：机器上传接口（X-DM-Token）+ 管理只读/令牌接口。"""
 from __future__ import annotations
 
+import json
 import re
 
 from backend.core import db
@@ -165,14 +166,46 @@ class DmSyncMixin:
     def api_dm_sync_batches(self, _match, query):
         self._dm_read_auth()
         status = (query.get("status") or [""])[0].strip() or None
+        warehouse = (query.get("warehouse") or [""])[0].strip()
+        query_code = (query.get("query_code") or [""])[0].strip()
         try:
             limit = int((query.get("limit") or ["100"])[0])
         except (TypeError, ValueError):
             raise ApiError(400, "limit 必须是整数")
         if limit < 1 or limit > 500:
             raise ApiError(400, "limit 必须在 1-500 之间")
-        result = self._dm_call(ledger.list_batches, self.conn, status=status, limit=limit)
-        self.json_out({"batches": result})
+        if status and status not in ("staging", "committed", "failed", "applied"):
+            raise ApiError(400, "status 不合法")
+        # applied 是落账表推导出的虚拟状态：批次行仍为 committed，但可在页面筛“已落账”
+        virtual_applied = status == "applied"
+        ledger_status = status if status and not virtual_applied else None
+        fetch_limit = min(500, max(limit, 200)) if (warehouse or query_code or virtual_applied) else limit
+        result = self._dm_call(ledger.list_batches, self.conn, status=ledger_status, limit=fetch_limit)
+        if warehouse:
+            result = [item for item in result if item.get("warehouse_code") == warehouse]
+        if query_code:
+            result = [item for item in result if item.get("query_code") == query_code]
+        run_ids = [item.get("run_id") for item in result if item.get("run_id")]
+        applies = {}
+        if run_ids:
+            marks = ",".join("?" for _ in run_ids)
+            for row in self.conn.execute(
+                "SELECT run_id, applied_at, counts_json FROM dm_ledger_applies WHERE run_id IN (" + marks + ")",
+                run_ids,
+            ):
+                try:
+                    counts = json.loads(row["counts_json"] or "{}")
+                except (TypeError, ValueError):
+                    counts = {}
+                applies[row["run_id"]] = {"applied_at": row["applied_at"], "counts": counts}
+        for item in result:
+            apply = applies.get(item.get("run_id"))
+            item["applied"] = bool(apply)
+            item["applied_at"] = apply["applied_at"] if apply else None
+            item["apply_counts"] = apply["counts"] if apply else None
+        if virtual_applied:
+            result = [item for item in result if item.get("applied")]
+        self.json_out({"batches": result[:limit]})
 
     def api_dm_sync_batch_detail(self, match, _query):
         self._dm_read_auth()
