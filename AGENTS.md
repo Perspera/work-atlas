@@ -89,13 +89,13 @@
 - **最终线上值（会话收尾）**：时区已按用户要求恢复为北京时间 `+08:00`；运行时段 08:05–20:05，每 5 分钟，仓 `WMWHSE1`，并发 1，滚动天数 `ship_tracking=3`、`receipt_putaway=5`。README §13.1–13.5 是当天较早快照（其中还写 JST）；现在以云端配置/页面/运行态为准。
 - **时区坑**：时段判定、取数窗口、`runner.now`、批次截止、状态时间统一用 `schedule_utc_offset` 时区，`machine_now` 仅诊断。曾误用本机 CST 生成窗口，早于已落账 JST 截止而被 409 拒绝；不要混用本机时间。滚动天数不是增量水位。
 - **运行态**：`tools/dm_sync/logs/{scheduler.log,launcher.log,scheduler_last.json,scheduler.lock}`（gitignore）；`python -m tools.dm_sync.scheduler check` 只读。成功看 `status=ok`、退出码/LastTaskResult 0、批次 applied、对账无冲突，不以计划程序的 LastRunTime 秒级显示为准。
-- **侧栏时间**：`/api/meta.outbound_updated_at` 优先 `MAX(ship_lines.updated_at)`（DM 发运落账实际更新时间），无可见数据再回退归档；受仓库范围限制。apply 首次成功递增 `data_version` 并 SSE 广播，前端另有 30 秒轮询兜底；重复 apply 不广播。
+- **侧栏时间**：`/api/meta.outbound_updated_at` 优先 `MAX(ship_lines.updated_at)`（DM 发运落账实际更新时间），无可见数据再回退归档；受仓库范围限制。apply 首次成功递增 `data_version` 并 SSE 广播，前端另有 30 秒轮询兜底；重复 apply 不广播。12-26 晚间本地未部署的 P0 起同时写 meta `ship_applied_at` / `ship_applied_at:<仓>` 并与 `MAX(updated_at)` 取较大值（只写变化行后无变化窗口不再刷新 `updated_at`）。
 
 ### 6.4 验证、未决与文档优先级
 
 - 定向测试：`test_dm_ledger_m2.py`、`test_dm_incremental.py`、`test_dm_incremental_flow.py`、`test_dm_stable_fetch.py`、`test_dm_sync_core.py`、`test_dm_sync_flow.py`、`test_dm_scheduler.py`、`test_dm_remote_scheduler.py`、`test_dm_timezone.py`、`test_m3_*`、`test_m4_*`、`test_sidebar_outbound_updated_at.py` 等。会话最终答复称 DM 同步相关 104 项回归全过，WMS 范围/身份/侧栏/用户权限也过；README §11.6 记录 12-25 `run_all.py` 仍有 6 项既有失败，不能称全量通过。真实取数随源库变化，历史行数/分片数是快照。
 - `tools/dm_sync/README.md` 的 §1、§3、§11.7 有旧阶段说明，§9 开头也明确以 §12–13 为准；别把“仅台账/未接权限/未上线”旧描述当现状。最新代码与运行态优先于任何时间点文档。
-- 页面慢/数据库性能在另一个 12-26 会话中只进行到 PostgreSQL 16+、多实例/只读副本等长期方案讨论，**未确认实施**，不能写成已落地。DM/权限的实际改动与发布按上面事实记录。
+- 页面慢/数据库性能：12-26 傍晚已出根因报告并在**工作树**实现 P0（会话续期节流、apply 只写变化行、落账即删 `dm_sync_rows`、meta 缓存/索引、`wal_autocheckpoint=0` + `wal_keeper_loop` 线程、backlog/nginx 模板、慢请求/落账耗时日志），详见 `docs/性能/页面变慢根因与16仓性能方案_2026-12-26.md` §7。2026-12-26 19:19 左右已部署（`deploy.ps1` + nginx 重载，健康检查通过，未提交 git），完整周期表现待核对；P1/P2（按仓拆版本缓存、SSE 定向失效、页面批量接口、暂存独立文件、增量水位、PostgreSQL 16+/只读副本）均未实施，不要写成已落地。注意 `wal_autocheckpoint=0` 后 WAL 收敛依赖 `backend/server.py` 的 `wal_keeper_loop`，新启动入口不能绕过它。
 - 凭据只写引用名与位置，不写值：DataDrive `MCP_DATADRIVE_TOKEN`、云端机器人 `DM_SYNC_TOKEN`，来源为环境或用户 DSH credentials；日志会脱敏。为 Claude Code 配的 `.mcp.json`/用户设置属于代理工具配置，不是生产同步依赖，不提交。
 
 ## 7. 提交与发布（再强调）
