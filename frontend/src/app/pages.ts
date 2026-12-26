@@ -68,6 +68,7 @@ export const PAGES: PageDef[] = [
   },
   { key: "sources", title: "数据源", perm: "page.sources", group: "数据" },
   { key: "outbound", title: "出库归档", perm: "page.outbound", group: "数据" },
+  { key: "warehouses", title: "组织与仓库", perm: "page.users", group: "管理" },
   { key: "admin", title: "用户与权限", perm: "page.users", group: "管理" },
   { key: "audit", title: "审计日志", perm: "page.audit", group: "管理" },
 ];

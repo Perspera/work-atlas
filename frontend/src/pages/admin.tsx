@@ -12,6 +12,11 @@ interface GroupLite {
   name: string;
 }
 
+interface BranchOption {
+  id: number;
+  name: string;
+}
+
 interface GroupRow {
   id: number;
   name: string;
@@ -34,6 +39,8 @@ interface UserRow {
   permissions: string[];
   allow: string[];
   deny: string[];
+  branch_id: number | null;
+  branch_name: string | null;
   /** 所属用户组合并后的允许/拒绝（后端 api_users 批量计算），用于展示权限来源。 */
   group_allow?: string[];
   group_deny?: string[];
@@ -339,6 +346,7 @@ function PermMatrix({
 
 function UserModal({
   user,
+  branches,
   groups,
   perms,
   presets,
@@ -347,6 +355,7 @@ function UserModal({
   onSaved,
 }: {
   user: UserRow | null;
+  branches: BranchOption[];
   groups: GroupRow[];
   perms: PermDef[];
   presets: Record<string, string[]>;
@@ -361,6 +370,7 @@ function UserModal({
   const [password, setPassword] = useState(() => randomPassword());
   const [role, setRole] = useState("viewer");
   const [status, setStatus] = useState(user && user.status !== "active" ? "disabled" : "active");
+  const [branchId, setBranchId] = useState(user?.branch_id ? String(user.branch_id) : "");
   const [groupIds, setGroupIds] = useState<number[]>(() => (user ? user.groups.map((group) => group.id) : []));
   const [permValues, setPermValues] = useState<Record<string, PermValue>>(() =>
     permState(perms, user ? user.allow : presets.viewer || [], user ? user.deny : []),
@@ -381,6 +391,7 @@ function UserModal({
   const save = async () => {
     setBusy(true);
     const { allow, deny } = collectPerms(permValues);
+    const nextBranchId = branchId ? Number(branchId) : null;
     try {
       if (user) {
         await api(`/api/users/${user.id}`, {
@@ -393,9 +404,15 @@ function UserModal({
             deny,
           },
         });
+        if (nextBranchId !== (user.branch_id ?? null)) {
+          await api(`/api/users/${user.id}/branch`, {
+            method: "PUT",
+            body: { branch_id: nextBranchId },
+          });
+        }
         toast("已保存", "ok");
       } else {
-        await api("/api/users", {
+        const created = await api<{ ok: boolean; id: number }>("/api/users", {
           method: "POST",
           body: {
             username: username.trim(),
@@ -407,6 +424,12 @@ function UserModal({
             deny,
           },
         });
+        if (created.id) {
+          await api(`/api/users/${created.id}/branch`, {
+            method: "PUT",
+            body: { branch_id: nextBranchId },
+          });
+        }
         toast("用户已创建", "ok");
       }
       onSaved();
@@ -471,6 +494,16 @@ function UserModal({
           </div>
         </div>
       )}
+      <div className="field">
+        <label>所属分公司</label>
+        <select className="select" value={branchId} onChange={(event) => setBranchId(event.target.value)}>
+          <option value="">未分配</option>
+          {branches.map((branch) => (
+            <option key={branch.id} value={branch.id}>{branch.name}</option>
+          ))}
+        </select>
+        <div className="small muted">决定该账号可见的仓库数据范围；不影响页面与功能权限。</div>
+      </div>
       <div className="field">
         <label>所属用户组</label>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
@@ -1042,7 +1075,7 @@ export default function AdminPage() {
 
   const usersQuery = useQuery({
     queryKey: ["admin", "users"],
-    queryFn: () => api<{ rows: UserRow[]; groups: GroupRow[] }>("/api/users"),
+    queryFn: () => api<{ rows: UserRow[]; groups: GroupRow[]; branches: BranchOption[] }>("/api/users"),
   });
   const groupsQuery = useQuery({
     queryKey: ["admin", "groups"],
@@ -1109,6 +1142,7 @@ export default function AdminPage() {
                 <th>用户</th>
                 <th>用户组</th>
                 <th className="num">权限数</th>
+                <th>所属分公司</th>
                 <th>状态</th>
                 <th>最后登录</th>
                 <th />
@@ -1117,7 +1151,7 @@ export default function AdminPage() {
             <tbody>
               {users.length === 0 && (
                 <tr>
-                  <td colSpan={6} className="empty-cell"><Empty text="暂无数据" /></td>
+                  <td colSpan={7} className="empty-cell"><Empty text="暂无数据" /></td>
                 </tr>
               )}
               {users.map((user) => (
@@ -1126,6 +1160,7 @@ export default function AdminPage() {
                     <b>{user.display_name}</b>
                     <div className="small muted">{user.username}</div>
                   </td>
+                  <td>{user.branch_name || <span className="muted">未分配</span>}</td>
                   <td>
                     {(user.groups || []).map((group) => (
                       <span key={group.id}><Badge>{group.name}</Badge> </span>
@@ -1332,6 +1367,7 @@ export default function AdminPage() {
       {editingUser && (
         <UserModal
           user={editingUser.user}
+          branches={usersQuery.data?.branches || []}
           groups={usersQuery.data?.groups || []}
           perms={perms}
           presets={permsQuery.data?.presets || {}}

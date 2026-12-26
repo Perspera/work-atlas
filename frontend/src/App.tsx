@@ -28,6 +28,7 @@ import ScreenPage from "./pages/screen";
 import SourcesPage from "./pages/sources";
 import VolumePage from "./pages/volume";
 import WavesPage from "./pages/waves";
+import WarehousesPage from "./pages/warehouses";
 
 function pageElement(page: PageDef) {
   switch (page.key) {
@@ -57,6 +58,8 @@ function pageElement(page: PageDef) {
       return <SourcesPage />;
     case "outbound":
       return <OutboundPage />;
+    case "warehouses":
+      return <WarehousesPage />;
     case "admin":
       return <AdminPage />;
     case "audit":
