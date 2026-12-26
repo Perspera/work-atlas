@@ -1,0 +1,790 @@
+{
+  "version": "m4-cutover-v1",
+  "generated_at": "2026-12-25 14:46:52",
+  "warehouse": {
+    "code": "WMWHSE1",
+    "name": "万友尊达广州",
+    "schema": "wmswh1",
+    "ds_id": 5,
+    "branch_id": 1,
+    "branch_name": "尊达广东分公司",
+    "enabled": 1
+  },
+  "window_start": "2026-12-15 00:00:00",
+  "window_end": "2026-12-25 00:00:00",
+  "operator": "M4 离线演练（lead）",
+  "note": "广州试点离线副本演练；不涉及正式库/线上服务/下载任务",
+  "status": "PASS_WITH_WARNINGS",
+  "blockers": [],
+  "warnings": [
+    {
+      "id": "ship_tracking.old_window_unmatched_open",
+      "message": "回追窗口内旧未完成行均被 DM 同键命中（未命中只列清单，不阻断）",
+      "detail": {
+        "unmatched_count": 109,
+        "sample_ids": [
+          7121469,
+          7125015,
+          7126610,
+          7131252,
+          7250067,
+          7262096,
+          7264307,
+          7267048,
+          7268294,
+          7273251,
+          7277288,
+          7280058,
+          7280069,
+          7280218,
+          7280241,
+          7280249,
+          7280319,
+          7280414,
+          7280415,
+          7280425
+        ]
+      }
+    },
+    {
+      "id": "receipt_putaway.old_window_unmatched_open",
+      "message": "回追窗口内旧未完成行均被 DM 同键命中（未命中只列清单，不阻断）",
+      "detail": {
+        "unmatched_count": 11371,
+        "sample_ids": [
+          152845,
+          152846,
+          152847,
+          152848,
+          152849,
+          152851,
+          152852,
+          152853,
+          152854,
+          152855,
+          152856,
+          152857,
+          152858,
+          152859,
+          152860,
+          152861,
+          152862,
+          152863,
+          152864,
+          152865
+        ]
+      }
+    }
+  ],
+  "checks": [
+    {
+      "id": "warehouse.enabled",
+      "ok": true,
+      "level": "P0",
+      "message": "仓库配置存在且已启用",
+      "detail": {
+        "code": "WMWHSE1",
+        "enabled": 1
+      }
+    },
+    {
+      "id": "warehouse.branch",
+      "ok": true,
+      "level": "P0",
+      "message": "试点仓已绑定分公司",
+      "detail": {
+        "branch_id": 1,
+        "branch_name": "尊达广东分公司"
+      }
+    },
+    {
+      "id": "warehouse.schema",
+      "ok": true,
+      "level": "P0",
+      "message": "仓库 schema/ds_id 配置有效",
+      "detail": {
+        "schema": "wmswh1",
+        "ds_id": 5
+      }
+    },
+    {
+      "id": "ship_tracking.dm_rows_present",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 返回行数大于 0",
+      "detail": {
+        "rows": 38108
+      }
+    },
+    {
+      "id": "ship_tracking.dm_columns",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 行字段与 manifest 列清单一致",
+      "detail": {
+        "expected": 39,
+        "sample_keys": [
+          "wms单号",
+          "wms单行号",
+          "交货地",
+          "出库仓库名称",
+          "出库仓库编码",
+          "出库数量",
+          "出库时间",
+          "区",
+          "发运方式",
+          "回传erp信息",
+          "回传erp时间",
+          "回传erp状态",
+          "备件名称",
+          "备件编码",
+          "复核人",
+          "复核时间",
+          "外部单号",
+          "外部单号2",
+          "外部行号",
+          "客户类型",
+          "客户编码",
+          "拣货人",
+          "拣货数量",
+          "拣货时间",
+          "是否bo",
+          "是否免运费",
+          "是否托管库例外",
+          "是否调整",
+          "是否需要回传erp",
+          "波次号",
+          "波次号生成时间",
+          "状态",
+          "组波人",
+          "订单数量",
+          "订单日期",
+          "订单生成日期",
+          "订单类型",
+          "订单组号",
+          "金额"
+        ]
+      }
+    },
+    {
+      "id": "ship_tracking.dm_max_rows",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 返回行数低于 manifest.max_rows",
+      "detail": {
+        "max_rows": 300000
+      }
+    },
+    {
+      "id": "ship_tracking.dm_keys_unique",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 业务键无重复",
+      "detail": {
+        "label": "manifest.key_fields",
+        "distinct": 38108,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      }
+    },
+    {
+      "id": "ship_tracking.no_existing_dm",
+      "ok": true,
+      "level": "P0",
+      "message": "切换前该仓无既有 DM 权威行（本工具只执行首次切换；重复执行需人工复核）",
+      "detail": {
+        "existing_dm_rows": 0
+      }
+    },
+    {
+      "id": "ship_tracking.dm_legacy_keys_unique",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 行映射到旧业务键无重复",
+      "detail": {
+        "label": "DM→旧行 fact_key",
+        "distinct": 38108,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      }
+    },
+    {
+      "id": "ship_tracking.dm_matches_old_one_to_one",
+      "ok": true,
+      "level": "P0",
+      "message": "同一旧行最多被一条 DM 行命中",
+      "detail": {
+        "multi_matched_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "ship_tracking.simulation_conflicts",
+      "ok": true,
+      "level": "P0",
+      "message": "接管模拟无键冲突",
+      "detail": {
+        "conflict_count": 0,
+        "sample": []
+      }
+    },
+    {
+      "id": "ship_tracking.simulation_matches_matching",
+      "ok": true,
+      "level": "P0",
+      "message": "接管模拟与旧行匹配计数一致",
+      "detail": {
+        "sim_taken_over": 5700,
+        "matched_open": 5700,
+        "sim_frozen_legacy": 32408,
+        "matched_terminal": 32408
+      }
+    },
+    {
+      "id": "ship_tracking.old_window_unmatched_open",
+      "ok": false,
+      "level": "P1",
+      "message": "回追窗口内旧未完成行均被 DM 同键命中（未命中只列清单，不阻断）",
+      "detail": {
+        "unmatched_count": 109,
+        "sample_ids": [
+          7121469,
+          7125015,
+          7126610,
+          7131252,
+          7250067,
+          7262096,
+          7264307,
+          7267048,
+          7268294,
+          7273251,
+          7277288,
+          7280058,
+          7280069,
+          7280218,
+          7280241,
+          7280249,
+          7280319,
+          7280414,
+          7280415,
+          7280425
+        ]
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_rows_present",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 返回行数大于 0",
+      "detail": {
+        "rows": 13392
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_columns",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 行字段与 manifest 列清单一致",
+      "detail": {
+        "expected": 25,
+        "sample_keys": [
+          "erp仓库名称",
+          "erp响应信息",
+          "erp回传状态",
+          "lpn",
+          "pms单号",
+          "上架人",
+          "上架库位",
+          "上架日期",
+          "上架时间",
+          "上架量",
+          "发出单位",
+          "发票号",
+          "发运单号",
+          "回传erp时间",
+          "备件名称",
+          "备件编码",
+          "批次号",
+          "推荐库位",
+          "收货人",
+          "收货单号",
+          "收货日期",
+          "收货日期按天",
+          "收货日期按月",
+          "收货量",
+          "订单类型"
+        ]
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_max_rows",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 返回行数低于 manifest.max_rows",
+      "detail": {
+        "max_rows": 300000
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_keys_unique",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 业务键无重复",
+      "detail": {
+        "label": "manifest.key_fields",
+        "distinct": 13392,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      }
+    },
+    {
+      "id": "receipt_putaway.no_existing_dm",
+      "ok": true,
+      "level": "P0",
+      "message": "切换前该仓无既有 DM 权威行（本工具只执行首次切换；重复执行需人工复核）",
+      "detail": {
+        "existing_dm_rows": 0
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_legacy_keys_unique",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 行映射到旧业务键无重复",
+      "detail": {
+        "label": "DM→旧行 fact_key",
+        "distinct": 13392,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_line_keys_unique",
+      "ok": true,
+      "level": "P0",
+      "message": "DM 行映射到旧 line_key 无重复",
+      "detail": {
+        "label": "DM→旧行 line_key",
+        "distinct": 13392,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      }
+    },
+    {
+      "id": "receipt_putaway.dm_matches_old_one_to_one",
+      "ok": true,
+      "level": "P0",
+      "message": "同一旧行最多被一条 DM 行命中",
+      "detail": {
+        "multi_matched_ids": [],
+        "count": 0
+      }
+    },
+    {
+      "id": "receipt_putaway.simulation_conflicts",
+      "ok": true,
+      "level": "P0",
+      "message": "接管模拟无键冲突",
+      "detail": {
+        "conflict_count": 0,
+        "sample": []
+      }
+    },
+    {
+      "id": "receipt_putaway.simulation_matches_matching",
+      "ok": true,
+      "level": "P0",
+      "message": "接管模拟与旧行匹配计数一致",
+      "detail": {
+        "sim_taken_over": 1080,
+        "matched_open": 1080,
+        "sim_frozen_legacy": 12312,
+        "matched_terminal": 12312
+      }
+    },
+    {
+      "id": "receipt_putaway.old_window_unmatched_open",
+      "ok": false,
+      "level": "P1",
+      "message": "回追窗口内旧未完成行均被 DM 同键命中（未命中只列清单，不阻断）",
+      "detail": {
+        "unmatched_count": 11371,
+        "sample_ids": [
+          152845,
+          152846,
+          152847,
+          152848,
+          152849,
+          152851,
+          152852,
+          152853,
+          152854,
+          152855,
+          152856,
+          152857,
+          152858,
+          152859,
+          152860,
+          152861,
+          152862,
+          152863,
+          152864,
+          152865
+        ]
+      }
+    },
+    {
+      "id": "receipt_putaway.old_open_matched_outside_window",
+      "ok": true,
+      "level": "P1",
+      "message": "DM 命中了窗口外旧未完成行（可能是结案补录，已纳入接管）",
+      "detail": {
+        "count": 3,
+        "sample_ids": [
+          119869,
+          134177,
+          149524
+        ]
+      }
+    }
+  ],
+  "queries": {
+    "ship_tracking": {
+      "query_code": "ship_tracking",
+      "label": "发运（39列）",
+      "incoming_rows": 38108,
+      "columns_expected": [
+        "订单日期",
+        "外部单号",
+        "外部单号2",
+        "外部行号",
+        "客户编码",
+        "是否免运费",
+        "客户类型",
+        "wms单号",
+        "订单组号",
+        "区",
+        "wms单行号",
+        "交货地",
+        "状态",
+        "订单生成日期",
+        "备件编码",
+        "备件名称",
+        "订单类型",
+        "订单数量",
+        "波次号",
+        "波次号生成时间",
+        "拣货时间",
+        "拣货数量",
+        "拣货人",
+        "复核时间",
+        "复核人",
+        "出库时间",
+        "出库数量",
+        "是否bo",
+        "发运方式",
+        "金额",
+        "出库仓库编码",
+        "出库仓库名称",
+        "是否需要回传erp",
+        "是否托管库例外",
+        "组波人",
+        "是否调整",
+        "回传erp状态",
+        "回传erp信息",
+        "回传erp时间"
+      ],
+      "key_fields": [
+        "wms单号",
+        "wms单行号"
+      ],
+      "columns_valid": true,
+      "max_rows": 300000,
+      "dm_duplicates": {
+        "label": "manifest.key_fields",
+        "distinct": 38108,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      },
+      "dm_business_date_min": "2026-12-15",
+      "dm_business_date_max": "2026-12-24",
+      "dm_rows_sha256": "59c02efb7e129408a96852c5e4bc38f44c3f8c7cc89ece6be354f7c8eeda6e90",
+      "existing_dm_rows": 0,
+      "dm_legacy_fact_duplicates": {
+        "label": "DM→旧行 fact_key",
+        "distinct": 38108,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      },
+      "dm_legacy_line_duplicates": {
+        "label": "DM→旧行 line_key",
+        "distinct": 0,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 0
+      },
+      "simulation": {
+        "query_code": "ship_tracking",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 38108,
+        "inserted": 0,
+        "taken_over": 5700,
+        "updated": 0,
+        "frozen_legacy": 32408,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "matched_old_rows": 38108,
+      "matched_old_open": 5700,
+      "matched_old_terminal": 32408,
+      "old_window": {
+        "rows": 38221,
+        "terminal": 32412,
+        "open": 5809,
+        "open_unmatched": 109,
+        "open_unmatched_ids_sample": [
+          7121469,
+          7125015,
+          7126610,
+          7131252,
+          7250067,
+          7262096,
+          7264307,
+          7267048,
+          7268294,
+          7273251,
+          7277288,
+          7280058,
+          7280069,
+          7280218,
+          7280241,
+          7280249,
+          7280319,
+          7280414,
+          7280415,
+          7280425,
+          7280614,
+          7280646,
+          7280649,
+          7280692,
+          7280734,
+          7280749,
+          7280763,
+          7280777,
+          7280871,
+          7280956,
+          7280966,
+          7280977,
+          7281025,
+          7281030,
+          7281038,
+          7281166,
+          7281178,
+          7281220,
+          7281243,
+          7281325,
+          7281397,
+          7281421,
+          7281461,
+          7281533,
+          7281639,
+          7281689,
+          7281716,
+          7281735,
+          7281759,
+          7281777
+        ],
+        "old_open_matched_outside_window": 0
+      },
+      "legacy_baseline": {
+        "legacy_total": 231450,
+        "legacy_terminal": 163016,
+        "legacy_open": 68434,
+        "untouched_count": 225750,
+        "untouched_sha256": "c539eb99d03068fccf220b26fd5bb8c35a8a9983b062fd28fc49a8cfaf153a3e"
+      },
+      "expected_after": {
+        "legacy_rows": 225750,
+        "legacy_sha256": "c539eb99d03068fccf220b26fd5bb8c35a8a9983b062fd28fc49a8cfaf153a3e",
+        "dm_rows": 5700
+      }
+    },
+    "receipt_putaway": {
+      "query_code": "receipt_putaway",
+      "label": "收货上架（25列）",
+      "incoming_rows": 13392,
+      "columns_expected": [
+        "备件编码",
+        "备件名称",
+        "收货单号",
+        "erp仓库名称",
+        "订单类型",
+        "批次号",
+        "收货人",
+        "lpn",
+        "收货量",
+        "收货日期按天",
+        "收货日期按月",
+        "收货日期",
+        "上架量",
+        "上架时间",
+        "上架日期",
+        "上架库位",
+        "上架人",
+        "推荐库位",
+        "pms单号",
+        "发出单位",
+        "erp回传状态",
+        "erp响应信息",
+        "回传erp时间",
+        "发运单号",
+        "发票号"
+      ],
+      "key_fields": [
+        "收货单号",
+        "批次号",
+        "备件编码",
+        "lpn",
+        "收货日期"
+      ],
+      "columns_valid": true,
+      "max_rows": 300000,
+      "dm_duplicates": {
+        "label": "manifest.key_fields",
+        "distinct": 13392,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      },
+      "dm_business_date_min": "2026-12-04 16:50:28",
+      "dm_business_date_max": "2026-12-24 19:47:29",
+      "dm_rows_sha256": "5c9583d5fa59314af1f107f928fa11d07d5be7f3434bb5e86d0081501b806c18",
+      "existing_dm_rows": 0,
+      "dm_legacy_fact_duplicates": {
+        "label": "DM→旧行 fact_key",
+        "distinct": 13392,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      },
+      "dm_legacy_line_duplicates": {
+        "label": "DM→旧行 line_key",
+        "distinct": 13392,
+        "duplicate_groups": 0,
+        "excess_rows": 0,
+        "max_group_size": 1
+      },
+      "simulation": {
+        "query_code": "receipt_putaway",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 13392,
+        "inserted": 0,
+        "taken_over": 1080,
+        "updated": 0,
+        "frozen_legacy": 12312,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "matched_old_rows": 13392,
+      "matched_old_open": 1080,
+      "matched_old_terminal": 12312,
+      "old_window": {
+        "rows": 24761,
+        "terminal": 12313,
+        "open": 12448,
+        "open_unmatched": 11371,
+        "open_unmatched_ids_sample": [
+          152845,
+          152846,
+          152847,
+          152848,
+          152849,
+          152851,
+          152852,
+          152853,
+          152854,
+          152855,
+          152856,
+          152857,
+          152858,
+          152859,
+          152860,
+          152861,
+          152862,
+          152863,
+          152864,
+          152865,
+          152866,
+          152867,
+          152868,
+          152869,
+          152870,
+          152871,
+          152872,
+          152873,
+          152874,
+          152877,
+          152878,
+          152879,
+          152880,
+          152881,
+          152882,
+          152883,
+          152884,
+          152885,
+          152886,
+          152887,
+          152888,
+          152889,
+          152890,
+          152891,
+          152892,
+          152893,
+          152894,
+          152895,
+          152896,
+          152897
+        ],
+        "old_open_matched_outside_window": 3
+      },
+      "legacy_baseline": {
+        "legacy_total": 135125,
+        "legacy_terminal": 69547,
+        "legacy_open": 65578,
+        "untouched_count": 134045,
+        "untouched_sha256": "7800bcd264492605c4bbc88de87dfca6827ea738dc13c134a25d9f2bf1f00ca3"
+      },
+      "expected_after": {
+        "legacy_rows": 134045,
+        "legacy_sha256": "7800bcd264492605c4bbc88de87dfca6827ea738dc13c134a25d9f2bf1f00ca3",
+        "dm_rows": 1080
+      }
+    }
+  },
+  "extra": {
+    "rows_file_fetched_at": "2026-12-25 14:41:56",
+    "rows_file_duration_ms": 101993,
+    "rows_file_queries": {
+      "ship_tracking": {
+        "ok": true,
+        "duration_ms": 101991,
+        "rows": 38108
+      },
+      "receipt_putaway": {
+        "ok": true,
+        "duration_ms": 43384,
+        "rows": 13392
+      }
+    }
+  },
+  "duration_ms": 30861
+}

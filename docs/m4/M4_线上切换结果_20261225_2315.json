@@ -1,0 +1,96 @@
+{
+  "executed_at": "2026-12-25 22:18:09",
+  "db": "/opt/work-atlas/shared/data/dashboard.db",
+  "preflight_file": "/opt/work-atlas/shared/m4_artifacts/m4_preflight_online_20261225_2314.json",
+  "preflight_file_sha256": "5e5f5afba47110384b87f7081a721fc433a2cd398c233cba9d99804fef3b735a",
+  "rows_file": "/opt/work-atlas/shared/m4_artifacts/m4_rows_online_merged_20261225_2313.json.gz",
+  "rows_file_sha256": "4eb5d1eff6f16e5f2b4c2e06fda9ea4d8356f349cb7c18bdfc44a5feabd181eb",
+  "backup_path": "/opt/work-atlas/backups/m4_pre_cutover_20261225_2315.db",
+  "backup_sha256": "6c4c9bddc422dd3bb793f23f77e50723eabefaeac4b9bd0eb4573ab3dfc64287",
+  "cutover": {
+    "cutover_id": 1,
+    "warehouse_code": "WMWHSE1",
+    "status": "completed",
+    "mode": "online",
+    "started_at": "2026-12-25 22:17:34",
+    "completed_at": "2026-12-25 22:18:08",
+    "counts": {
+      "ship_tracking": {
+        "query_code": "ship_tracking",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 37638,
+        "inserted": 0,
+        "taken_over": 7864,
+        "updated": 0,
+        "frozen_legacy": 29774,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "receipt_putaway": {
+        "query_code": "receipt_putaway",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 13498,
+        "inserted": 0,
+        "taken_over": 1921,
+        "updated": 0,
+        "frozen_legacy": 11577,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      }
+    },
+    "verify": {
+      "ok": true,
+      "legacy_untouched_ok": true,
+      "dm_rows_ok": true,
+      "legacy_wms_blocked": true,
+      "queries": {
+        "ship_tracking": {
+          "legacy_rows_after": 228379,
+          "legacy_sha256_after": "7d4e0d944431dcb77d348f86276ff671ee2fbc3a8bbdb95ce6eab43057f3573f",
+          "dm_rows_after": 7864,
+          "expected_legacy_sha256": "7d4e0d944431dcb77d348f86276ff671ee2fbc3a8bbdb95ce6eab43057f3573f",
+          "expected_dm_rows": 7864,
+          "legacy_untouched_ok": true,
+          "dm_rows_ok": true
+        },
+        "receipt_putaway": {
+          "legacy_rows_after": 135039,
+          "legacy_sha256_after": "1354f3d3f31a84ca7403f3ff482f6c21766ddeb376fb168935f422890dd7b920",
+          "dm_rows_after": 1921,
+          "expected_legacy_sha256": "1354f3d3f31a84ca7403f3ff482f6c21766ddeb376fb168935f422890dd7b920",
+          "expected_dm_rows": 1921,
+          "legacy_untouched_ok": true,
+          "dm_rows_ok": true
+        }
+      }
+    }
+  },
+  "after": {
+    "queries": {
+      "ship_tracking": {
+        "total": 236243,
+        "legacy": 228379,
+        "dm": 7864
+      },
+      "receipt_putaway": {
+        "total": 136960,
+        "legacy": 135039,
+        "dm": 1921
+      }
+    },
+    "warehouse": {
+      "code": "WMWHSE1",
+      "name": "万友尊达广州",
+      "schema_name": "wmswh1",
+      "ds_id": 5,
+      "branch_id": 1,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 10, \"ship_tracking\": 10}",
+      "note": "初始种子（branch_id 待管理员配置）",
+      "branch_name": "尊达广东分公司"
+    },
+    "has_m2_columns": true
+  }
+}

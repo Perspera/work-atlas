@@ -1,0 +1,12 @@
+{
+  "kind": "sqlite_online_backup",
+  "started_at": "2026-12-25 22:15:05",
+  "finished_at": "2026-12-25 22:15:13",
+  "elapsed_ms": 7915,
+  "source": "/opt/work-atlas/shared/data/dashboard.db",
+  "backup_path": "/opt/work-atlas/backups/m4_pre_cutover_20261225_2315.db",
+  "bytes": 466518016,
+  "sha256": "6c4c9bddc422dd3bb793f23f77e50723eabefaeac4b9bd0eb4573ab3dfc64287",
+  "quick_check": "ok",
+  "note": "M4_pre_cutover_after_740_merge"
+}

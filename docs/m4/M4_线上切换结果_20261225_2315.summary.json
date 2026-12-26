@@ -1,0 +1,60 @@
+{
+  "cutover_id": 1,
+  "warehouse_code": "WMWHSE1",
+  "status": "completed",
+  "mode": "online",
+  "started_at": "2026-12-25 22:17:34",
+  "completed_at": "2026-12-25 22:18:08",
+  "verify": {
+    "ok": true,
+    "legacy_untouched_ok": true,
+    "dm_rows_ok": true,
+    "legacy_wms_blocked": true,
+    "queries": {
+      "ship_tracking": {
+        "legacy_rows_after": 228379,
+        "legacy_sha256_after": "7d4e0d944431dcb77d348f86276ff671ee2fbc3a8bbdb95ce6eab43057f3573f",
+        "dm_rows_after": 7864,
+        "expected_legacy_sha256": "7d4e0d944431dcb77d348f86276ff671ee2fbc3a8bbdb95ce6eab43057f3573f",
+        "expected_dm_rows": 7864,
+        "legacy_untouched_ok": true,
+        "dm_rows_ok": true
+      },
+      "receipt_putaway": {
+        "legacy_rows_after": 135039,
+        "legacy_sha256_after": "1354f3d3f31a84ca7403f3ff482f6c21766ddeb376fb168935f422890dd7b920",
+        "dm_rows_after": 1921,
+        "expected_legacy_sha256": "1354f3d3f31a84ca7403f3ff482f6c21766ddeb376fb168935f422890dd7b920",
+        "expected_dm_rows": 1921,
+        "legacy_untouched_ok": true,
+        "dm_rows_ok": true
+      }
+    }
+  },
+  "after": {
+    "queries": {
+      "ship_tracking": {
+        "total": 236243,
+        "legacy": 228379,
+        "dm": 7864
+      },
+      "receipt_putaway": {
+        "total": 136960,
+        "legacy": 135039,
+        "dm": 1921
+      }
+    },
+    "warehouse": {
+      "code": "WMWHSE1",
+      "name": "万友尊达广州",
+      "schema_name": "wmswh1",
+      "ds_id": 5,
+      "branch_id": 1,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 10, \"ship_tracking\": 10}",
+      "note": "初始种子（branch_id 待管理员配置）",
+      "branch_name": "尊达广东分公司"
+    },
+    "has_m2_columns": true
+  }
+}

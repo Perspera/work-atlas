@@ -1,0 +1,12 @@
+{
+  "kind": "sqlite_online_backup",
+  "started_at": "2026-12-25 21:35:44",
+  "finished_at": "2026-12-25 21:36:17",
+  "elapsed_ms": 32960,
+  "source": "/opt/work-atlas/shared/data/dashboard.db",
+  "backup_path": "/opt/work-atlas/backups/m4_pre_deploy_20261225_2235.db",
+  "bytes": 373092352,
+  "sha256": "482da59e196223962d625718db8d3a0044bc32639f5cc23262300ef1ff5acc92",
+  "quick_check": "ok",
+  "note": "M4 pre-deploy before release; window advanced to 2026-12-25 22:29 JST"
+}

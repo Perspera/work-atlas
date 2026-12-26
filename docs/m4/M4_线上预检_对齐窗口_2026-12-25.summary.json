@@ -1,0 +1,152 @@
+{
+  "generated_at": "2026-12-25 21:57:46",
+  "warehouse": {
+    "code": "WMWHSE1",
+    "name": "万友尊达广州",
+    "schema": "wmswh1",
+    "ds_id": 5,
+    "branch_id": 1,
+    "branch_name": "尊达广东分公司",
+    "enabled": 1
+  },
+  "window_start": "2026-12-16 00:00:00",
+  "window_end": "2026-12-26 00:00:00",
+  "status": "PASS_WITH_WARNINGS",
+  "blockers": [],
+  "warnings": [
+    {
+      "id": "ship_tracking.old_window_unmatched_open",
+      "message": "回追窗口内旧未完成行均被 DM 同键命中或已按业务确认处理（未处理者只列清单，不阻断）",
+      "detail": {
+        "unmatched_count": 822,
+        "raw_unmatched_count": 822,
+        "confirmed_resolved_count": 0,
+        "sample_ids": [
+          17061631,
+          17108260,
+          17324077,
+          17993112,
+          17995137,
+          18101953,
+          18276665,
+          18336747,
+          18336752,
+          18336843,
+          18336856,
+          18336863,
+          18336905,
+          18336964,
+          18336965,
+          18336970,
+          18337083,
+          18337098,
+          18337101,
+          18337122
+        ]
+      }
+    }
+  ],
+  "checks_total": 27,
+  "checks_ok": 26,
+  "queries": {
+    "ship_tracking": {
+      "incoming_rows": 36898,
+      "simulation": {
+        "query_code": "ship_tracking",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 36898,
+        "inserted": 0,
+        "taken_over": 7124,
+        "updated": 0,
+        "frozen_legacy": 29774,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "old_window": {
+        "rows": 37724,
+        "terminal": 29778,
+        "open": 7946,
+        "open_unmatched_raw": 822,
+        "open_unmatched": 822,
+        "open_unmatched_ids_sample": [
+          17061631,
+          17108260,
+          17324077,
+          17993112,
+          17995137,
+          18101953,
+          18276665,
+          18336747,
+          18336752,
+          18336843,
+          18336856,
+          18336863,
+          18336905,
+          18336964,
+          18336965,
+          18336970,
+          18337083,
+          18337098,
+          18337101,
+          18337122,
+          18337145,
+          18337154,
+          18337165,
+          18337174,
+          18337222,
+          18337269,
+          18337277,
+          18337288,
+          18337318,
+          18337320,
+          18337326,
+          18337409,
+          18337413,
+          18337435,
+          18337455,
+          18337503,
+          18337544,
+          18337554,
+          18337578,
+          18337617,
+          18337679,
+          18337710,
+          18337726,
+          18337740,
+          18337750,
+          18337759,
+          18337786,
+          18337819,
+          18337822,
+          18337910
+        ],
+        "old_open_matched_outside_window": 0
+      }
+    },
+    "receipt_putaway": {
+      "incoming_rows": 13498,
+      "simulation": {
+        "query_code": "receipt_putaway",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 13498,
+        "inserted": 0,
+        "taken_over": 1921,
+        "updated": 0,
+        "frozen_legacy": 11577,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "old_window": {
+        "rows": 29272,
+        "terminal": 11579,
+        "open": 17693,
+        "open_unmatched_raw": 15778,
+        "open_unmatched": 0,
+        "open_unmatched_ids_sample": [],
+        "old_open_matched_outside_window": 6
+      }
+    }
+  }
+}

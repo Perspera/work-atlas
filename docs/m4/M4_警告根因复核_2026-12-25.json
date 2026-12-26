@@ -1,0 +1,134 @@
+{
+  "checked_on": "2026-12-25",
+  "scope": "read-only triage of M4 rehearsal warnings; no production switch",
+  "triage_table_xlsx": "docs/m4/M4_发运86条待确认明细_2026-12-25.xlsx",
+  "triage_table_csv": "docs/m4/M4_发运86条待确认明细_2026-12-25.csv",
+  "first_rehearsal_snapshot": {
+    "ship_dm_rows": 38108,
+    "ship_old_window_unmatched_open": 109,
+    "receipt_old_window_unmatched_open": 11371
+  },
+  "ship": {
+    "diagnostic_unfiltered_matches_all_109": true,
+    "task_status_distribution_109": {
+      "9": 23,
+      "3": 3,
+      "NULL": 83
+    },
+    "fresh_official_pull": {
+      "rows": 38131,
+      "added_vs_first": 23,
+      "removed_vs_first": 0,
+      "duration_ms": 97276,
+      "old_window": 38221,
+      "old_window_unmatched_open_pre_backup": 86,
+      "old_window_unmatched_open_live": 86,
+      "breakdown_86": {
+        "外部创建/回传ERP成功": 71,
+        "关闭/未回传ERP": 9,
+        "已发放/未回传ERP": 3,
+        "未开始/未回传ERP": 2,
+        "未开始/回传ERP成功": 1
+      },
+      "remaining_task_status": {
+        "3": 3,
+        "NULL": 83
+      }
+    },
+    "interpretation": "23 条 status=9 是首轮取数后状态推进；其余 86 条经业务逐条确认：82 条业务已结束、4 条继续跟进。业务确认已接入 M4 预检（19:49 二次副本演练）：原始 83 条未匹配中剔除 82 条，仅余 7121469（继续跟进）为唯一 P1；正式 SQL 口径不变。"
+  },
+  "receipt": {
+    "old_window_unmatched_open": 11371,
+    "five_key_groups": 895,
+    "virtual_warehouse_duplicates": {
+      "keys": 873,
+      "rows": 11349
+    },
+    "main_warehouse_stale_duplicates": {
+      "rows": 22,
+      "with_newer_dm_matched_sibling_same_five_key": 22,
+      "all_siblings_have_larger_qty_recv_and_erp_success": true,
+      "examples": [
+        {
+          "old_id": 155556,
+          "old_qty_recv": 4,
+          "old_erp_status": "新建",
+          "new_id": 157987,
+          "new_qty_recv": 20,
+          "new_erp_status": "全部成功"
+        },
+        {
+          "old_id": 155610,
+          "old_qty_recv": 9,
+          "old_erp_status": "新建",
+          "new_id": 157989,
+          "new_qty_recv": 10,
+          "new_erp_status": "全部成功"
+        },
+        {
+          "old_id": 155749,
+          "old_qty_recv": 12,
+          "old_erp_status": "新建",
+          "new_id": 157996,
+          "new_qty_recv": 14,
+          "new_erp_status": "全部成功"
+        }
+      ]
+    },
+    "interpretation": "11,371 条全部可归因为旧下载器历史重复（虚拟仓扇出 11,349 + 主库同五元键旧快照 22）；不是 DM 缺数。业务确认：旧重复行只读、不计未完成/异常。已接入 M4 预检（19:49 二次副本演练）：11,371 条均按旧重复 resolved，剩余 0。",
+    "business_confirmation": {
+      "confirmed_on": "2026-12-25",
+      "policy": "readonly_duplicates",
+      "decision": "只读、不计未完成/异常",
+      "details": "11,371 条旧重复行保留只读、只标记，不删除、不改原始字段，不纳入新口径的未完成/异常。",
+      "source": "ask_user_question: receipt_duplicate_policy"
+    }
+  },
+  "code_changed": true,
+  "production_changed": false,
+  "business_confirmation": {
+    "confirmed_at": "2026-12-25 19:41:47",
+    "source_workbook": "docs/m4/M4_发运86条待确认明细_2026-12-25.xlsx",
+    "source_workbook_sha256": "3607baf31517b04034c3d6bd63da42013816d42760b27c7787a6f824cbea4dfe",
+    "normalized_results_json": "docs/m4/M4_发运86条_业务确认结果_2026-12-25.json",
+    "normalized_results_csv": "docs/m4/M4_发运86条_业务确认结果_2026-12-25.csv",
+    "total": 86,
+    "counts": {
+      "继续跟进": 4,
+      "业务已结束": 82
+    },
+    "follow_up_ids": [
+      7286783,
+      7284462,
+      7285607,
+      7121469
+    ],
+    "note": "82 条业务已结束按业务结论不再作为待跟进未完成；4 条继续跟进保留旧未完成跟进（19:49 二次预检仅 7121469 仍在未匹配清单）。原始旧状态字段不改，正式 SQL 口径未改。业务确认已接入预检/演练脚本并完成二次副本演练，详见 applied_in_rehearsal。",
+    "receipt_duplicate_policy": {
+      "confirmed_on": "2026-12-25",
+      "policy": "readonly_duplicates",
+      "decision": "只读、不计未完成/异常",
+      "details": "11,371 条旧重复行保留只读、只标记，不删除、不改原始字段，不纳入新口径的未完成/异常。",
+      "source": "ask_user_question: receipt_duplicate_policy"
+    }
+  },
+  "code_changed_scope": "根因复核阶段为只读；19:44 后根据业务确认修改 backend/m4_cutover.py、tools/m4_rehearsal.py 并新增测试；正式库、下载任务与线上服务未改。",
+  "applied_in_rehearsal": {
+    "applied_on": "2026-12-25",
+    "rehearsal_dir": "data/rehearsal/m4_20261225_194936/",
+    "report": "docs/m4/M4_广州试点_二次副本演练报告_2026-12-25.md",
+    "status": "PASS_WITH_WARNINGS",
+    "p0": 0,
+    "p1": 1,
+    "ship_unmatched_raw": 83,
+    "ship_confirmed_resolved": 82,
+    "ship_unmatched_remaining": [
+      7121469
+    ],
+    "receipt_unmatched_raw": 11371,
+    "receipt_confirmed_resolved": 11371,
+    "receipt_unmatched_remaining": [],
+    "confirmations_config": "docs/m4/M4_业务确认_应用配置_2026-12-25.json",
+    "confirmations_config_sha256": "4d613215cb7d25db2158e92c1adb137b3aa86f995cd754ce0557b1d83783d7ab"
+  }
+}

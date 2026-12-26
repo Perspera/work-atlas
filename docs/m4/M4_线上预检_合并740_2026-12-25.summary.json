@@ -1,0 +1,69 @@
+{
+  "generated_at": "2026-12-25 22:14:21",
+  "warehouse": {
+    "code": "WMWHSE1",
+    "name": "万友尊达广州",
+    "schema": "wmswh1",
+    "ds_id": 5,
+    "branch_id": 1,
+    "branch_name": "尊达广东分公司",
+    "enabled": 1
+  },
+  "window_start": "2026-12-16 00:00:00",
+  "window_end": "2026-12-26 00:00:00",
+  "status": "PASS",
+  "blockers": [],
+  "warnings": [],
+  "checks_total": 27,
+  "checks_ok": 27,
+  "queries": {
+    "ship_tracking": {
+      "incoming_rows": 37638,
+      "simulation": {
+        "query_code": "ship_tracking",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 37638,
+        "inserted": 0,
+        "taken_over": 7864,
+        "updated": 0,
+        "frozen_legacy": 29774,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "old_window": {
+        "rows": 37724,
+        "terminal": 29778,
+        "open": 7946,
+        "open_unmatched_raw": 82,
+        "open_unmatched": 0,
+        "open_unmatched_ids_sample": [],
+        "old_open_matched_outside_window": 0
+      }
+    },
+    "receipt_putaway": {
+      "incoming_rows": 13498,
+      "simulation": {
+        "query_code": "receipt_putaway",
+        "warehouse_code": "WMWHSE1",
+        "incoming_rows": 13498,
+        "inserted": 0,
+        "taken_over": 1921,
+        "updated": 0,
+        "frozen_legacy": 11577,
+        "frozen_dm": 0,
+        "skipped_other": 0,
+        "conflicts": []
+      },
+      "old_window": {
+        "rows": 29272,
+        "terminal": 11579,
+        "open": 17693,
+        "open_unmatched_raw": 15778,
+        "open_unmatched": 0,
+        "open_unmatched_ids_sample": [],
+        "old_open_matched_outside_window": 6
+      }
+    }
+  }
+}

@@ -1,0 +1,179 @@
+{
+  "quick_check": "ok",
+  "ship_counts": [
+    {
+      "authority": "dm",
+      "rows": 7864
+    },
+    {
+      "authority": "legacy",
+      "rows": 228379
+    }
+  ],
+  "inbound_counts": [
+    {
+      "authority": "dm",
+      "rows": 1921
+    },
+    {
+      "authority": "legacy",
+      "rows": 135039
+    }
+  ],
+  "cutovers": [
+    {
+      "id": 1,
+      "warehouse_code": "WMWHSE1",
+      "status": "completed",
+      "mode": "online",
+      "operator": "lead",
+      "started_at": "2026-12-25 22:17:34",
+      "completed_at": "2026-12-25 22:18:08",
+      "rollback_note": null
+    }
+  ],
+  "source_files": {
+    "n": 130,
+    "max_imported_at": "2026-12-25 21:02:36"
+  },
+  "user_access": {
+    "total": 32,
+    "active": 32,
+    "branch1": 30
+  },
+  "warehouses": [
+    {
+      "code": "WMWHSE1",
+      "name": "万友尊达广州",
+      "branch_id": 1,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 10, \"ship_tracking\": 10}"
+    },
+    {
+      "code": "WMWHSE10",
+      "name": "万友尊达河北",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE11",
+      "name": "万友尊达山东",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE12",
+      "name": "万友尊达新疆",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE13",
+      "name": "万友尊达浙江",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE14",
+      "name": "万友尊达重庆",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE15",
+      "name": "万友尊达河南",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE16",
+      "name": "万友尊达四川",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE17",
+      "name": "万友尊达兰州",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE2",
+      "name": "万友尊达辽宁",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE3",
+      "name": "万友尊达江苏",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE4",
+      "name": "万友尊达武汉",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE6",
+      "name": "万友尊达湖南",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE7",
+      "name": "万友尊达陕西",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE8",
+      "name": "万友尊达贵州",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    },
+    {
+      "code": "WMWHSE9",
+      "name": "万友尊达云南",
+      "branch_id": null,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 5, \"ship_tracking\": 2}"
+    }
+  ],
+  "today_740_dm": 740,
+  "today_740_dm_total_in_id_set": 740,
+  "closed_82_legacy": 82,
+  "closed_82_legacy_total_in_id_set": 82,
+  "today_states_after": [
+    {
+      "status": "外部创建",
+      "erp_status": "未回传ERP",
+      "rows": 740
+    }
+  ],
+  "dm_other_warehouse": [
+    {
+      "q": "ship",
+      "n": 0
+    },
+    {
+      "q": "inbound",
+      "n": 0
+    }
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "checked_at": "2026-12-25 22:18:17",
+  "db_path": "/opt/work-atlas/shared/data/dashboard.db",
+  "db_size_bytes": 466518016,
+  "wal_size_bytes": 67108864,
+  "quick_check": "ok",
+  "wh": {
+    "queries": {
+      "ship_tracking": {
+        "total": 236243,
+        "legacy": 228379,
+        "dm": 7864
+      },
+      "receipt_putaway": {
+        "total": 136960,
+        "legacy": 135039,
+        "dm": 1921
+      }
+    },
+    "warehouse": {
+      "code": "WMWHSE1",
+      "name": "万友尊达广州",
+      "schema_name": "wmswh1",
+      "ds_id": 5,
+      "branch_id": 1,
+      "enabled": 1,
+      "default_window_days": "{\"receipt_putaway\": 10, \"ship_tracking\": 10}",
+      "note": "初始种子（branch_id 待管理员配置）",
+      "branch_name": "尊达广东分公司"
+    },
+    "has_m2_columns": true
+  },
+  "branches": [
+    {
+      "id": 1,
+      "name": "尊达广东分公司",
+      "code": "WMWHSE1",
+      "note": "广州",
+      "created_at": "2026-12-25 21:48:48",
+      "updated_at": "2026-12-25 21:48:48"
+    }
+  ],
+  "access": {
+    "users_total": 32,
+    "active_total": 32,
+    "active_admins": 2,
+    "active_nonadmins": 30,
+    "active_nonadmins_without_branch": 0,
+    "active_nonadmins_with_branch": 30
+  },
+  "dm_sync_batches": 0,
+  "source_files": 130,
+  "recent_source_files": [
+    {
+      "name": "【出库】出库流程节点时间跟踪(配送中心)-2026-12-25.xlsx",
+      "rows": 3768,
+      "status": "ok",
+      "imported_at": "2026-12-25 21:02:36"
+    },
+    {
+      "name": "【入库】收货上架跟踪-2026-12-22.xlsx",
+      "rows": 11180,
+      "status": "ok",
+      "imported_at": "2026-12-25 21:01:10"
+    },
+    {
+      "name": "【出库】出库流程节点时间跟踪(配送中心)-2026-12-24.xlsx",
+      "rows": 3798,
+      "status": "ok",
+      "imported_at": "2026-12-25 20:56:49"
+    }
+  ],
+  "recent_cutovers": [
+    {
+      "id": 1,
+      "warehouse_code": "WMWHSE1",
+      "window_start": "2026-12-16 00:00:00",
+      "window_end": "2026-12-26 00:00:00",
+      "status": "completed",
+      "mode": "online",
+      "operator": "lead",
+      "started_at": "2026-12-25 22:17:34",
+      "completed_at": "2026-12-25 22:18:08",
+      "rollback_note": null
+    }
+  ]
+}
