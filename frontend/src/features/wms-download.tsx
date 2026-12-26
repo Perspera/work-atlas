@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { queryClient } from "../lib/query";
 import { hasPerm, useApp } from "../lib/store";
-import { Empty, Loading, Modal, Panel } from "../components/ui";
+import { Badge, ConfirmDialog, Empty, Loading, Modal, Panel } from "../components/ui";
 import { PageConfigModal, TaskCard } from "./wms-task";
 import { toTaskConfig, WmsConfig, WmsLastRun, WmsState, WmsTaskConfig } from "./wms-types";
 
@@ -169,6 +169,13 @@ export default function WmsPanel() {
 
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState("");
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    impact: string;
+    confirmLabel: string;
+    danger?: boolean;
+    action: () => void | Promise<void>;
+  } | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [tokenOpen, setTokenOpen] = useState(false);
   const [token, setToken] = useState("");
@@ -230,8 +237,13 @@ export default function WmsPanel() {
       return;
     }
     const task = form.tasks[index];
-    if (!window.confirm(`确定删除任务「${task.name || task.id}」？保存配置后生效。`)) return;
-    setField({ tasks: form.tasks.filter((_, i) => i !== index) });
+    setConfirmDialog({
+      title: `删除任务「${task.name || task.id}」？`,
+      impact: "任务会从当前配置中移除，点击「保存配置」后生效；已下载文件和日志不受影响。",
+      confirmLabel: "删除任务",
+      danger: true,
+      action: () => setField({ tasks: form.tasks.filter((_, i) => i !== index) }),
+    });
   };
 
   const saveConfig = async (silent: boolean): Promise<WmsState> => {
@@ -293,9 +305,14 @@ export default function WmsPanel() {
     }
   };
 
-  const onRemoveAll = async () => {
-    if (!window.confirm("确定移除全部 WMS 定时任务？配置和已下载文件不受影响。")) return;
-    await applySchedule("remove");
+  const onRemoveAll = () => {
+    setConfirmDialog({
+      title: "移除全部 WMS 定时任务？",
+      impact: "会移除 Windows 下载机上的全部旧 WMS 定时任务；已保存配置和已下载文件不受影响。",
+      confirmLabel: "移除全部",
+      danger: true,
+      action: () => applySchedule("remove"),
+    });
   };
 
   const stopRun = async () => {
@@ -374,7 +391,6 @@ export default function WmsPanel() {
   };
 
   const rotateToken = async () => {
-    if (!window.confirm("生成新令牌后，旧的下载机会立刻失效，需要把新令牌填到它的 secrets.local.json。继续？")) return;
     setBusy(true);
     try {
       const result = await api<{ token: string; created_at?: string }>("/api/wms-download/ingest-token", {
@@ -390,6 +406,16 @@ export default function WmsPanel() {
     }
   };
 
+  const requestRotate = () => {
+    setConfirmDialog({
+      title: data?.ingest?.configured ? "重置上传令牌？" : "生成上传令牌？",
+      impact: "生成新令牌后，旧的下载机会立刻失效，需要把新令牌填到它的 secrets.local.json。",
+      confirmLabel: "继续",
+      danger: Boolean(data?.ingest?.configured),
+      action: () => rotateToken(),
+    });
+  };
+
   const data = state.data;
   const cfg = data?.config || {};
   const task = data?.task || {};
@@ -399,16 +425,28 @@ export default function WmsPanel() {
   const localHost = data?.host?.windows !== false;
   const editable = canScan && localHost;
   const installedAny = Boolean(task.installed || task.legacy);
+  const savedForm = data ? toForm(data.config || {}) : null;
+  const dirty = Boolean(form && savedForm && JSON.stringify(form) !== JSON.stringify(savedForm));
 
   return (
     <>
       <Panel
         title="WMS 自动下载（应急备用）"
         sub={data ? statusText(data) : "加载中…"}
-        actions={canScan ? undefined : <span className="small muted">只读（缺少扫描权限）</span>}
+        actions={
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {dirty && <Badge kind="warn">有未保存修改</Badge>}
+            {!canScan && <span className="small muted">只读（缺少扫描权限）</span>}
+          </div>
+        }
       >
         {state.isLoading && <Loading text="加载 WMS 状态" />}
-        {state.error && <Empty text={(state.error as Error).message} />}
+        {state.error && (
+          <Empty
+            text={(state.error as Error).message}
+            action={<button className="btn btn-sm" onClick={() => void state.refetch()}>重试</button>}
+          />
+        )}
         {data && form && (
           <>
             {data.legacyBlocked && (
@@ -484,7 +522,7 @@ export default function WmsPanel() {
 
             <div className="toolbar" style={{ marginTop: 2 }}>
               <button className="btn" disabled={!editable || busy} onClick={addTask}>新增任务</button>
-              <button className="btn btn-primary" disabled={!editable || busy} onClick={() => void onSave()}>
+              <button className="btn btn-primary" disabled={!editable || busy || !dirty} onClick={() => void onSave()}>
                 保存配置
               </button>
               <button className="btn" disabled={!editable || busy} onClick={() => void applySchedule("install")}>
@@ -502,10 +540,10 @@ export default function WmsPanel() {
               </button>
               <button className="btn btn-ghost" onClick={() => setLogsOpen(true)}>查看日志</button>
               <button className="btn btn-ghost" disabled={!canScan || busy}
-                onClick={() => void rotateToken()}>
+                onClick={requestRotate}>
                 {data.ingest?.configured ? "重置上传令牌" : "生成上传令牌"}
               </button>
-              <span className="small muted">{hint}</span>
+              <span className="small muted" aria-live="polite">{hint}</span>
             </div>
           </>
         )}
@@ -545,9 +583,28 @@ export default function WmsPanel() {
         >
           <div className="small muted" style={{ marginBottom: 6 }}>最近运行日志（尾部 200 行）</div>
           {logs.isLoading && <Loading text="加载日志" />}
-          {logs.error && <Empty text={(logs.error as Error).message} />}
+          {logs.error && (
+            <Empty
+              text={(logs.error as Error).message}
+              action={<button className="btn btn-sm" onClick={() => void logs.refetch()}>重试</button>}
+            />
+          )}
           {logs.data && <pre className="wms-log">{logs.data.run || "（暂无）"}</pre>}
         </Modal>
+      )}
+      {confirmDialog && (
+        <ConfirmDialog
+          title={confirmDialog.title}
+          impact={confirmDialog.impact}
+          danger={confirmDialog.danger}
+          confirmLabel={confirmDialog.confirmLabel}
+          onCancel={() => setConfirmDialog(null)}
+          onConfirm={() => {
+            const action = confirmDialog.action;
+            setConfirmDialog(null);
+            void action();
+          }}
+        />
       )}
     </>
   );

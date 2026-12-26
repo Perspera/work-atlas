@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
-import { Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
+import { ConfirmDialog, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
 import WmsPanel from "../features/wms-download";
 import { ZoneNamesPanel } from "../features/zone-names";
 
@@ -45,10 +45,12 @@ export default function SourcesPage() {
   const me = useApp((state) => state.me);
   const toast = useApp((state) => state.toast);
   const [zoneOpen, setZoneOpen] = useState(false);
+  const [zoneDirty, setZoneDirty] = useState(false);
   const [partsBusy, setPartsBusy] = useState(false);
+  const [pendingPartsFile, setPendingPartsFile] = useState<File | null>(null);
   const canPartsImport = hasPerm(me, "action.parts.import");
 
-  const { data, isLoading, error } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["sources"],
     queryFn: () => api<SourcesData>("/api/sources"),
   });
@@ -82,7 +84,12 @@ export default function SourcesPage() {
       <PageHead title="数据源" />
 
       {isLoading && <Loading />}
-      {error && <Empty text={(error as Error).message} />}
+      {error && (
+        <Empty
+          text={(error as Error).message}
+          action={<button className="btn btn-sm" onClick={() => void refetch()}>重试</button>}
+        />
+      )}
 
       {data && (
         <>
@@ -109,28 +116,55 @@ export default function SourcesPage() {
           <Panel
             title="备件主数据（调拨价）"
             actions={
-              canPartsImport ? (
-                <label className="btn btn-sm" style={{ cursor: "pointer" }}
-                  title="上传备件主数据 xlsx（调拨价）；收货/上架金额 = 报表数量 × 主数据调拨价">
-                  {partsBusy ? "提交中…" : partsImport?.state === "running" ? "导入中…" : "上传文件"}
-                  <input
-                    type="file"
-                    accept=".xlsx,.xlsm"
-                    style={{ display: "none" }}
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      event.target.value = "";
-                      if (file) void importParts(file);
+              <>
+                {partsData && partsData.unmatched_rows.length > 0 && (
+                  <button
+                    className="btn btn-sm btn-ghost"
+                    title="复制当前缺价 SKU 清单（编码、涉及行数）"
+                    onClick={() => {
+                      const text = ["备件编码,涉及行数", ...partsData.unmatched_rows.map((row) => `${row.sku},${row.lines}`)].join("\n");
+                      void navigator.clipboard.writeText(text)
+                        .then(() => toast("缺价 SKU 已复制", "ok"))
+                        .catch(() => toast("复制失败，请手动选择复制", "err"));
                     }}
-                  />
-                </label>
-              ) : (
-                <span className="small muted">需要「导入备件主数据」权限</span>
-              )
+                  >
+                    复制缺价 SKU
+                  </button>
+                )}
+                {canPartsImport ? (
+                  (partsBusy || partsImport?.state === "running") ? (
+                    <span className="btn btn-sm" style={{ pointerEvents: "none", opacity: 0.6 }}>
+                      {partsImport?.state === "running" ? "导入中…" : "提交中…"}
+                    </span>
+                  ) : (
+                    <label className="btn btn-sm" style={{ cursor: "pointer" }}
+                      title="上传备件主数据 xlsx（调拨价）；收货/上架金额 = 报表数量 × 主数据调拨价">
+                      上传文件
+                      <input
+                        type="file"
+                        accept=".xlsx,.xlsm"
+                        style={{ display: "none" }}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = "";
+                          if (file) setPendingPartsFile(file);
+                        }}
+                      />
+                    </label>
+                  )
+                ) : (
+                  <span className="small muted">需要「导入备件主数据」权限</span>
+                )}
+              </>
             }
           >
             {parts.isLoading && <Loading />}
-            {parts.error && <Empty text={(parts.error as Error).message} />}
+            {parts.error && (
+              <Empty
+                text={(parts.error as Error).message}
+                action={<button className="btn btn-sm" onClick={() => void parts.refetch()}>重试</button>}
+              />
+            )}
             {partsData && (
               <>
                 <KpiBand cols={4}>
@@ -143,8 +177,20 @@ export default function SourcesPage() {
                   />
                   <Kpi
                     label="最近导入"
-                    value={partsData.updated_at ? partsData.updated_at.slice(5, 16) : "-"}
-                    sub={partsImport?.state === "done" ? "最近一次导入成功" : "还没有导入过主数据"}
+                    value={partsData.updated_at ? partsData.updated_at.slice(0, 16) : "-"}
+                    sub={
+                      partsData.updated_at
+                        ? partsImport?.state === "error"
+                          ? "最近一次导入失败，当前为上次成功数据"
+                          : partsImport?.state === "running"
+                            ? "正在导入新主数据"
+                            : "最近一次导入成功"
+                        : partsImport?.state === "error"
+                          ? "导入失败，还没有成功导入过主数据"
+                          : partsImport?.state === "running"
+                            ? "首次导入进行中"
+                            : "还没有导入过主数据"
+                    }
                   />
                 </KpiBand>
 
@@ -203,11 +249,26 @@ export default function SourcesPage() {
             <Modal
               title="库区名称"
               wide
-              onClose={() => setZoneOpen(false)}
-              footer={<button className="btn" onClick={() => setZoneOpen(false)}>关闭</button>}
+              dirty={zoneDirty}
+              onClose={() => { setZoneOpen(false); setZoneDirty(false); }}
+              footer={<button className="btn" onClick={() => { setZoneOpen(false); setZoneDirty(false); }}>关闭</button>}
             >
-              <ZoneNamesPanel bare />
+              <ZoneNamesPanel bare onDirtyChange={setZoneDirty} />
             </Modal>
+          )}
+
+          {pendingPartsFile && (
+            <ConfirmDialog
+              title="上传并覆盖备件主数据？"
+              impact={`将上传「${pendingPartsFile.name}」并按备件编码覆盖现有主数据（${num(partsData?.total_skus || 0)} 个 SKU）。解析约需 2–3 分钟，导入期间不要重复提交。`}
+              confirmLabel="开始导入"
+              onCancel={() => setPendingPartsFile(null)}
+              onConfirm={() => {
+                const file = pendingPartsFile;
+                setPendingPartsFile(null);
+                void importParts(file);
+              }}
+            />
           )}
 
         </>

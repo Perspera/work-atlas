@@ -17,7 +17,7 @@ interface ZonesData {
   can_edit: boolean;
 }
 
-export function ZoneNamesPanel({ bare = false }: { bare?: boolean }) {
+export function ZoneNamesPanel({ bare = false, onDirtyChange }: { bare?: boolean; onDirtyChange?: (dirty: boolean) => void }) {
   const toast = useApp((state) => state.toast);
   const queryClient = useQueryClient();
   const { data, isLoading, error } = useQuery({
@@ -34,6 +34,18 @@ export function ZoneNamesPanel({ bare = false }: { bare?: boolean }) {
     });
     setNames(next);
   }, [data]);
+
+  const savedNames = (() => {
+    const base: Record<string, string> = {};
+    (data?.zones || []).forEach((item) => {
+      base[item.zone] = item.name || "";
+    });
+    return base;
+  })();
+  const dirty = Boolean(data && (data.zones || []).some((item) => (names[item.zone] || "") !== (savedNames[item.zone] || "")));
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange]);
 
   const save = useMutation({
     mutationFn: () =>

@@ -342,6 +342,7 @@ export function Modal({
   wide,
   xl,
   bodyClassName,
+  dirty,
   children,
 }: {
   title: string;
@@ -350,6 +351,8 @@ export function Modal({
   wide?: boolean;
   xl?: boolean;
   bodyClassName?: string;
+  /** 有未保存修改时，关闭（×/Esc）先二次确认，避免误丢草稿。 */
+  dirty?: boolean;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -357,6 +360,13 @@ export function Modal({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const titleId = useId();
+  const [confirmClose, setConfirmClose] = useState(false);
+  const dirtyRef = useRef(Boolean(dirty));
+  dirtyRef.current = Boolean(dirty);
+  const requestClose = () => {
+    if (dirtyRef.current) setConfirmClose(true);
+    else onCloseRef.current();
+  };
 
   useEffect(() => {
     restoreRef.current = document.activeElement as HTMLElement | null;
@@ -373,7 +383,8 @@ export function Modal({
 
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        onCloseRef.current();
+        if (dirtyRef.current) setConfirmClose(true);
+        else onCloseRef.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -398,24 +409,39 @@ export function Modal({
   }, []);
 
   return (
-    <div className="modal-mask">
-      <div
-        ref={dialogRef}
-        className={`modal${wide ? " wide" : ""}${xl ? " xl" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-      >
-        <div className="modal-head">
-          <div className="modal-title" id={titleId}>{title}</div>
-          <button className="modal-close" onClick={onClose} aria-label="关闭">
-            ×
-          </button>
+    <>
+      <div className="modal-mask">
+        <div
+          ref={dialogRef}
+          className={`modal${wide ? " wide" : ""}${xl ? " xl" : ""}`}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
+        >
+          <div className="modal-head">
+            <div className="modal-title" id={titleId}>{title}</div>
+            <button className="modal-close" onClick={requestClose} aria-label="关闭">
+              ×
+            </button>
+          </div>
+          <div className={`modal-body${bodyClassName ? ` ${bodyClassName}` : ""}`}>{children}</div>
+          {footer && <div className="modal-foot">{footer}</div>}
         </div>
-        <div className={`modal-body${bodyClassName ? ` ${bodyClassName}` : ""}`}>{children}</div>
-        {footer && <div className="modal-foot">{footer}</div>}
       </div>
-    </div>
+      {confirmClose && (
+        <ConfirmDialog
+          title="放弃未保存的修改？"
+          impact="关闭后本次修改将丢失，不会保存到服务器。"
+          danger
+          confirmLabel="放弃修改"
+          onCancel={() => setConfirmClose(false)}
+          onConfirm={() => {
+            setConfirmClose(false);
+            onCloseRef.current();
+          }}
+        />
+      )}
+    </>
   );
 }
 
