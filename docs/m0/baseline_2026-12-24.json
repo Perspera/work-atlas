@@ -1,0 +1,193 @@
+{
+  "doc": "M0 切换前只读基线（旧 WMS 文件账本）",
+  "generated_at": "2026-12-24T21:16:20",
+  "workspace": "D:/projects/work-atlas",
+  "source": {
+    "db_path": "D:/projects/work-atlas/data/dashboard.db",
+    "db_size_bytes": 358187008,
+    "journal_mode": "wal",
+    "user_version": 0,
+    "backup_path": "D:/projects/work-atlas/data/backup/dashboard_pre_m0_20261224_211534.db",
+    "backup_size_bytes": 358187008,
+    "backup_sha256": "30dbfe915f45f64298ac116d9cc0b5cc00664a811127e337df9545c15991003e",
+    "backup_quick_check": "ok",
+    "snapshot_taken_local": "2026-12-24T21:15:34"
+  },
+  "schema_fingerprint": {
+    "ship_lines": "f7c1e31f67b910166b1fa7057f6c7ecc46c7dd07e13037e6f0b9bd0211006cc2",
+    "inbound_lines": "08633c7c8f706f56f1c37af90ae43cf6d15f3a971f7c9c7e14f38c8a9455d827"
+  },
+  "counts": {
+    "ship_lines": 202471,
+    "inbound_lines": 112191,
+    "source_files": 102,
+    "outbound_archive": 1,
+    "outbound_archive_snapshots": 43,
+    "daily_archive": 11733,
+    "labor_archive": 3082,
+    "order_overrides": 24,
+    "wave_registry": 672,
+    "users": 2,
+    "data_scopes": 0,
+    "groups": 2
+  },
+  "ship_lines": {
+    "rows": 202471,
+    "business_dates": {
+      "min": "2026-10-19",
+      "max": "2026-12-17",
+      "distinct_days": 60
+    },
+    "sum_qty": 485837.28,
+    "sum_amount": 105128844.08,
+    "sum_pick_qty": 484721.28,
+    "sum_out_qty": 459023.0,
+    "status_counts": {
+      "已全部发运": 195916,
+      "外部创建": 4983,
+      "已发放": 565,
+      "关闭": 564,
+      "待运": 326,
+      "未开始": 110,
+      "已全部拣选": 7
+    },
+    "erp_required_counts": {
+      "是": 160806,
+      "<NULL>": 41506,
+      "否": 159
+    },
+    "erp_status_counts": {
+      "回传ERP成功": 145421,
+      "<NULL>": 41506,
+      "未回传ERP": 15360,
+      "回传ERP失败": 184
+    },
+    "warehouse_counts": {
+      "广州备件主库库": 183582,
+      "长安备件直发库": 7943,
+      "<NULL>": 5140,
+      "广东虚拟库": 3687,
+      "南宁托管库": 2119
+    },
+    "unique_key": {
+      "name": "ux_ship_line",
+      "columns": [
+        "wms_no",
+        "line_no"
+      ],
+      "duplicate_groups": 0,
+      "blank_wms_no": 0,
+      "blank_line_no": 0
+    },
+    "last_10_days_reference": {
+      "start": "2026-12-08",
+      "end": "2026-12-17",
+      "non_terminal_if_terminal_is_shipped_or_closed": 471
+    },
+    "before_10_days_reference": {
+      "before": "2026-12-08",
+      "shipped_or_closed_with_erp_required_null": 41506,
+      "non_terminal_if_terminal_is_shipped_or_closed": 5520
+    }
+  },
+  "inbound_lines": {
+    "rows": 112191,
+    "recv_dates": {
+      "min_date": "2026-10-29",
+      "max_date": "2026-12-17",
+      "distinct_days": 50
+    },
+    "put_dates": {
+      "min_date": "2026-10-14",
+      "max_date": "2026-12-17"
+    },
+    "sum_qty_recv": 658347.0,
+    "sum_qty_put": 463974.0,
+    "erp_status_counts": {
+      "全部成功": 60924,
+      "新建": 51131,
+      "<NULL>": 98,
+      "部分回传": 38
+    },
+    "erp_wh_counts": {
+      "广州备件主库库": 52900,
+      "长安备件直发库": 6636,
+      "陕西虚拟库": 3724,
+      "辽宁虚拟库": 3724,
+      "贵州虚拟库": 3724,
+      "湖南虚拟库": 3724,
+      "浙江虚拟库": 3724,
+      "河北虚拟库": 3724,
+      "江苏虚拟库": 3724,
+      "武汉虚拟库": 3724,
+      "新疆虚拟库": 3724,
+      "广东虚拟库": 3724,
+      "四川虚拟库": 3724,
+      "兰州虚拟库": 3724,
+      "云南虚拟库": 3724,
+      "南宁托管库": 2462,
+      "山东虚拟库": 1781
+    },
+    "put_state_counts": {
+      "未上架": 60133,
+      "上架量>=收货量": 52052,
+      "部分上架": 6
+    },
+    "unique_key": {
+      "name": "line_key",
+      "duplicate_groups": 0,
+      "blank_line_key": 0,
+      "natural_key_duplicate_groups_without_time_qty": 507,
+      "natural_key_duplicate_rows_involved": 1084,
+      "natural_key_largest_group_rows": 6
+    },
+    "last_10_days_reference": {
+      "start": "2026-12-08",
+      "end": "2026-12-17",
+      "open_if_complete_requires_put_complete": 7441
+    },
+    "before_10_days_reference": {
+      "before": "2026-12-08",
+      "open_if_complete_requires_put_complete": 52698,
+      "of_which_erp_all_success": 7064,
+      "put_date_within_window_but_recv_date_old": 178
+    }
+  },
+  "source_files_by_kind_status": {
+    "<NULL>|error": {
+      "files": 1,
+      "rows": 0
+    },
+    "battery_dealer+dealer|ok": {
+      "files": 1,
+      "rows": 1510
+    },
+    "dealer|ok": {
+      "files": 1,
+      "rows": 362
+    },
+    "inbound|ok": {
+      "files": 32,
+      "rows": 327837
+    },
+    "ship|ok": {
+      "files": 60,
+      "rows": 315136
+    },
+    "tms|ok": {
+      "files": 7,
+      "rows": 61540
+    }
+  },
+  "outbound_archive_latest": {
+    "id": 2222,
+    "biz_date": "2026-12-17",
+    "rows": 3449,
+    "snapshot_count": 43
+  },
+  "notes": [
+    "This is a read-only baseline of the legacy file-based ledger; no DM live query was available at generation time.",
+    "Backup is a SQLite consistent backup made from a read-only source connection.",
+    "Status and takeover counts are indicators pending business sign-off."
+  ]
+}

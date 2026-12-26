@@ -1,0 +1,844 @@
+{
+  "summary": {
+    "wall_seconds": 210.3,
+    "workers": 2,
+    "end": "2026-12-24 23:00:00",
+    "tasks": 32,
+    "ok": 32,
+    "failed": 0
+  },
+  "tasks": [
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE1",
+      "warehouse_name": "万友尊达广州",
+      "window_start": "2026-12-14 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 38221,
+      "total_chunks": 192,
+      "rows_sha256": "a7a7a3d479f07662b461534718241180b7f0a26e87b4e18a60c2c99fc38ecc67",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 38221,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 106907,
+      "window_days": 10
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE1",
+      "warehouse_name": "万友尊达广州",
+      "window_start": "2026-12-14 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 13392,
+      "total_chunks": 67,
+      "rows_sha256": "fbce4a2ad896eb467489ac502e9637b4cc7bb15b8be857928d9ac060097c620c",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 13392,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 32985,
+      "window_days": 10
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE2",
+      "warehouse_name": "万友尊达辽宁",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 6832,
+      "total_chunks": 35,
+      "rows_sha256": "a8b102c69996aeb30090b35b99a316cddee3b64940c50e698a8405e9ed248828",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 6832,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 16312,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE2",
+      "warehouse_name": "万友尊达辽宁",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 6306,
+      "total_chunks": 32,
+      "rows_sha256": "9aac4c7c9153c4428fa32d4feb095af51340c043c3ea5df5479e2713fd6cca3a",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 6306,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 10656,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE3",
+      "warehouse_name": "万友尊达江苏",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 9056,
+      "total_chunks": 46,
+      "rows_sha256": "56fb1ec0e31f0dd54bea6e20e173a1b3ac1a792baaba9b6aa4960e4b3422eff6",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 9056,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 16780,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE3",
+      "warehouse_name": "万友尊达江苏",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 7254,
+      "total_chunks": 37,
+      "rows_sha256": "a3e64c6960613be500e21a053216e0bd3f9d0d6db172ec643c3a5f8fdf0d1dac",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 7254,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 10719,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE4",
+      "warehouse_name": "万友尊达武汉",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 3637,
+      "total_chunks": 19,
+      "rows_sha256": "e40c7bc6d23de4448283073fb7760ec9fb19bd5ec9e093494d31dc4c543b6a47",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 3637,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 9016,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE4",
+      "warehouse_name": "万友尊达武汉",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 3973,
+      "total_chunks": 20,
+      "rows_sha256": "d64d082a8ce0f3fa8483654420d49601891e6d68dd48b5bc79a22dcb8a2f8685",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 3973,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 5312,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE6",
+      "warehouse_name": "万友尊达湖南",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 3093,
+      "total_chunks": 16,
+      "rows_sha256": "e977bf8d8a7191de6916f0f08c9e514e3e659769f0f8b98b9bc9ac8469264fb6",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 3093,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 6015,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE6",
+      "warehouse_name": "万友尊达湖南",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4030,
+      "total_chunks": 21,
+      "rows_sha256": "52d18135c4790b665d37ec68dea127d579f5139c05bd380db726f1075c3cf131",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 4030,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 9610,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE7",
+      "warehouse_name": "万友尊达陕西",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 5066,
+      "total_chunks": 26,
+      "rows_sha256": "6b30c719feb54f4f33035da02db84296f18cfb69eb06d5ac6ebb214d4e354cf9",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 5066,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 9500,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE7",
+      "warehouse_name": "万友尊达陕西",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4963,
+      "total_chunks": 25,
+      "rows_sha256": "a377638d0f173f46da42fe61e6cae91b2074cef1945ac66ad010cdbe7db65de1",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 4963,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 6702,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE8",
+      "warehouse_name": "万友尊达贵州",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 1832,
+      "total_chunks": 10,
+      "rows_sha256": "1964d6f8bbcb613b6888bf8589929b613107587ec233160534eac93eb3f38328",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 1832,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 3250,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE8",
+      "warehouse_name": "万友尊达贵州",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4477,
+      "total_chunks": 23,
+      "rows_sha256": "8fe218970a2d6e290ccbd7302cbd4c4519f9b93491aa361b6f32af4c2d2b4758",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 4477,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 5733,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE9",
+      "warehouse_name": "万友尊达云南",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 1307,
+      "total_chunks": 7,
+      "rows_sha256": "97190c4b3ac4b24e13b971ee5dee181072997fc8ab1593308d5f67a5df99b3d4",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 1307,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 3765,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE9",
+      "warehouse_name": "万友尊达云南",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 3279,
+      "total_chunks": 17,
+      "rows_sha256": "d68d22f137aa71bcf50e7ffa4631f79bda888dbd982519accbfb90576cbe2127",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 3279,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 4983,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE10",
+      "warehouse_name": "万友尊达河北",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 8022,
+      "total_chunks": 41,
+      "rows_sha256": "69419abaeec1ccb6ff19745b608500e0bd660293001bd87ab9cb1c44a7c711cb",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 8022,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 14391,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE10",
+      "warehouse_name": "万友尊达河北",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 9024,
+      "total_chunks": 46,
+      "rows_sha256": "7414a491ec52f32f2f4efdd77d4aea2221fc4fcd1ec132de23bd2660297d8541",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 9024,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 12953,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE11",
+      "warehouse_name": "万友尊达山东",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 7652,
+      "total_chunks": 39,
+      "rows_sha256": "3cdf3acc2bbdd1c1d837fd19ae69bd0d7c802612a9f9edb23bd1ed519a68d4a5",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 7652,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 14202,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE11",
+      "warehouse_name": "万友尊达山东",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 5870,
+      "total_chunks": 30,
+      "rows_sha256": "5a760b76fe29570e008d20cd3f3f9de03caf6e4ad241e4c799bf324ef1bac778",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 5870,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 11359,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE12",
+      "warehouse_name": "万友尊达新疆",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 3403,
+      "total_chunks": 18,
+      "rows_sha256": "3fde7c630809257154dd6e87b1f19358e96c9d2cac3ae07ae5812563014f0232",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 3403,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 6625,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE12",
+      "warehouse_name": "万友尊达新疆",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4710,
+      "total_chunks": 24,
+      "rows_sha256": "5ba49cb0874292dafa6566c976658d24b57e3e74d91b962319e01dc821098b33",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 4710,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 7437,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE13",
+      "warehouse_name": "万友尊达浙江",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 3506,
+      "total_chunks": 18,
+      "rows_sha256": "33ef007829c7c9c8b8e99a91375997ee711af6940c9167918bbe7027bacc379c",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 3506,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 6030,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE13",
+      "warehouse_name": "万友尊达浙江",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 2347,
+      "total_chunks": 12,
+      "rows_sha256": "3c96a4773bdc1b1a44677831c12428a6f2cf83db9d1eec218690877b82cd48a1",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 2347,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 5734,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE14",
+      "warehouse_name": "万友尊达重庆",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4036,
+      "total_chunks": 21,
+      "rows_sha256": "8568d286688ec35a853077c15930b8f0121833ce3b41afdcfc2677ca69e671bf",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 4036,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 6640,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE14",
+      "warehouse_name": "万友尊达重庆",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 8589,
+      "total_chunks": 43,
+      "rows_sha256": "347817245a1cfb148f07e289cdf74789010251391e414c032fb1a6eeb876388c",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 8589,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 23280,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE15",
+      "warehouse_name": "万友尊达河南",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 5764,
+      "total_chunks": 29,
+      "rows_sha256": "8ee0b79c9170d6e6892d202919aa49d6641ac419df8651ae8d03db90cb6a3db7",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 5764,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 12844,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE15",
+      "warehouse_name": "万友尊达河南",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 7587,
+      "total_chunks": 38,
+      "rows_sha256": "2079eb001b241b5e99b2c774ffb0ac5ffe7c69926e7be524af5dd76e721a5bd8",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 7587,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 14000,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE16",
+      "warehouse_name": "万友尊达四川",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4252,
+      "total_chunks": 22,
+      "rows_sha256": "9a733250e5efdd16b209f955e2b269de08efe9afe4a5859593d76302efea7cbd",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 4252,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 7266,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE16",
+      "warehouse_name": "万友尊达四川",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 4409,
+      "total_chunks": 23,
+      "rows_sha256": "da9989a1047e220f7e0d6419687ce568db3416de3f12f096a526efc42a0d2333",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 4409,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 7312,
+      "window_days": 5
+    },
+    {
+      "query_code": "ship_tracking",
+      "query_name": "发运/出库跟踪",
+      "warehouse_code": "WMWHSE17",
+      "warehouse_name": "万友尊达兰州",
+      "window_start": "2026-12-22 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 2770,
+      "total_chunks": 14,
+      "rows_sha256": "652836ede559589bdfdc7a8d43596daddec4d52e8b02ca3a3a951da94cf9cfca",
+      "duplicate": {
+        "key_fields": [
+          "外部单号",
+          "外部行号",
+          "状态"
+        ],
+        "distinct_keys": 2770,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 6483,
+      "window_days": 2
+    },
+    {
+      "query_code": "receipt_putaway",
+      "query_name": "收货上架跟踪",
+      "warehouse_code": "WMWHSE17",
+      "warehouse_name": "万友尊达兰州",
+      "window_start": "2026-12-19 23:00:00",
+      "window_end": "2026-12-24 23:00:00",
+      "status": "dry-run-ok",
+      "expected_rows": 2469,
+      "total_chunks": 13,
+      "rows_sha256": "15541331ec12f92aea69721cd5c297d58696bfb18d09b5038558cab2347c9a87",
+      "duplicate": {
+        "key_fields": [
+          "收货单号",
+          "批次号",
+          "备件编码",
+          "lpn",
+          "收货日期"
+        ],
+        "distinct_keys": 2469,
+        "duplicate_key_groups": 0,
+        "duplicate_excess_rows": 0,
+        "max_group_size": 1
+      },
+      "duration_ms": 3469,
+      "window_days": 5
+    }
+  ]
+}
