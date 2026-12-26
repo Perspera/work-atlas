@@ -263,16 +263,15 @@ WMS 的 SSO 登录页在**内网**（`10.8.255.70:18080`），阿里云服务器
 - **数据源页 →「归档查询」**：订单组归档 / 人效归档两张清单，可**查看明细**（订单组按台账字段、人效按人×工种）、**按日导出**或**按日期区间批量导出 Excel**（超过导出上限时自动回退 CSV）。
 - 手工入口仍保留：「订单组登记 → 存档今日/重新存档」「人工作业量 → 作业设置 → 存档本日/重新存档全部日期」。
 
-### 出库归档页（新）
+### 出库归档页（M3 起直查发运表）
 
-- 只归档 **【出库】出库流程节点时间跟踪(配送中心)** 文件：扫描读取到的**表头 + 全部数据行**保存为归档数据；文件内容变化时覆盖同一份归档，不按日期/文件名堆积版本。
+- 默认数据源为 **`ship_lines`（发运表）直查**，按旧出库归档的 **39 列**表头与顺序输出；按仓库范围过滤，金额按权限脱敏。只有某日期在 `ship_lines` 没有直查数据时，才回退读取旧的出库快照（旧快照全部归到 WMWHSE1）。
 - 独立页面「出库归档」：
   - 按文件表头列筛选（最多 3 个条件：包含/等于）；
   - 选择日期列（订单日期/订单生成日期/拣货时间/复核时间/出库时间等）做**区间查询**；
   - 每页固定 **50 条**，分页显示总数/页数；
   - **导出当前筛选 Excel**（无筛选则导出全部；超过导出上限时自动回退 CSV）；宽表横向滚动。
-- 旧“扫描文件归档”（所有文件、历史版本台账）已下线；TMS/经销商不再归档，旧归档记录在升级时清理，避免台账越积越多。
-- 存储位置：`看板系统/data/outbound_archive/rows.jsonl.gz`（只保存行数据快照与表头，不保存原始表格）。
+- 旧归档数据仍保存在 `data/outbound_archive/rows.jsonl.gz` 作只读回退；旧“扫描文件归档”已下线，TMS/经销商不再归档。
 
 ### 经销商映射：未映射补全 + 已有映射维护
 
@@ -354,6 +353,65 @@ WMS 的 SSO 登录页在**内网**（`10.8.255.70:18080`），阿里云服务器
 | waves | own | 只看本人登记的波次 |
 
 多个来源取并集；留空=不限。所有查询在服务端注入过滤，直接调接口也一样受限。
+
+### 组织与仓库、仓库数据范围（M3 新增）
+
+管理员左侧「组织与仓库」页面（`page.users` 权限）现在可以维护：
+
+- **分公司**：编码、名称、启用状态；
+- **仓库**：16 个仓的编码、名称、schema、数据源（ds_id）、**默认取数窗口**（按仓库×查询，如广州仓发运/收货各 10 天，其他仓发运 2 天、收货 5 天）、所属分公司、启停、排序；
+- **账号归属**：给用户绑定所属分公司；
+- **查询目录与同步批次**：查看查询 manifest 与 DM 同步批次台账。
+
+仓库范围如何生效：
+
+- 管理员/总部账号（`action.users.manage`）可看全部启用仓；普通账号只看**账号所属分公司**的启用仓。未绑定分公司或分公司下无启用仓的普通账号看不到任何仓库数据（fail closed）。
+- 范围统一作用在 `ship_lines`、`inbound_lines`、`daily_archive`、`labor_archive`、`battery_daily_archive`、`outbound_archive_snapshots` 的只读查询上（登录会话的 GET 与只读看板组件请求）；写入、后台任务、机器人推送与旧文件导入不受影响。
+- 旧归档表已补 `warehouse_code` 并回填 `WMWHSE1`；归档查询同样按仓范围过滤。
+- 详细设计与验证见 `docs/m3/M3_实施报告_页面与权限.md`。
+
+旧 WMS 下载面板的切换保护（M3 程序内）：
+
+- 当 `ship_lines` 或 `inbound_lines` 中已出现 `authority='dm'` 的 DM 权威数据时，系统认定已切换：旧 WMS 面板显示切换提示，旧下载的「立即运行」/「安装定时任务」接口返回 409，自动扫描跳过旧的发运/收货上架文件（非 WMS 文件如经销商、备件主数据照常处理）。
+- 这层保护不停止 Windows 任务计划里的旧下载任务；切换时仍需按手册停用。**2026-12-25 23:18 JST 广州线上切换完成后**，云端 `ship_lines`/`inbound_lines` 已有 `authority='dm'` 的权威行，程序保护已生效；本机三个旧 WMS 任务保持 Disabled（`DSH_TestWMS3` 未动）。
+
+### M4 广州试点：线下副本演练（2026-12-25）
+
+- 执行入口：`tools/m4_rehearsal.py`（对 `data/dashboard.db` 做只读 sqlite 快照并复制副本，在副本中完成建备份、预检、接管、校验与回滚指纹检查；**不改正式库、不部署、不停旧任务**）。
+- 首轮演练（14:46 快照）：`WMWHSE1` 广州仓，窗口 `2026-12-15 00:00:00` ~ `2026-12-25 00:00:00`，`PASS_WITH_WARNINGS`（0 个 P0、2 个 P1），副本接管发运 5,700 行 / 收货上架 1,080 行；报告 `docs/m4/M4_广州试点_离线演练报告_2026-12-25.md`。
+- 业务确认（2026-12-25）：发运 86 条中 **82 条业务已结束、4 条继续跟进**（`docs/m4/M4_发运86条_业务确认结果_2026-12-25.json` / `.csv`，未改原始工作簿）；收货上架 11,371 条旧下载重复行按业务口径 **只读、不计未完成/异常**。确认结论已写入 `docs/m4/M4_业务确认_应用配置_2026-12-25.json` 并接入预检。
+- **业务确认后的二次副本演练（19:49 取数，19:49:37 ~ 19:50:47）**：同一窗口，结论 **`PASS_WITH_WARNINGS`**（0 个 P0、**1 个 P1**；27 项预检中 26 项通过）。发运 DM 38,134 行，原始未匹配旧行 83 条，按业务确认剔除 82 条后仅剩 `id=7121469`（继续跟进）为唯一 P1；收货 DM 13,392 行，11,371 条旧重复按口径只读不计，警告关闭。源快照全 legacy（发运 232,570 / 收货上架 135,544，`dm_sync_batches=0`），`source_changed_during_run=false`；副本接管发运 5,169 行 / 收货 1,064 行，插入 0、更新 0、键冲突 0；接管校验、旧下载保护、回滚指纹校验全部通过。
+- 二次演练报告与产物：`docs/m4/M4_广州试点_二次副本演练报告_2026-12-25.md`、同目录的二次结果/预检 JSON，以及 `data/rehearsal/m4_20261225_194936/`（输入 DM 行归档 `data/rehearsal/dm_rows_20261225_1949.json.gz`）。复核依据见 `docs/m4/M4_警告根因复核_2026-12-25.md` / `.json`。
+- 业务确认接入与二次副本演练**未改正式库、未停旧任务、未部署**；演练结束时正式库仍为全 legacy。用户已于 2026-12-25 20:35 确认本次副本演练通过（认可 `PASS_WITH_WARNINGS`、唯一 P1 为 `id=7121469` 继续跟进）；当时约定线上时间窗为 2026-12-26 19:00–23:00（Asia/Tokyo），并选择**由当前助手直接执行、关键步骤前再确认**（云端发布、备份、拉数预检、广州单仓切换及暂停本机旧 WMS 任务；关键步骤前逐个确认）。验收记录见 `docs/m4/M4_演练验收确认_2026-12-25.md`。
+- **窗口前准备（2026-12-25 晚）**：新增线上窗口工具 `tools/m4_online.py`（status / bind-guangzhou / 只读 preflight / 带哈希闸门的单事务 apply）、`tools/m4_backup.py`（云端 SQLite 热备 + quick_check + SHA256）、`tools/m4_fetch.py`（正式 DataDrive 两查询取数、10天上限）；对应 `tools/tests/test_m4_online.py`（18项）、`test_m4_backup.py`（8项）、`test_m4_fetch.py`（9项）在改造后的本地环境均通过。完整窗口步骤、确认点与回滚见 `docs/m4/M4_广州试点_线上窗口执行手册_2026-12-26.md`，准备证据见 `docs/m4/M4_窗口前准备记录_2026-12-25.md`。
+- **云端快照迁移演练与账号访问保护（重要）**：下载并校验云端 21:10 只读快照（SHA256 `f8aaae1d…5454c`，quick_check ok），在本地副本上跑 `init_db()`（5.74s，quick_check ok），正式库规模 236,219 发运 / 136,958 收货 / 130 来源 / 32 用户前后一致，16 仓种子写入且 DM=0、全 legacy。演练发现新代码对普通账号按分公司 fail-closed，而云端 **30 个活跃非管理员账号全部未归属**、`wh_branch` 为空；因此 `bind-guangzhou` 新增默认关闭的 `--assign-unbound-users`：只把“活跃、非管理员、尚无归属”的账号归到广州分公司，管理员/停用/已有归属不动。副本实测归属 30 人后普通账号有效仓为 `WMWHSE1`、管理员仍看全部启用仓；该账号归属策略须在窗口确认 #2 中由用户明确同意后才能执行。窗口前准备阶段（21:35 前）生产尚未发布、未停止旧任务、未改任何云端配置或数据。另外，21:20 窗口前烟测显示 DataDrive MCP 不可达（重试后仍超时），窗口前/开始时必须复测，未恢复则不切换。
+- **2026-12-25 晚间实际线上窗口（提前开始，最终暂停在切换前）**：22:29 JST 用户指示“把约定时间提前到现在开始”；DataDrive 恢复并经烟测。22:35 经确认 #1 停用三个旧 WMS 任务（`DSH_TestWMS3` 未动），之后本地/云端旧导入计数不再增长。22:45 经确认 #2 运行 `deploy/deploy.ps1`：新版本首次启动后 30 秒健康等待在 `init_db()` 大库迁移完成前超时，脚本自动回滚旧 release；且 `deploy.ps1` 远端退出码被末尾 `rm` 掩盖、误报“发布完成”。22:48 手工切回新 release `20261225-224516` 并重启成功，迁移与 16 仓种子完成（`m2_ledger_v1=1`、`wh_seed_v1=1`，数据行仍全 legacy）；随后经确认 #2 执行 `bind-guangzhou --assign-unbound-users`，创建广州分公司并把 `WMWHSE1` 绑定到该分公司，将 30 个活跃非管理员账号归入广州分公司，访问核验 32 用户/2 管理员/30 普通/0 未归属。发布前备份 `m4_pre_deploy_20261225_2235.db`（SHA256 `482da59e…5acc92`）与迁移后切换前备份 `m4_pre_cutover_20261225_2300.db`（SHA256 `61f8fc0e…ee3d21`，verify ok）均在 `/opt/work-atlas/backups/`。
+- **正式取数/预检与暂停结论**：首次用非零点窗口取数发现边界错位（旧表按整日、DM 按精确时间；整日对齐后 979→822 条真实未匹配）。改用 10 个整日窗口 `[2026-12-16 00:00:00, 2026-12-26 00:00:00)` 重取：发运 36,898 行、收货 13,498 行；正式预检仍为 `PASS_WITH_WARNINGS`（27 项/26 过，0 blockers），预计接管发运 7,124 / 收货 1,921，冲突 0，但仍有 **822 条旧未完成发运**不被 DM 的 `TASK_STATUS=9` 结果覆盖（811 条“外部创建”，其中 740 条是 12/25 当天；9 条关闭、2 条未开始；全部 `erp_required=是`）。切换后这 822 条将保留 legacy、只读、不会更新；数量远大于二次演练的 1 条 P1，且包含当天新单，不能按演练差异直接放行。23:00 向用户做确认 #3 后，用户选择 **“暂不切换，保留当前状态”**：未执行 `apply`，`dm_cutover_runs` 为空、发运 236,243 / 收货 136,960 全部 legacy、DM=0；新版 release 仍运行、服务 active 且两入口 health 200、`quick_check=ok`，三个旧任务保持 Disabled。后续需业务确认这 822 条口径后决定继续切换、调整窗口/补确认，或由用户指示回滚；系统暂停期间没有新导入也没有定时 DM 同步。逐项时间线、命令结果与证据见 `docs/m4/M4_线上窗口_执行记录_2026-12-25.md`、`docs/m4/M4_线上预检_对齐窗口_2026-12-25.json`、`docs/m4/M4_暂停状态_2026-12-25.json`。
+- **线上切换完成后记（2026-12-25 23:08–23:19 JST，用户于 23:08 指示续执行）**：用户明确“今天的 740 条需要被 DM 接管，剩下的按 `M4_发运86条待确认明细_2026-12-25.xlsx` 的业务确认结论处理”。只读复核：当日 740 条旧未完成行全部为 `外部创建 / 未回传ERP / erp_required=是`；用同一 DataDrive 正式 SQL 去掉 `AND td.status = 9` 仅取 12/25 全天，得 3,822 行，740 个业务键各命中 1 行、0 缺失 0 重复，只把这 740 行补入发运行文件。其余 82 条与业务确认 xlsx 按 `(wms_no,line_no)` 精确匹配：82/82 结论均为“业务已结束”；xlsx 的 4 条“继续跟进”不在当前 82 条内，未动。当前旧行确认配置 `docs/m4/M4_业务确认_当前旧行映射_2026-12-25.json`：`closed_ids` 为当前 82 个旧行 id、`follow_up_ids=[]`、收货沿用旧重复只读。合并行文件 `data/m4_online/m4_rows_online_merged_20261225_2313.json.gz`（SHA256 `4eb5d1ef…181eb`）：发运 37,638 行＝正式 36,898＋补充 740，收货 13,498 行。
+  - **23:14 新预检**：`PASS`，27/27 通过、0 blockers、0 warnings。发运 incoming 37,638，预计接管 7,864 行（原 7,124＋当日 740）、冻结 legacy 29,774、inserted/updated/conflicts 0；旧窗口未匹配 raw 82，经当前确认配置全部 resolved，remaining 0。收货 incoming 13,498，接管 1,921、冻结 legacy 11,577、旧重复 15,778 只读 resolved、remaining 0。报告 `docs/m4/M4_线上预检_合并740_2026-12-25.json` / `.summary.json`。
+  - **23:15 新切换前备份**：`/opt/work-atlas/backups/m4_pre_cutover_20261225_2315.db`，466,518,016 字节，SHA256 `6c4c9bddc422dd3bb793f23f77e50723eabefaeac4b9bd0eb4573ab3dfc64287`，`quick_check=ok`、verify ok。**23:16 用户回答确认 #3：选择“确认执行切换”**。
+  - **23:17:34–23:18:08 JST 执行 `m4_online.py apply`**（用户确认后）：退出码 0；`cutover_id=1`、仓库 `WMWHSE1`、`status=completed`、`mode=online`；`verify.ok=true`、`legacy_untouched_ok=true`、`dm_rows_ok=true`、`legacy_wms_blocked=true`。切换后：**发运 236,243＝legacy 228,379＋DM 7,864；收货 136,960＝legacy 135,039＋DM 1,921**，与预检预测及 legacy 哈希逐项一致；740 条当日行全部 `authority='dm'`，82 条业务已结束行仍 `legacy` 未改，其它仓 DM 行均为 0。`quick_check=ok`；systemd `work-atlas active`、18082/18081 `/api/health` 均 200；当前 release `20261225-224516`；`source_files=130` 且最近导入仍停在 `2026-12-25 21:02:36` CST，停用后无旧导入；32 用户/2 管理员/30 非管理员已归属广州分公司。证据：`docs/m4/M4_线上切换结果_20261225_2315.json` / `.summary.json`、`docs/m4/M4_线上切换后状态_20261225_2318.json`、`docs/m4/M4_线上切换后核验_20261225_2318.json`，完整时间线见执行记录。
+  - **运行边界**：本次完成的是广州试点单仓切换；旧三任务仍 Disabled，尚未启用定时 DM 增量同步，因此后续新数据不会自动进入，需另行确认调度。
+- **M4.1 增量落账、真实发布与手工演练（2026-12-26 凌晨）**：
+  - 新增 `backend/dm_incremental.py`、`dm_ledger_applies` 审计表、`POST /api/dm-sync/batches/<run_id>/apply` 机器接口，以及 `python -m tools.dm_sync run ... --apply`。只允许已启用、已绑定分公司且完成线上切换的仓库；只落 `committed` 批次；同 `run_id` 幂等去重、拒绝旧批次/更早窗口覆盖新批次；账本写入与审计同事务，冲突整批回滚；不启用定时调度、不改旧任务状态。详见 `docs/m4/M4.1_增量落账与手工演练指南_2026-12-26.md`。
+  - 本地测试：`test_dm_incremental.py` 75 项、`test_dm_incremental_flow.py` 13 项通过；并回归 `test_dm_ledger_m2.py`、`test_m4_online.py`（18）、`test_m4_confirmations.py`（13）、`test_m3_archive_scope.py`、`test_dm_sync_core.py`、`test_dm_sync_flow.py` 全通过。
+  - `deploy/deploy.ps1` 修复：默认健康等待 300 秒、保留真实 SSH 退出码（不再被清理临时脚本的 `rm` 掩盖）、回滚后确认旧版健康；`tools/tests/deploy_script_selftest.ps1` 离线 mock 自测通过（`DEPLOY_SELFTEST PASSED`）。首次打包发现 `.tmp` 日志被占用，已补 tar 排除 `./.tmp`、`./.venv`、测试临时库等目录；脚本已在 2026-12-26 00:20 JST 成功用于真实发布 release `20261226-002027`。
+  - **发布与手工演练结果（用户 2026-12-26 00:16:39 JST 确认，00:20–00:30 JST）**：发布前备份 `m4_pre_incremental_20261226_0018.db`（SHA256 `0988196b…66e26b8`）；发布后生成 DM 同步令牌（仅存本机凭据）。第 1 轮 `run --warehouse WMWHSE1 --apply`：收货 `run_id=dm-a64aa5d7508eae75922d8832`（13,498 行，updated 1,739，frozen_legacy 11,577，frozen_dm 182）、发运 `run_id=dm-968d298090e23d867a2622a6`（36,898 行，updated 6,710，frozen_legacy 29,774，frozen_dm 414），两查询均 `applied`、`duplicate_apply=false`、`conflicts=[]`、`inserted=0`。第 2 轮用完全相同的 `[2026-12-16 00:22:43, 2026-12-26 00:22:43)` 重放：两查询均 `duplicate_batch=true`、`duplicate_apply=true`，`run_id` 与 `applied_at` 不变，未新增批次/落账记录。生产只读核验：`quick_check=ok`，`dm_sync_batches=2`、`dm_ledger_applies=2`；发运仍 236,243（legacy 228,379 + DM 7,864）、收货仍 136,960（legacy 135,039 + DM 1,921）。三个旧任务仍 Disabled，未启用定时调度，也未发现需要回滚的冲突；第 3 轮等待新业务数据。另有非阻塞待修项：`GET /api/dm-sync/batches` 带机器人令牌返回 401“未登录”（不影响上传/落账及管理员网页）。详见 `docs/m4/M4.1_手工演练执行记录_2026-12-26.md`。
+- **M4.1 稳定分片修复与第 3、4 轮实测（2026-12-26）**：
+  - 第 3 轮（09:59–10:02 JST）出现新数据后，收货成功（`dm-a05726d01974d810d54ac907`，applied，inserted 4 / updated 1,739）；发运 `dm-96861219a20231797f745776` 虽已提交 36,875 行，但 apply 因同批 `重复 fact_key` 被 HTTP 409 拒绝，真实未落账、整批回滚，批次保留 `committed` 供审计。根因是旧 OFFSET 分页把跨页移动的活跃数据拼成一个批次；排序加唯一列也未能解决。
+  - 修复为稳定时间分片：`tools/dm_sync/runner.py` 整窗先查一次，不足 5,000 行直接采用；满页则按 1 天片递归二分，直到每个叶子单次返回 <5,000（一秒仍满页则报错）；每个叶子是一条 SQL 的一次快照。分片合并发运 `slice_dedupe=reject`、收货 `last`（后读覆盖）；未分片及发运任何重复仍拒绝整批。`tools/tests/test_dm_stable_fetch.py` 14/0，`test_dm_sync_flow.py` 13/0、`test_dm_incremental.py` 75/0、`test_dm_incremental_flow.py` 13/0、`test_dm_sync_core.py`、`test_m4_backup.py` 8/0 及 `deploy_script_selftest.ps1` 全部通过。真实只读干跑：收货 13,321 行 / 0 重复，发运 37,038 行 / 0 重复，exit 0。
+  - 已发布稳定分片版 `20261226-102537`（前版 `20261226-002027`），发布前热备份 `m4_pre_stable_20261226_101911.db`（617,054,208 字节、quick_check ok、verify ok）。第 4 轮（10:26:37–10:31:00 JST，`run --warehouse WMWHSE1 --apply --workers 1`）收货 `dm-44111ce1a15520e4af16c378` 13,257 行/67 片、发运 `dm-afcd2744bfa4f4e2d909475b` 37,194 行/186 片，**均 applied、0 冲突**；收货 inserted 17 / updated 1,649，发运 inserted 44 / updated 7,041。
+  - 第 4 轮后生产只读核验：quick_check ok、service active、health ok；**发运 236,287 = legacy 228,379 + DM 7,908；收货 136,981 = legacy 135,039 + DM 1,942**；`dm_sync_batches=6`、`dm_ledger_applies=5`（含第 3 轮那条未落账的 committed 发运批次）。旧三个 WMS 任务仍 Disabled，**未启用定时 DM 同步**。详见 `docs/m4/M4.1_手工演练执行记录_2026-12-26.md` 与 `docs/m4/M4.1_增量落账与手工演练指南_2026-12-26.md`。
+- **M4.1 发运状态修复与第 5 轮同步（2026-12-26 11:15–11:19 JST）**：
+  - **线上现象与根因**：12/25 发运明细有 408 条 DM 行仍停在“外部创建/无波次无拣货”，源库实际已到待运/已发放。原因是 `ship_tracking/query.sql` 只保留 `TASK_STATUS=9`，这些行后续不再出现在取数结果中，增量只更新批次内出现的 DM 行，因此既不会退回也不会刷新；同时增量路径原默认仍可能接管 legacy 非终态行，与“切换后 legacy 只读”的边界不一致。
+  - **修复**：发运 SQL 保留全部未完成任务，并在同一 WMS 单行存在 `TASK_STATUS=9` 时优先保留 9 行（`td.status=9 OR NOT EXISTS (... TD9.status=9)`）；manifest 同步更新。`apply_dm_rows` 新增 `takeover_legacy=True` 兼容参数，但 `dm_incremental` 固定传 `False`，增量只更新/冻结既有 DM 行，legacy 行（含非终态）只读并计入 `skipped_legacy`；初次切换仍可接管，原行为保留。终态冻结规则不变。
+  - **验证**：`test_dm_stable_fetch.py` 15/0、`test_dm_incremental.py` 78/0、`test_dm_sync_flow.py` 全过、`test_m4_online.py` 18/0；DataDrive 真实只读测试取回 37,778 行、0 重复，408/408 条陈旧行全部重新出现，状态已是已发放 160 / 待运 242 / 已全部发运 6。对比生产变更前备份（`/opt/work-atlas/backups/m4_pre_shipfix_20261226_111347.db`，682,135,552 字节，SHA256 `359cc8f90f50e997d0dc60fb86fb9dfefceed38ad191bd7bb1b46f305f2a0a86`，`quick_check=ok`），切换时同批 822 条 DM 行中恰好 408 条状态变化，波次号/时间 408 条更新，legacy 行状态差异 0。
+  - **发布与落账**：发布 `20261226-111503`，release active、health ok、`quick_check=ok`。第 5 轮 `run --warehouse WMWHSE1 --apply --workers 1` exit 0：收货 `dm-e4310c0add1d589750fbea6c` 13,202 行 / 67 片，`applied`，inserted 74 / updated 1,666 / skipped_legacy 0；发运 `dm-2ad387135311e28dcbe9012e` 37,747 行 / 189 片，`applied`，inserted 473 / updated 5,663 / skipped_legacy 82；两查询 `conflicts=[]`、`taken_over=0`。修复后生产 **发运 236,760 = legacy 228,379 + DM 8,381；收货 137,055 = legacy 135,039 + DM 2,016**；`dm_ledger_applies=7`。旧三个 WMS 任务仍 Disabled，未启用定时同步。
+  - 12/25 单据状态对比（备份→修复后）：已全部发运 3,047→3,092、外部创建 408→0、待运 342→607、已发放 0→121、已全部拣选 2→2（合计 3,799→3,822，另含期间新增 23 行）。样例 `0008975501` 的 3 行均为 `已发放`、波次 `WAVE1122634193`。页面读取账本，刷新即可见；完整证据见 `docs/m4/M4.1_手工演练执行记录_2026-12-26.md` 第 11 节。
+- **M4.2 北京时间调度与发运多任务状态修复（2026-12-26 14:35–14:41 北京时间）**：
+  - **根因**：调度器拿服务器本地墙钟（生产为 +08）与配置里的 +09 运行窗口直接比较，同时把窗口边界当 +09 本地时间发给 DM；切到北京时间后窗口开始等于当前时间而被跳过。配置页“同步仓库”只回显数据库归属，本机执行器实际仍只读 `tools/dm_sync/warehouses.json`。发运 SQL 原先按 `td.status` 分组，同一 WMS 单行在 TASKDETAIL 同时存在 0/3 等多任务状态时输出同业务键多行，被正确的重复保护拒绝。
+  - **修复**：调度配置迁移为 `schedule_utc_offset`（+08:00 北京时间，兼容历史 +09:00）；本机调度器每次从云端拉取已保存配置、将窗口边界从所选时区换算到服务器墙钟，并从云端配置接口取得所选仓库定义。管理页增加时区、运行窗口、并发、自动同步开关与滚动天数；仓库页支持编辑业务字段并保护删除/改码/停用。发运 SQL 改为按外部单号+外部行号聚合成一行，`max(td.status)` 取最大任务状态（9 优先，3 优先于 0），拣货人按最高状态取对应登录人姓名；重复拒绝保护保持不变。
+  - **验证与发布**：DM 同步相关 9 个脚本回归全过（含 `test_dm_stable_fetch.py` 15/0、`test_dm_scheduler.py`、`test_dm_remote_scheduler.py`、`test_dm_incremental.py` 92/0），WMS 范围/身份/侧栏/用户权限回归全过。线上北京时间首个完整周期（14:35:01–14:39:38，配置 revision 8、offset +08:00）：收货 6,409 行、applied；发运 12,329 行 / 62 片、applied（inserted 367 / updated 4,687 / frozen_dm 2,993）、0 冲突，`scheduler.done status=ok`。修复版随后部署为 `20261226-144010`（前版 `20261226-142648`），服务 active、健康 ok；14:40、14:45、14:50 三个后续窗口周期均 `status=ok`，收货与发运每轮均 applied 并写入 `dm_ledger_applies`，offset 均为 `+08:00`。
 
 ---
 
@@ -450,6 +508,7 @@ WMS 的 SSO 登录页在**内网**（`10.8.255.70:18080`），阿里云服务器
     server.py          HTTP 服务 + 静态页 + 鉴权闸门 + SSE + 启动编排
     core/db.py         SQLite 表结构与迁移（含 dealer_lookup 视图）
     core/auth.py       登录、密码(PBKDF2)、会话、权限判定、审计
+    core/warehouses.py 分公司/仓库/账号归属、仓库范围与统一 TEMP VIEW
     core/perms.py      权限点字典与角色预设
     core/templates.py  内置看板模板（自由画布模板 + 5 个导航页默认布局）
     domain/rules.py    业务口径（单量/进度/趋势/单量表矩阵/订单组台账/人效/覆盖/时效）
@@ -463,10 +522,12 @@ WMS 的 SSO 登录页在**内网**（`10.8.255.70:18080`），阿里云服务器
     archives/archive_refresh.py    扫描后自动覆盖受影响日期的订单组/人效归档
     archives/battery_archive.py    动力电池存档
     archives/outbound_archive.py   出库流程节点文件归档
+    archives/outbound_ship.py      出库发运表直查（39 列，旧快照回退）
     archives/source_archive.py     扫描源文件归档（快照 + 预览 + 导出）
     wms/wms_manage.py              外部 WMS 自动下载的配置/定时任务/日志管理
   api/runtime.py       进程级共享状态（配置、日志、SSE 广播、ApiError）
-  api/routes.py        110 条接口路由表（方法 + 路径正则 + Handler 方法名）
+  api/routes.py        接口路由表（方法 + 路径正则 + Handler 方法名）
+  api/warehouse_mixin.py 组织与仓库配置、查询目录、同步批次台账接口
   api/*_mixin.py       按领域拆分的接口实现（核心/登记/电池/人效/看板/预警/权限/导出/归档/WMS）
   api/startup.py       启动与后台任务（布局补种、每日备份、扫描循环、默认口令检测）
   api/boards_init.py   公共看板与导航页看板初始化
