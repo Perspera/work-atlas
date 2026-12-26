@@ -96,6 +96,7 @@ ROUTES = [
             ("GET", r"^/api/users$", "api_users"),
             ("POST", r"^/api/users$", "api_user_create"),
             ("POST", r"^/api/users/import$", "api_users_import"),
+            ("POST", r"^/api/users/batch$", "api_users_batch"),
             ("PUT", r"^/api/users/(\d+)$", "api_user_update"),
             ("POST", r"^/api/users/(\d+)/reset$", "api_user_reset"),
             ("GET", r"^/api/groups$", "api_groups"),

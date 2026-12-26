@@ -1,11 +1,11 @@
 import { Fragment, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 
 import { api } from "../lib/api";
 import { num } from "../lib/format";
 import { useApp } from "../lib/store";
-import { PAGES, navGroups } from "../app/pages";
-import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
+import { Badge, ConfirmDialog, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel, Seg } from "../components/ui";
 
 interface GroupLite {
   id: number;
@@ -24,6 +24,12 @@ interface GroupRow {
   members: number[];
   allow: string[];
   deny: string[];
+}
+
+interface GroupMemberOption {
+  id: number;
+  username: string;
+  display_name: string;
 }
 
 interface UserRow {
@@ -58,6 +64,20 @@ interface PermUser {
   username: string;
   allow: string[];
   deny: string[];
+}
+
+interface UserListData {
+  rows: UserRow[];
+  total: number;
+  page: number;
+  size: number;
+  pages: number;
+  all_total: number;
+  all_active: number;
+  all_must_change: number;
+  all_users: { id: number; username: string; display_name: string; status: string }[];
+  groups: GroupRow[];
+  branches: BranchOption[];
 }
 
 interface PermissionsData {
@@ -156,17 +176,156 @@ function effectivePermCodes(
   return allow;
 }
 
-const PAGE_ACTIONS: Record<string, string[]> = {
-  waves: ["action.waves.create", "action.waves.update", "action.waves.delete"],
-  orders: ["action.orders.override", "action.orders.archive"],
-  battery: ["action.battery.manage"],
-  labor: ["action.labor.adjust", "action.labor.archive", "action.labor.settings", "action.labor.groups"],
-  alerts: ["action.alerts.manage"],
-  sources: ["action.scan", "action.dealers.manage"],
-  dashboard: ["action.dashboard.edit", "action.dashboard.publish"],
-  admin: ["action.users.manage", "action.users.resetpwd"],
-  audit: ["action.audit.view"],
-};
+const WIDGET_CODES = [
+  "widget.kpi",
+  "widget.bar",
+  "widget.line",
+  "widget.pie",
+  "widget.funnel",
+  "widget.table",
+  "widget.detail",
+  "widget.alert",
+  "widget.progress",
+  "widget.text",
+];
+
+interface MatrixSectionDef {
+  name: string;
+  rows: { key: string; title: string; page?: string; actions?: string[] }[];
+}
+
+/** 权限业务分类：每个权限点只出现一次；后端新增未登记权限点时落到末尾「未分类」。 */
+const MATRIX_SECTIONS: MatrixSectionDef[] = [
+  {
+    name: "总览与分析",
+    rows: [
+      { key: "overview", title: "今日总览", page: "page.overview" },
+      { key: "volume", title: "单量分析", page: "page.volume" },
+      {
+        key: "metrics",
+        title: "指标监控",
+        page: "page.metrics",
+        actions: [
+          "action.metrics.pms_upload",
+          "action.metrics.newpart_import",
+          "action.metrics.dealer_map",
+        ],
+      },
+    ],
+  },
+  {
+    name: "分仓调拨计划",
+    rows: [
+      {
+        key: "plan",
+        title: "分仓调拨计划",
+        page: "page.plan",
+        actions: [
+          "action.plan.upload",
+          "action.plan.run",
+          "action.plan.override",
+          "action.plan.params",
+          "action.plan.no_transfer",
+        ],
+      },
+    ],
+  },
+  {
+    name: "作业登记",
+    rows: [
+      {
+        key: "labor",
+        title: "人工作业量",
+        page: "page.labor",
+        actions: [
+          "action.labor.adjust",
+          "action.labor.remark",
+          "action.labor.archive",
+          "action.labor.settings",
+          "action.labor.groups",
+        ],
+      },
+      {
+        key: "orders",
+        title: "订单组登记",
+        page: "page.orders",
+        actions: ["action.orders.override", "action.orders.archive"],
+      },
+      {
+        key: "battery",
+        title: "动力电池登记",
+        page: "page.battery",
+        actions: ["action.battery.manage"],
+      },
+      {
+        key: "waves",
+        title: "波次登记",
+        page: "page.waves",
+        actions: ["action.waves.create", "action.waves.update", "action.waves.delete"],
+      },
+      {
+        key: "alerts",
+        title: "预警中心",
+        page: "page.alerts",
+        actions: ["action.alerts.manage"],
+      },
+    ],
+  },
+  {
+    name: "数据与主数据",
+    rows: [
+      {
+        key: "sources",
+        title: "数据源与主数据",
+        page: "page.sources",
+        actions: ["action.scan", "action.parts.import", "action.dealers.manage"],
+      },
+      { key: "outbound", title: "出库归档", page: "page.outbound" },
+    ],
+  },
+  {
+    name: "看板与大屏",
+    rows: [
+      {
+        key: "dashboard",
+        title: "自定义看板",
+        page: "page.dashboard",
+        actions: ["action.dashboard.edit", "action.dashboard.publish"],
+      },
+      {
+        key: "screen",
+        title: "大屏模式",
+        page: "page.screen",
+        actions: ["action.screen.config"],
+      },
+      { key: "widgets", title: "看板图表组件", actions: WIDGET_CODES },
+    ],
+  },
+  {
+    name: "组织与权限",
+    rows: [
+      {
+        key: "users",
+        title: "用户、组织与仓库",
+        page: "page.users",
+        actions: ["action.users.manage", "action.users.resetpwd"],
+      },
+      {
+        key: "audit",
+        title: "审计日志",
+        page: "page.audit",
+        actions: ["action.audit.view"],
+      },
+    ],
+  },
+  {
+    name: "通用与字段",
+    rows: [
+      { key: "export", title: "导出与打印", actions: ["action.export"] },
+      { key: "amount", title: "金额可见性", actions: ["field.amount"] },
+    ],
+  },
+];
 
 interface MatrixRow {
   key: string;
@@ -183,63 +342,47 @@ interface MatrixSection {
 function matrixSections(perms: PermDef[]): MatrixSection[] {
   const byCode = new Map(perms.map((perm) => [perm.code, perm]));
   const used = new Set<string>();
-  const take = (codes: string[]) => codes.filter((code) => byCode.has(code));
-  const sections: MatrixSection[] = navGroups(PAGES).map((group) => ({
-    name: group.name,
-    rows: group.pages.map((page) => {
-      const codes = PAGE_ACTIONS[page.key] || [];
-      used.add(page.perm);
-      codes.forEach((code) => used.add(code));
+  const take = (codes: string[] = []) =>
+    codes
+      .map((code) => byCode.get(code))
+      .filter((perm): perm is PermDef => {
+        if (!perm) return false;
+        used.add(perm.code);
+        return true;
+      });
+  const sections: MatrixSection[] = MATRIX_SECTIONS.map((section) => ({
+    name: section.name,
+    rows: section.rows.map((row) => {
+      const page = row.page ? byCode.get(row.page) : undefined;
+      if (page) used.add(page.code);
       return {
-        key: page.key,
-        title: page.title,
-        page: byCode.get(page.perm),
-        actions: take(codes).map((code) => byCode.get(code)!),
+        key: row.key,
+        title: row.title,
+        page,
+        actions: take(row.actions),
       };
     }),
   }));
-
-  used.add("page.screen");
-  used.add("action.screen.config");
-  used.add("action.export");
-  sections.push({
-    name: "大屏与通用",
-    rows: [
-      { key: "screen", title: "大屏模式", page: byCode.get("page.screen"), actions: take(["action.screen.config"]).map((code) => byCode.get(code)!) },
-      { key: "general", title: "通用动作", actions: take(["action.export"]).map((code) => byCode.get(code)!) },
-    ],
-  });
-
-  const widgets = perms.filter((perm) => perm.group === "组件" && !used.has(perm.code));
-  if (widgets.length) {
-    sections.push({ name: "看板组件", rows: [{ key: "widgets", title: "图表组件", actions: widgets }] });
-  }
-  const fields = perms.filter((perm) => (perm.group === "字段" || perm.group === "数据") && !used.has(perm.code));
-  if (fields.length) {
-    sections.push({ name: "字段与数据", rows: [{ key: "fields", title: "字段与数据权限", actions: fields }] });
-  }
-  const rest = perms.filter(
-    (perm) => (perm.group === "页面" || perm.group === "动作") && !used.has(perm.code),
-  );
+  const rest = perms.filter((perm) => !used.has(perm.code));
   if (rest.length) {
     sections.push({
-      name: "其他权限",
+      name: "未分类",
       rows: rest.map((perm) => ({
         key: perm.code,
         title: perm.title,
         page: perm.group === "页面" ? perm : undefined,
-        actions: perm.group === "动作" ? [perm] : [],
+        actions: perm.group === "页面" ? [] : [perm],
       })),
     });
   }
   return sections;
 }
-
 function PermChip({
   perm,
   label,
   value,
   groupEffect,
+  groupMode,
   onChange,
 }: {
   perm: PermDef;
@@ -247,6 +390,8 @@ function PermChip({
   value: PermValue;
   /** 选中用户组对该权限的合并结果（""=组未授予）；仅在用户弹窗传入。 */
   groupEffect?: PermValue;
+  /** 组权限上下文：未配置显示「未设置」，而不是「继承」。 */
+  groupMode?: boolean;
   onChange: (code: string, next: PermValue) => void;
 }) {
   const source =
@@ -274,7 +419,7 @@ function PermChip({
         value={value}
         onChange={(event) => onChange(perm.code, event.target.value as PermValue)}
       >
-        <option value="">继承</option>
+        <option value="">{groupMode ? "未设置" : "继承"}</option>
         <option value="allow">允许</option>
         <option value="deny">拒绝</option>
       </select>
@@ -287,14 +432,47 @@ function PermMatrix({
   perms,
   value,
   groupEffects,
+  groupMode,
+  query,
+  onlyChanged,
   onChange,
 }: {
   perms: PermDef[];
   value: Record<string, PermValue>;
   groupEffects?: Record<string, PermValue>;
+  groupMode?: boolean;
+  query?: string;
+  onlyChanged?: boolean;
   onChange: (code: string, next: PermValue) => void;
 }) {
-  const sections = matrixSections(perms);
+  const lower = (query || "").trim().toLowerCase();
+  const filtering = Boolean(lower || onlyChanged);
+  const matches = (perm: PermDef) => {
+    if (onlyChanged && !(value[perm.code] || "")) return false;
+    if (!lower) return true;
+    return (
+      perm.code.toLowerCase().includes(lower) ||
+      perm.title.toLowerCase().includes(lower) ||
+      (perm.description || "").toLowerCase().includes(lower)
+    );
+  };
+  const sections = matrixSections(perms)
+    .map((section) => ({
+      ...section,
+      rows: section.rows
+        .map((row) => {
+          if (!filtering) return row;
+          const page = row.page && matches(row.page) ? row.page : undefined;
+          const actions = row.actions.filter(matches);
+          if (!page && actions.length === 0) return null;
+          return { ...row, page, actions };
+        })
+        .filter(Boolean) as MatrixRow[],
+    }))
+    .filter((section) => section.rows.length > 0);
+  if (!sections.length) {
+    return <div className="small muted" style={{ padding: "12px 4px" }}>没有匹配的权限点</div>;
+  }
   return (
     <>
       {sections.map((section) => (
@@ -310,6 +488,7 @@ function PermMatrix({
                     label="页面"
                     value={value[row.page.code] || ""}
                     groupEffect={groupEffects?.[row.page.code] || ""}
+                    groupMode={groupMode}
                     onChange={onChange}
                   />
                 )}
@@ -319,6 +498,7 @@ function PermMatrix({
                     perm={perm}
                     value={value[perm.code] || ""}
                     groupEffect={groupEffects?.[perm.code] || ""}
+                    groupMode={groupMode}
                     onChange={onChange}
                   />
                 ))}
@@ -329,6 +509,57 @@ function PermMatrix({
         </div>
       ))}
     </>
+  );
+}
+
+function PermMatrixTools({
+  query,
+  setQuery,
+  onlyChanged,
+  setOnlyChanged,
+}: {
+  query: string;
+  setQuery: (value: string) => void;
+  onlyChanged: boolean;
+  setOnlyChanged: (value: boolean) => void;
+}) {
+  return (
+    <div className="toolbar" style={{ marginBottom: 8, gap: 8 }}>
+      <input
+        className="input"
+        style={{ height: 30, maxWidth: 260 }}
+        placeholder="搜索权限点（名称/编码/说明）"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+      />
+      <label className="check small">
+        <input
+          type="checkbox"
+          checked={onlyChanged}
+          onChange={(event) => setOnlyChanged(event.target.checked)}
+        />
+        仅看已修改
+      </label>
+    </div>
+  );
+}
+
+function FormError({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <div
+      className="small"
+      style={{
+        marginBottom: 10,
+        padding: "8px 10px",
+        borderRadius: 6,
+        background: "#fff1f0",
+        border: "1px solid #ffa39e",
+        color: "#a8071a",
+      }}
+    >
+      {message}
+    </div>
   );
 }
 
@@ -353,9 +584,10 @@ function UserModal({
 }) {
   const toast = useApp((state) => state.toast);
   const isNew = !user;
+  const initialPasswordRef = useRef(randomPassword());
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState(user?.display_name || "");
-  const [password, setPassword] = useState(() => randomPassword());
+  const [password, setPassword] = useState(initialPasswordRef.current);
   const [role, setRole] = useState("viewer");
   const [status, setStatus] = useState(user && user.status !== "active" ? "disabled" : "active");
   const [branchId, setBranchId] = useState(user?.branch_id ? String(user.branch_id) : "");
@@ -364,19 +596,55 @@ function UserModal({
     permState(perms, user ? user.allow : presets.viewer || [], user ? user.deny : []),
   );
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [created, setCreated] = useState<{ username: string; password: string } | null>(null);
+  const [permFilter, setPermFilter] = useState("");
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const viaGroup = groupPermState(groups, groupIds);
   const direct = collectPerms(permValues);
   const effective = effectivePermCodes(permValues, viaGroup);
   const groupAllowCount = Object.values(viaGroup).filter((value) => value === "allow").length;
   const groupDenyCount = Object.values(viaGroup).filter((value) => value === "deny").length;
   const hasDirect = direct.allow.length > 0 || direct.deny.length > 0;
+  const singleGroup = groupIds.length === 1 ? groups.find((group) => group.id === groupIds[0]) : undefined;
+  const initialRef = useRef<string | null>(null);
+  const currentFingerprint = JSON.stringify({
+    username, displayName, password, role, status, branchId, groupIds, permValues,
+  });
+  if (initialRef.current === null) initialRef.current = currentFingerprint;
+  const dirty = !created && currentFingerprint !== initialRef.current;
 
   const changeRole = (next: string) => {
     setRole(next);
     setPermValues(permState(perms, presets[next] || [], []));
   };
 
+  const copyText = async (text: string, okText: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okText, "ok");
+    } catch {
+      toast("复制失败，请手动选择复制", "err");
+    }
+  };
+
   const save = async () => {
+    setError("");
+    if (!isNew && !displayName.trim()) {
+      setError("显示名称不能为空");
+      return;
+    }
+    if (isNew) {
+      if (!/^[A-Za-z0-9_.-]{3,32}$/.test(username.trim())) {
+        setError("账号需为 3-32 位字母、数字、下划线、点或横线");
+        return;
+      }
+      if (!password) {
+        setError("初始密码不能为空");
+        return;
+      }
+    }
     setBusy(true);
     const { allow, deny } = collectPerms(permValues);
     const nextBranchId = branchId ? Number(branchId) : null;
@@ -390,17 +658,14 @@ function UserModal({
             groups: groupIds,
             allow,
             deny,
+            branch_id: nextBranchId,
           },
         });
-        if (nextBranchId !== (user.branch_id ?? null)) {
-          await api(`/api/users/${user.id}/branch`, {
-            method: "PUT",
-            body: { branch_id: nextBranchId },
-          });
-        }
         toast("已保存", "ok");
+        onSaved();
+        onClose();
       } else {
-        const created = await api<{ ok: boolean; id: number }>("/api/users", {
+        await api<{ ok: boolean; id: number }>("/api/users", {
           method: "POST",
           body: {
             username: username.trim(),
@@ -410,138 +675,205 @@ function UserModal({
             groups: groupIds,
             allow,
             deny,
+            branch_id: nextBranchId,
           },
         });
-        if (created.id) {
-          await api(`/api/users/${created.id}/branch`, {
-            method: "PUT",
-            body: { branch_id: nextBranchId },
-          });
-        }
-        toast("用户已创建", "ok");
+        onSaved();
+        setCreated({ username: username.trim(), password });
       }
-      onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
+    } catch (err) {
+      const message = (err as Error).message;
+      setError(message);
+      toast(message, "err");
+    } finally {
       setBusy(false);
     }
   };
 
+  if (created) {
+    return (
+      <Modal
+        title="用户已创建"
+        onClose={onClose}
+        footer={
+          <>
+            <button
+              className="btn"
+              onClick={() => void copyText(`账号：${created.username}\n初始密码：${created.password}`, "账号与临时密码已复制")}
+            >
+              复制账号与密码
+            </button>
+            <button className="btn btn-primary" onClick={onClose}>完成</button>
+          </>
+        }
+      >
+        <div className="small" style={{ marginBottom: 10 }}>
+          用户已创建。临时密码只显示这一次，请立即交给使用者并提醒首次登录后修改密码。
+        </div>
+        <div className="form-grid">
+          <label>
+            账号
+            <input className="input" readOnly value={created.username} />
+          </label>
+          <label>
+            临时密码
+            <input className="input mono" readOnly value={created.password} onFocus={(event) => event.target.select()} />
+          </label>
+        </div>
+        <div className="small muted" style={{ marginTop: 8 }}>
+          下次登录会被强制修改密码。
+        </div>
+      </Modal>
+    );
+  }
+
   return (
-    <Modal
-      title={user ? `编辑用户 — ${user.display_name}` : "新建用户"}
-      wide
-      onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy} onClick={save}>{isNew ? "创建" : "保存"}</button>
-        </>
-      }
-    >
-      {isNew ? (
-        <>
-          <div className="grid cols-2">
-            <div className="field">
-              <label>账号</label>
-              <input className="input" value={username} onChange={(event) => setUsername(event.target.value)} />
+    <>
+      <Modal
+        title={user ? `编辑用户 — ${user.display_name}` : "新建用户"}
+        wide
+        dirty={dirty}
+        onClose={onClose}
+        footer={
+          <>
+            <button className="btn" onClick={onClose}>取消</button>
+            <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+              {busy ? (isNew ? "创建中…" : "保存中…") : (isNew ? "创建" : "保存")}
+            </button>
+          </>
+        }
+      >
+        <FormError message={error} />
+        {isNew ? (
+          <>
+            <div className="grid cols-2">
+              <div className="field">
+                <label>账号</label>
+                <input className="input" value={username} placeholder="3-32 位字母数字下划线" onChange={(event) => setUsername(event.target.value)} />
+              </div>
+              <div className="field">
+                <label>显示名称</label>
+                <input className="input" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+              </div>
             </div>
+            <div className="grid cols-2">
+              <div className="field">
+                <label>初始密码</label>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input className="input mono" value={password} onChange={(event) => setPassword(event.target.value)} />
+                  <button type="button" className="btn btn-sm" onClick={() => setPassword(randomPassword())}>重新生成</button>
+                  <button type="button" className="btn btn-sm" onClick={() => void copyText(password, "初始密码已复制")}>复制</button>
+                </div>
+              </div>
+              <div className="field">
+                <label>初始角色</label>
+                <select className="select" value={role} onChange={(event) => changeRole(event.target.value)}>
+                  {Object.entries(roles).map(([key, title]) => (
+                    <option key={key} value={key}>{title}</option>
+                  ))}
+                </select>
+                <div className="small muted">切换角色会按预设重置下方权限，可再逐项调整。</div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="grid cols-2">
             <div className="field">
               <label>显示名称</label>
               <input className="input" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
             </div>
-          </div>
-          <div className="grid cols-2">
             <div className="field">
-              <label>初始密码</label>
-              <input className="input" value={password} onChange={(event) => setPassword(event.target.value)} />
-            </div>
-            <div className="field">
-              <label>初始角色</label>
-              <select className="select" value={role} onChange={(event) => changeRole(event.target.value)}>
-                {Object.entries(roles).map(([key, title]) => (
-                  <option key={key} value={key}>{title}</option>
-                ))}
+              <label>状态</label>
+              <select className="select" value={status} onChange={(event) => setStatus(event.target.value)}>
+                <option value="active">启用</option>
+                <option value="disabled">停用</option>
               </select>
-              <div className="small muted">切换角色会按预设重置下方权限，可再逐项调整。</div>
             </div>
           </div>
-        </>
-      ) : (
-        <div className="grid cols-2">
-          <div className="field">
-            <label>显示名称</label>
-            <input className="input" value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+        )}
+        <div className="field">
+          <label>所属分公司</label>
+          <select className="select" value={branchId} onChange={(event) => setBranchId(event.target.value)}>
+            <option value="">未分配</option>
+            {branches.map((branch) => (
+              <option key={branch.id} value={branch.id}>{branch.name}</option>
+            ))}
+          </select>
+          <div className="small muted">决定该账号可见的仓库数据范围；不影响页面与功能权限。</div>
+        </div>
+        <div className="field">
+          <label>所属用户组</label>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+            {groups.length ? groups.map((group) => (
+              <label key={group.id} className="check">
+                <input
+                  type="checkbox"
+                  checked={groupIds.includes(group.id)}
+                  onChange={(event) =>
+                    setGroupIds((prev) =>
+                      event.target.checked ? [...prev, group.id] : prev.filter((id) => id !== group.id),
+                    )
+                  }
+                />
+                {group.name}
+              </label>
+            )) : <span className="muted small">还没有用户组</span>}
           </div>
-          <div className="field">
-            <label>状态</label>
-            <select className="select" value={status} onChange={(event) => setStatus(event.target.value)}>
-              <option value="active">启用</option>
-              <option value="disabled">停用</option>
-            </select>
+        </div>
+        <div className="field">
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <label style={{ margin: 0 }}>权限点（逐项：继承 / 允许 / 拒绝）</label>
+            <span className="small muted" title="最终生效 =（组允许 ∪ 直接允许）−（组拒绝 ∪ 直接拒绝），拒绝优先">
+              最终生效 {effective.size} · 组授予 {groupAllowCount} · 组拒绝 {groupDenyCount} · 直接允许 {direct.allow.length} · 直接拒绝 {direct.deny.length}
+            </span>
+            <button
+              className="btn btn-sm"
+              disabled={!groupIds.length || !hasDirect}
+              title={groupIds.length ? "清除用户直接权限，之后完全跟随所属用户组" : "先选择所属用户组"}
+              onClick={() => setConfirmClear(true)}
+            >
+              全部改为继承
+            </button>
           </div>
-        </div>
-      )}
-      <div className="field">
-        <label>所属分公司</label>
-        <select className="select" value={branchId} onChange={(event) => setBranchId(event.target.value)}>
-          <option value="">未分配</option>
-          {branches.map((branch) => (
-            <option key={branch.id} value={branch.id}>{branch.name}</option>
-          ))}
-        </select>
-        <div className="small muted">决定该账号可见的仓库数据范围；不影响页面与功能权限。</div>
-      </div>
-      <div className="field">
-        <label>所属用户组</label>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          {groups.length ? groups.map((group) => (
-            <label key={group.id} className="check">
-              <input
-                type="checkbox"
-                checked={groupIds.includes(group.id)}
-                onChange={(event) =>
-                  setGroupIds((prev) =>
-                    event.target.checked ? [...prev, group.id] : prev.filter((id) => id !== group.id),
-                  )
-                }
-              />
-              {group.name}
-            </label>
-          )) : <span className="muted small">还没有用户组</span>}
-        </div>
-      </div>
-      <div className="field">
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <label style={{ margin: 0 }}>权限点（逐项：继承 / 允许 / 拒绝）</label>
-          <span className="small muted" title="最终生效 =（组允许 ∪ 直接允许）−（组拒绝 ∪ 直接拒绝），拒绝优先">
-            最终生效 {effective.size} · 组授予 {groupAllowCount} · 组拒绝 {groupDenyCount} · 直接允许 {direct.allow.length} · 直接拒绝 {direct.deny.length}
-          </span>
-          <button
-            className="btn btn-sm"
-            disabled={!groupIds.length || !hasDirect}
-            title={groupIds.length ? "清除用户直接权限，之后完全跟随所属用户组" : "先选择所属用户组"}
-            onClick={() => {
-              if (!window.confirm("清除该用户的全部直接权限？之后权限只来自所属用户组，未授予项即为无权限。")) return;
-              setPermValues({});
-            }}
-          >
-            全部改为继承
-          </button>
-        </div>
-        <div className="small muted" style={{ marginTop: 4 }}>
-          「继承」表示不单独配置，最终权限取决于所属用户组；角色预设会写成用户的直接权限，可点「全部改为继承」改回完全跟随用户组。
-        </div>
-        <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid #e6e9ef", borderRadius: 8, padding: 10, marginTop: 6 }}>
-          <PermMatrix
-            perms={perms}
-            value={permValues}
-            groupEffects={viaGroup}
-            onChange={(code, next) => setPermValues((prev) => ({ ...prev, [code]: next }))}
+          <div className="small muted" style={{ marginTop: 4 }}>
+            「继承」表示不单独配置，最终权限取决于所属用户组；角色预设会写成用户的直接权限，可点「全部改为继承」改回完全跟随用户组。
+          </div>
+          <div className="small muted" style={{ marginTop: 4 }}>
+            最终生效 {effective.size} 项{effective.size ? `：${[...effective].slice(0, 12).join("、")}${effective.size > 12 ? "…" : ""}` : "（无页面/动作权限）"}
+            {singleGroup ? `；当前仅属于用户组「${singleGroup.name}」` : groupIds.length > 1 ? `；属于 ${groupIds.length} 个用户组` : ""}
+          </div>
+          <PermMatrixTools
+            query={permFilter}
+            setQuery={setPermFilter}
+            onlyChanged={onlyChanged}
+            setOnlyChanged={setOnlyChanged}
           />
+          <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid #e6e9ef", borderRadius: 8, padding: 10 }}>
+            <PermMatrix
+              perms={perms}
+              value={permValues}
+              groupEffects={viaGroup}
+              query={permFilter}
+              onlyChanged={onlyChanged}
+              onChange={(code, next) => setPermValues((prev) => ({ ...prev, [code]: next }))}
+            />
+          </div>
         </div>
-      </div>
-    </Modal>
+      </Modal>
+      {confirmClear && (
+        <ConfirmDialog
+          title="清除该用户的全部直接权限？"
+          impact="清除后权限只来自所属用户组；未授予项即为无权限。"
+          danger
+          confirmLabel="全部改为继承"
+          onCancel={() => setConfirmClear(false)}
+          onConfirm={() => {
+            setPermValues({});
+            setConfirmClear(false);
+          }}
+        />
+      )}
+    </>
   );
 }
 
@@ -555,35 +887,93 @@ function ResetPasswordModal({
   onSaved: () => void;
 }) {
   const toast = useApp((state) => state.toast);
-  const [password, setPassword] = useState(() => randomPassword());
+  const initialPasswordRef = useRef(randomPassword());
+  const [password, setPassword] = useState(initialPasswordRef.current);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+  const dirty = !result && password !== initialPasswordRef.current;
+
+  const copyText = async (text: string, okText: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okText, "ok");
+    } catch {
+      toast("复制失败，请手动选择复制", "err");
+    }
+  };
 
   const reset = async () => {
+    setError("");
+    if (!password) {
+      setError("临时密码不能为空");
+      return;
+    }
     setBusy(true);
     try {
-      await api(`/api/users/${user.id}/reset`, { method: "POST", body: { password } });
+      const res = await api<{ ok: boolean; temp_password?: string }>(`/api/users/${user.id}/reset`, {
+        method: "POST",
+        body: { password },
+      });
+      setResult(res.temp_password || password);
       toast("密码已重置", "ok");
       onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
+    } catch (err) {
+      const message = (err as Error).message;
+      setError(message);
+      toast(message, "err");
+    } finally {
       setBusy(false);
     }
   };
 
+  if (result) {
+    return (
+      <Modal
+        title={`密码已重置 — ${user.display_name}`}
+        onClose={onClose}
+        footer={
+          <>
+            <button className="btn" onClick={() => void copyText(`账号：${user.username}\n临时密码：${result}`, "账号与临时密码已复制")}>
+              复制账号与密码
+            </button>
+            <button className="btn btn-primary" onClick={onClose}>完成</button>
+          </>
+        }
+      >
+        <div className="small" style={{ marginBottom: 10 }}>
+          临时密码只显示这一次；用户下次登录会被强制修改密码。
+        </div>
+        <div className="form-grid">
+          <label>账号<input className="input" readOnly value={user.username} /></label>
+          <label>临时密码<input className="input mono" readOnly value={result} onFocus={(event) => event.target.select()} /></label>
+        </div>
+      </Modal>
+    );
+  }
+
   return (
     <Modal
       title={`重置密码 — ${user.display_name}`}
+      dirty={dirty}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy} onClick={reset}>重置</button>
+          <button className="btn btn-primary" disabled={busy} onClick={() => void reset()}>
+            {busy ? "重置中…" : "重置"}
+          </button>
         </>
       }
     >
+      <FormError message={error} />
       <div className="field">
         <label>临时密码</label>
-        <input className="input" value={password} onChange={(event) => setPassword(event.target.value)} />
+        <div style={{ display: "flex", gap: 6 }}>
+          <input className="input mono" value={password} onChange={(event) => setPassword(event.target.value)} />
+          <button type="button" className="btn btn-sm" onClick={() => setPassword(randomPassword())}>重新生成</button>
+          <button type="button" className="btn btn-sm" onClick={() => void copyText(password, "临时密码已复制")}>复制</button>
+        </div>
       </div>
       <div className="small muted">用户下次登录会被强制修改密码。</div>
     </Modal>
@@ -598,7 +988,7 @@ function GroupModal({
   onSaved,
 }: {
   group: GroupRow | null;
-  users: UserRow[];
+  users: GroupMemberOption[];
   perms: PermDef[];
   onClose: () => void;
   onSaved: () => void;
@@ -612,8 +1002,27 @@ function GroupModal({
     permState(perms, group ? group.allow : [], group ? group.deny : []),
   );
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [memberSearch, setMemberSearch] = useState("");
+  const [permFilter, setPermFilter] = useState("");
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const initialRef = useRef<string | null>(null);
+  const currentFingerprint = JSON.stringify({ name, description, members, permValues });
+  if (initialRef.current === null) initialRef.current = currentFingerprint;
+  const dirty = currentFingerprint !== initialRef.current;
+  const memberLower = memberSearch.trim().toLowerCase();
+  const filteredUsers = memberLower
+    ? users.filter((user) =>
+        (user.display_name || "").toLowerCase().includes(memberLower) ||
+        (user.username || "").toLowerCase().includes(memberLower))
+    : users;
 
   const save = async () => {
+    setError("");
+    if (!name.trim()) {
+      setError("组名不能为空");
+      return;
+    }
     setBusy(true);
     const { allow, deny } = collectPerms(permValues);
     const payload = {
@@ -627,15 +1036,15 @@ function GroupModal({
       if (group) {
         await api(`/api/groups/${group.id}`, { method: "PUT", body: payload });
       } else {
-        const created = await api<{ id: number }>("/api/groups", { method: "POST", body: payload });
-        if (created.id) {
-          await api(`/api/groups/${created.id}`, { method: "PUT", body: payload });
-        }
+        await api("/api/groups", { method: "POST", body: payload });
       }
       toast("已保存", "ok");
       onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
+    } catch (err) {
+      const message = (err as Error).message;
+      setError(message);
+      toast(message, "err");
+    } finally {
       setBusy(false);
     }
   };
@@ -644,14 +1053,18 @@ function GroupModal({
     <Modal
       title={group ? `编辑用户组 — ${group.name}` : "新建用户组"}
       wide
+      dirty={dirty}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy} onClick={save}>{isNew ? "创建" : "保存"}</button>
+          <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+            {busy ? (isNew ? "创建中…" : "保存中…") : (isNew ? "创建" : "保存")}
+          </button>
         </>
       }
     >
+      <FormError message={error} />
       <div className="grid cols-2">
         <div className="field">
           <label>组名</label>
@@ -663,9 +1076,16 @@ function GroupModal({
         </div>
       </div>
       <div className="field">
-        <label>成员</label>
+        <label>成员（已选 {members.length} 人）</label>
+        <input
+          className="input"
+          style={{ height: 30, maxWidth: 260, marginBottom: 8 }}
+          placeholder="搜索成员姓名或账号"
+          value={memberSearch}
+          onChange={(event) => setMemberSearch(event.target.value)}
+        />
         <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-          {users.map((user) => (
+          {filteredUsers.length ? filteredUsers.map((user) => (
             <label key={user.id} className="check">
               <input
                 type="checkbox"
@@ -676,17 +1096,26 @@ function GroupModal({
                   )
                 }
               />
-              {user.display_name}
+              {user.display_name}{user.username ? `（${user.username}）` : ""}
             </label>
-          ))}
+          )) : <span className="muted small">没有匹配的成员</span>}
         </div>
       </div>
       <div className="field">
         <label>权限点</label>
+        <PermMatrixTools
+          query={permFilter}
+          setQuery={setPermFilter}
+          onlyChanged={onlyChanged}
+          setOnlyChanged={setOnlyChanged}
+        />
         <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid #e6e9ef", borderRadius: 8, padding: 10 }}>
           <PermMatrix
             perms={perms}
             value={permValues}
+            groupMode
+            query={permFilter}
+            onlyChanged={onlyChanged}
             onChange={(code, next) => setPermValues((prev) => ({ ...prev, [code]: next }))}
           />
         </div>
@@ -711,16 +1140,27 @@ function GroupPermissionModal({
     permState(perms, group.allow, group.deny),
   );
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [permFilter, setPermFilter] = useState("");
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const initialRef = useRef<string | null>(null);
+  const currentFingerprint = JSON.stringify(permValues);
+  if (initialRef.current === null) initialRef.current = currentFingerprint;
+  const dirty = currentFingerprint !== initialRef.current;
 
   const save = async () => {
+    setError("");
     setBusy(true);
     try {
       const payload = collectPerms(permValues);
       await api(`/api/permissions/group/${group.id}`, { method: "PUT", body: payload });
       toast("权限已保存", "ok");
       onSaved();
-    } catch (error) {
-      toast((error as Error).message, "err");
+    } catch (err) {
+      const message = (err as Error).message;
+      setError(message);
+      toast(message, "err");
+    } finally {
       setBusy(false);
     }
   };
@@ -729,18 +1169,31 @@ function GroupPermissionModal({
     <Modal
       title={`配置权限 — ${group.name}`}
       wide
+      dirty={dirty}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={busy} onClick={save}>保存</button>
+          <button className="btn btn-primary" disabled={busy} onClick={() => void save()}>
+            {busy ? "保存中…" : "保存"}
+          </button>
         </>
       }
     >
+      <FormError message={error} />
+      <PermMatrixTools
+        query={permFilter}
+        setQuery={setPermFilter}
+        onlyChanged={onlyChanged}
+        setOnlyChanged={setOnlyChanged}
+      />
       <div style={{ maxHeight: "60vh", overflow: "auto" }}>
         <PermMatrix
           perms={perms}
           value={permValues}
+          groupMode
+          query={permFilter}
+          onlyChanged={onlyChanged}
           onChange={(code, next) => setPermValues((prev) => ({ ...prev, [code]: next }))}
         />
       </div>
@@ -770,6 +1223,7 @@ function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
+  const [error, setError] = useState("");
 
   const downloadTemplate = () => {
     saveTextFile(
@@ -784,13 +1238,14 @@ function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
       return;
     }
     setBusy(true);
+    setError("");
     try {
       const data = await api<ImportResult>("/api/users/import", { method: "POST", rawBody: file });
       setResult(data);
       onSaved();
       toast(`导入完成：成功 ${data.created.length}，失败 ${data.errors.length}`, "ok");
-    } catch (error) {
-      toast((error as Error).message, "err");
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -832,6 +1287,7 @@ function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
     <Modal
       title="导入用户"
       wide
+      dirty={Boolean(file) && !result && !busy}
       onClose={onClose}
       footer={
         result ? (
@@ -852,6 +1308,7 @@ function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
         )
       }
     >
+      <FormError message={error} />
       {!result ? (
         <>
           <div className="small muted" style={{ marginBottom: 12 }}>
@@ -870,6 +1327,7 @@ function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
               style={{ display: "none" }}
               onChange={(event) => {
                 setFile(event.target.files?.[0] || null);
+                setError("");
                 event.target.value = "";
               }}
             />
@@ -942,16 +1400,50 @@ function ImportUsersModal({ onClose, onSaved }: { onClose: () => void; onSaved: 
 
 export default function AdminPage() {
   const toast = useApp((state) => state.toast);
-  const [tab, setTab] = useState<TabKey>("users");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get("tab");
+  const tab: TabKey = TABS.some((item) => item.key === rawTab) ? (rawTab as TabKey) : "users";
+  const setTab = (key: TabKey) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", key);
+    setSearchParams(next, { replace: true });
+  };
   const [editingUser, setEditingUser] = useState<{ user: UserRow | null } | null>(null);
   const [resetUser, setResetUser] = useState<UserRow | null>(null);
   const [editingGroup, setEditingGroup] = useState<{ group: GroupRow | null } | null>(null);
   const [permGroup, setPermGroup] = useState<GroupRow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [deleteGroup, setDeleteGroup] = useState<GroupRow | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
+  const [userPage, setUserPage] = useState(1);
+  const [userPageSize, setUserPageSize] = useState(50);
+  const [userFilters, setUserFilters] = useState({
+    q: "",
+    status: "",
+    branch_id: searchParams.get("branch_id") || "",
+    group_id: searchParams.get("group_id") || "",
+    must_change: searchParams.get("must_change") === "1",
+  });
+  const [selectedUsers, setSelectedUsers] = useState<number[]>([]);
+  const [batchBranch, setBatchBranch] = useState("");
+  const [batchGroup, setBatchGroup] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
 
   const usersQuery = useQuery({
-    queryKey: ["admin", "users"],
-    queryFn: () => api<{ rows: UserRow[]; groups: GroupRow[]; branches: BranchOption[] }>("/api/users"),
+    queryKey: ["admin", "users", userPage, userPageSize, userFilters],
+    queryFn: () =>
+      api<UserListData>("/api/users", {
+        query: {
+          page: userPage,
+          page_size: userPageSize,
+          q: userFilters.q,
+          status: userFilters.status,
+          branch_id: userFilters.branch_id,
+          group_id: userFilters.group_id,
+          must_change: userFilters.must_change ? "1" : "",
+        },
+      }),
   });
   const groupsQuery = useQuery({
     queryKey: ["admin", "groups"],
@@ -965,6 +1457,26 @@ export default function AdminPage() {
   const perms = permsQuery.data?.permissions || [];
   const users = usersQuery.data?.rows || [];
   const groups = groupsQuery.data?.rows || [];
+  const allUsers = usersQuery.data?.all_users || [];
+  const branches = usersQuery.data?.branches || [];
+  const totalUsers = usersQuery.data?.total ?? users.length;
+  const totalPages = usersQuery.data?.pages ?? 1;
+  const allTotal = usersQuery.data?.all_total ?? users.length;
+  const allActive = usersQuery.data?.all_active ?? users.filter((item) => item.status === "active").length;
+  const allMustChange = usersQuery.data?.all_must_change ?? users.filter((item) => item.must_change_pwd).length;
+  const filtered = Boolean(
+    userFilters.q || userFilters.status || userFilters.branch_id || userFilters.group_id || userFilters.must_change,
+  );
+  const userNames = new Map(allUsers.map((item) => [item.id, item.display_name]));
+
+  const patchUserFilter = (patch: Partial<typeof userFilters>) => {
+    setUserFilters((prev) => ({ ...prev, ...patch }));
+    setUserPage(1);
+  };
+  const clearUserFilters = () => {
+    setUserFilters({ q: "", status: "", branch_id: "", group_id: "", must_change: false });
+    setUserPage(1);
+  };
 
   const refreshUsers = () => {
     void usersQuery.refetch();
@@ -979,28 +1491,75 @@ export default function AdminPage() {
   const refreshPermissions = () => {
     void permsQuery.refetch();
     void groupsQuery.refetch();
-    // 组权限一变，用户的“最终生效权限”也随之变化，必须同时刷新用户列表。
     void usersQuery.refetch();
   };
 
-  const removeGroup = async (group: GroupRow) => {
-    if (!window.confirm("删除后该组成员会失去通过本组获得的权限。确定？")) return;
+  const runBatch = async (action: string, extra: Record<string, unknown>) => {
+    if (!selectedUsers.length) return;
+    setBatchBusy(true);
     try {
-      await api(`/api/groups/${group.id}`, { method: "DELETE" });
+      const res = await api<{ ok: boolean; updated: number }>("/api/users/batch", {
+        method: "POST",
+        body: { ids: selectedUsers, action, ...extra },
+      });
+      toast(`已更新 ${res.updated} 个账号`, "ok");
+      setSelectedUsers([]);
+      refreshUsers();
+    } catch (error) {
+      toast((error as Error).message, "err");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const doRemoveGroup = async () => {
+    if (!deleteGroup) return;
+    setDeleteBusy(true);
+    try {
+      await api(`/api/groups/${deleteGroup.id}`, { method: "DELETE" });
       toast("已删除", "ok");
+      setDeleteGroup(null);
       refreshGroups();
     } catch (error) {
       toast((error as Error).message, "err");
+    } finally {
+      setDeleteBusy(false);
     }
   };
 
   const renderUsers = () => {
     if (usersQuery.isLoading || permsQuery.isLoading) return <Loading />;
-    if (usersQuery.error) return <Empty text={(usersQuery.error as Error).message} />;
-    if (permsQuery.error) return <Empty text={(permsQuery.error as Error).message} />;
+    if (usersQuery.error) {
+      return (
+        <Empty
+          text={(usersQuery.error as Error).message}
+          action={<button className="btn btn-sm" onClick={() => void usersQuery.refetch()}>重试</button>}
+        />
+      );
+    }
+    if (permsQuery.error) {
+      return (
+        <Empty
+          text={(permsQuery.error as Error).message}
+          action={<button className="btn btn-sm" onClick={() => void permsQuery.refetch()}>重试</button>}
+        />
+      );
+    }
+    const pageIds = users.map((user) => user.id);
+    const pageAllSelected = pageIds.length > 0 && pageIds.every((id) => selectedUsers.includes(id));
+    const toggleUser = (id: number) => {
+      setSelectedUsers((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    };
+    const togglePage = () => {
+      setSelectedUsers((prev) =>
+        pageAllSelected
+          ? prev.filter((id) => !pageIds.includes(id))
+          : Array.from(new Set([...prev, ...pageIds])),
+      );
+    };
     return (
       <Panel
-        title={`用户（${users.length}）`}
+        title={`用户（${allTotal}${filtered ? ` · 筛选 ${totalUsers}` : ""}）`}
         actions={
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn btn-sm" onClick={() => setImportOpen(true)}>导入用户</button>
@@ -1011,10 +1570,156 @@ export default function AdminPage() {
         }
         flush
       >
+        <div
+          style={{
+            padding: "10px 12px",
+            borderBottom: "1px solid var(--rule)",
+            display: "flex",
+            gap: 8,
+            flexWrap: "wrap",
+            alignItems: "center",
+          }}
+        >
+          <input
+            className="input"
+            style={{ height: 30, width: 190 }}
+            placeholder="搜索账号 / 姓名 / 用户组 / 分公司"
+            value={userFilters.q}
+            onChange={(event) => patchUserFilter({ q: event.target.value })}
+          />
+          <select
+            className="select"
+            style={{ height: 30, width: 110 }}
+            value={userFilters.status}
+            onChange={(event) => patchUserFilter({ status: event.target.value })}
+          >
+            <option value="">全部状态</option>
+            <option value="active">启用</option>
+            <option value="disabled">停用</option>
+          </select>
+          <select
+            className="select"
+            style={{ height: 30, width: 150 }}
+            value={userFilters.branch_id}
+            onChange={(event) => patchUserFilter({ branch_id: event.target.value })}
+          >
+            <option value="">全部分公司</option>
+            <option value="none">未分配</option>
+            {branches.map((branch) => (
+              <option key={branch.id} value={branch.id}>{branch.name}</option>
+            ))}
+          </select>
+          <select
+            className="select"
+            style={{ height: 30, width: 140 }}
+            value={userFilters.group_id}
+            onChange={(event) => patchUserFilter({ group_id: event.target.value })}
+          >
+            <option value="">全部用户组</option>
+            {groups.map((group) => (
+              <option key={group.id} value={group.id}>{group.name}</option>
+            ))}
+          </select>
+          <label className="check small">
+            <input
+              type="checkbox"
+              checked={userFilters.must_change}
+              onChange={(event) => patchUserFilter({ must_change: event.target.checked })}
+            />
+            仅待改密
+          </label>
+          {filtered && (
+            <button className="btn btn-sm btn-ghost" onClick={clearUserFilters}>清空筛选</button>
+          )}
+        </div>
+        {selectedUsers.length > 0 && (
+          <div
+            style={{
+              padding: "8px 12px",
+              borderBottom: "1px solid var(--rule)",
+              background: "#f7f9fc",
+              display: "flex",
+              gap: 8,
+              flexWrap: "wrap",
+              alignItems: "center",
+            }}
+          >
+            <span className="small"><b>已选 {selectedUsers.length} 人</b></span>
+            <select
+              className="select"
+              style={{ height: 30, width: 150 }}
+              value={batchBranch}
+              onChange={(event) => setBatchBranch(event.target.value)}
+            >
+              <option value="">选择分公司…</option>
+              <option value="none">清空为未分配</option>
+              {branches.map((branch) => (
+                <option key={branch.id} value={branch.id}>{branch.name}</option>
+              ))}
+            </select>
+            <button
+              className="btn btn-sm"
+              disabled={batchBusy || !batchBranch}
+              onClick={() => void runBatch("branch", {
+                branch_id: batchBranch === "none" ? null : Number(batchBranch),
+              })}
+            >
+              分配分公司
+            </button>
+            <select
+              className="select"
+              style={{ height: 30, width: 130 }}
+              value={batchGroup}
+              onChange={(event) => setBatchGroup(event.target.value)}
+            >
+              <option value="">选择用户组…</option>
+              {groups.map((group) => (
+                <option key={group.id} value={group.id}>{group.name}</option>
+              ))}
+            </select>
+            <button
+              className="btn btn-sm"
+              disabled={batchBusy || !batchGroup}
+              onClick={() => void runBatch("add_group", { group_id: Number(batchGroup) })}
+            >
+              加入组
+            </button>
+            <button
+              className="btn btn-sm"
+              disabled={batchBusy || !batchGroup}
+              onClick={() => void runBatch("remove_group", { group_id: Number(batchGroup) })}
+            >
+              移出组
+            </button>
+            <button
+              className="btn btn-sm"
+              disabled={batchBusy}
+              onClick={() => void runBatch("status", { status: "active" })}
+            >
+              批量启用
+            </button>
+            <button
+              className="btn btn-sm btn-danger"
+              disabled={batchBusy}
+              onClick={() => void runBatch("status", { status: "disabled" })}
+            >
+              批量停用
+            </button>
+            <button className="btn btn-sm btn-ghost" onClick={() => setSelectedUsers([])}>取消选择</button>
+          </div>
+        )}
         <div className="table-wrap">
           <table className="tbl">
             <thead>
               <tr>
+                <th style={{ width: 34 }}>
+                  <input
+                    type="checkbox"
+                    aria-label="选择当前页全部用户"
+                    checked={pageAllSelected}
+                    onChange={togglePage}
+                  />
+                </th>
                 <th>用户</th>
                 <th>用户组</th>
                 <th className="num">权限数</th>
@@ -1027,20 +1732,42 @@ export default function AdminPage() {
             <tbody>
               {users.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="empty-cell"><Empty text="暂无数据" /></td>
+                  <td colSpan={8} className="empty-cell">
+                    <Empty
+                      text={filtered ? "没有符合筛选条件的用户" : "还没有用户"}
+                      hint={filtered ? "可清空筛选或调整关键词" : "可以新建用户，或从 CSV/XLSX 批量导入"}
+                      action={filtered ? (
+                        <button className="btn btn-sm" onClick={clearUserFilters}>清空筛选</button>
+                      ) : (
+                        <>
+                          <button className="btn btn-sm" onClick={() => setImportOpen(true)}>导入用户</button>
+                          <button className="btn btn-sm btn-primary" onClick={() => setEditingUser({ user: null })}>新建用户</button>
+                        </>
+                      )}
+                    />
+                  </td>
                 </tr>
               )}
               {users.map((user) => (
                 <tr key={user.id}>
                   <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择用户 ${user.username}`}
+                      checked={selectedUsers.includes(user.id)}
+                      onChange={() => toggleUser(user.id)}
+                    />
+                  </td>
+                  <td>
                     <b>{user.display_name}</b>
                     <div className="small muted">{user.username}</div>
+                    {user.must_change_pwd && <Badge kind="warn">待改密</Badge>}
                   </td>
-                  <td>{user.branch_name || <span className="muted">未分配</span>}</td>
                   <td>
                     {(user.groups || []).map((group) => (
                       <span key={group.id}><Badge>{group.name}</Badge> </span>
                     ))}
+                    {!(user.groups || []).length && <span className="muted">—</span>}
                   </td>
                   <td
                     className="num"
@@ -1049,6 +1776,7 @@ export default function AdminPage() {
                     {(user.permissions || []).length}
                     <div className="small muted">组 {(user.group_allow || []).length} · 直接 {(user.allow || []).length}</div>
                   </td>
+                  <td>{user.branch_name || <span className="muted">未分配</span>}</td>
                   <td>
                     {user.status === "active" ? <Badge kind="ok">启用</Badge> : <Badge kind="danger">停用</Badge>}
                   </td>
@@ -1062,13 +1790,42 @@ export default function AdminPage() {
             </tbody>
           </table>
         </div>
+        <div className="pager">
+          <span>共 {num(totalUsers)} 人 · 第 {num(usersQuery.data?.page || 1)} / {num(totalPages)} 页</span>
+          <select
+            className="select"
+            style={{ height: 28, width: 92 }}
+            value={userPageSize}
+            onChange={(event) => {
+              setUserPageSize(Number(event.target.value));
+              setUserPage(1);
+            }}
+          >
+            {[20, 50, 100].map((value) => (
+              <option key={value} value={value}>每页 {value}</option>
+            ))}
+          </select>
+          <button className="btn btn-sm" disabled={userPage <= 1} onClick={() => setUserPage((prev) => Math.max(1, prev - 1))}>
+            上一页
+          </button>
+          <button className="btn btn-sm" disabled={userPage >= totalPages} onClick={() => setUserPage((prev) => prev + 1)}>
+            下一页
+          </button>
+        </div>
       </Panel>
     );
   };
 
   const renderGroups = () => {
     if (groupsQuery.isLoading || permsQuery.isLoading) return <Loading />;
-    if (groupsQuery.error) return <Empty text={(groupsQuery.error as Error).message} />;
+    if (groupsQuery.error) {
+      return (
+        <Empty
+          text={(groupsQuery.error as Error).message}
+          action={<button className="btn btn-sm" onClick={() => void groupsQuery.refetch()}>重试</button>}
+        />
+      );
+    }
     return (
       <Panel
         title={`用户组（${groups.length}）`}
@@ -1093,24 +1850,41 @@ export default function AdminPage() {
             <tbody>
               {groups.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="empty-cell"><Empty text="暂无数据" /></td>
+                  <td colSpan={5} className="empty-cell">
+                    <Empty
+                      text="还没有用户组"
+                      hint="用户组用于批量授予权限，可先创建一个如「订单登记员」"
+                      action={<button className="btn btn-sm btn-primary" onClick={() => setEditingGroup({ group: null })}>新建用户组</button>}
+                    />
+                  </td>
                 </tr>
               )}
-              {groups.map((group) => (
-                <tr key={group.id}>
-                  <td>
-                    <b>{group.name}</b>
-                    <div className="small muted">{group.description || ""}</div>
-                  </td>
-                  <td className="num">{(group.members || []).length}</td>
-                  <td className="num">{(group.allow || []).length}</td>
-                  <td className="num">{(group.deny || []).length}</td>
-                  <td className="nowrap">
-                    <button className="btn btn-sm btn-ghost" onClick={() => setEditingGroup({ group })}>编辑</button>
-                    <button className="btn btn-sm btn-danger" onClick={() => void removeGroup(group)}>删除</button>
-                  </td>
-                </tr>
-              ))}
+              {groups.map((group) => {
+                const members = group.members || [];
+                const names = members.slice(0, 4).map((id) => userNames.get(id) || `#${id}`);
+                return (
+                  <tr key={group.id}>
+                    <td>
+                      <b>{group.name}</b>
+                      <div className="small muted">{group.description || ""}</div>
+                    </td>
+                    <td className="num">
+                      {members.length}
+                      {members.length > 0 && (
+                        <div className="small muted" style={{ fontWeight: 400 }}>
+                          {names.join("、")}{members.length > 4 ? ` 等 ${members.length} 人` : ""}
+                        </div>
+                      )}
+                    </td>
+                    <td className="num">{(group.allow || []).length}</td>
+                    <td className="num">{(group.deny || []).length}</td>
+                    <td className="nowrap">
+                      <button className="btn btn-sm btn-ghost" onClick={() => setEditingGroup({ group })}>编辑</button>
+                      <button className="btn btn-sm btn-danger" onClick={() => setDeleteGroup(group)}>删除</button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1120,13 +1894,27 @@ export default function AdminPage() {
 
   const renderPermissions = () => {
     if (groupsQuery.isLoading || permsQuery.isLoading) return <Loading />;
-    if (groupsQuery.error) return <Empty text={(groupsQuery.error as Error).message} />;
-    if (permsQuery.error) return <Empty text={(permsQuery.error as Error).message} />;
+    if (groupsQuery.error) {
+      return (
+        <Empty
+          text={(groupsQuery.error as Error).message}
+          action={<button className="btn btn-sm" onClick={() => void groupsQuery.refetch()}>重试</button>}
+        />
+      );
+    }
+    if (permsQuery.error) {
+      return (
+        <Empty
+          text={(permsQuery.error as Error).message}
+          action={<button className="btn btn-sm" onClick={() => void permsQuery.refetch()}>重试</button>}
+        />
+      );
+    }
     return (
       <>
         <Panel
           title="按用户组授权"
-          sub={`权限点共 ${perms.length} 项，可逐项设置为允许/拒绝/继承`}
+          sub={`权限点共 ${perms.length} 项，可逐项设置为允许/拒绝/未设置`}
           flush
         >
           <div className="table-wrap">
@@ -1162,14 +1950,14 @@ export default function AdminPage() {
           </div>
         </Panel>
         <div style={{ marginTop: 14 }}>
-          <Panel title="按导航功能查看权限点" flush>
+          <Panel title="按权限分类查看权限点" flush>
             <div className="table-wrap">
               <table className="tbl">
                 <thead>
                   <tr>
-                    <th>功能</th>
+                    <th>功能 / 模块</th>
                     <th>页面权限</th>
-                    <th>动作与其他权限</th>
+                    <th>动作权限</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1212,8 +2000,8 @@ export default function AdminPage() {
 
       {(permsQuery.data || usersQuery.data || groupsQuery.data) && (
         <KpiBand cols={3}>
-          <Kpi label="用户" value={num(users.length)} unit="个"
-            sub={`启用 ${num(users.filter((item) => item.status === "active").length)} · 待改密 ${num(users.filter((item) => item.must_change_pwd).length)}`} />
+          <Kpi label="用户" value={num(allTotal)} unit="个"
+            sub={`启用 ${num(allActive)} · 待改密 ${num(allMustChange)}`} />
           <Kpi label="用户组" value={num(groups.length)} unit="个"
             sub={groups.map((item) => item.name).join(" / ") || "—"} />
           <Kpi label="权限项" value={num(perms.length)} unit="项"
@@ -1228,32 +2016,26 @@ export default function AdminPage() {
       {editingUser && (
         <UserModal
           user={editingUser.user}
-          branches={usersQuery.data?.branches || []}
-          groups={usersQuery.data?.groups || []}
+          branches={branches}
+          groups={usersQuery.data?.groups || groups}
           perms={perms}
           presets={permsQuery.data?.presets || {}}
           roles={permsQuery.data?.roles || {}}
           onClose={() => setEditingUser(null)}
-          onSaved={() => {
-            setEditingUser(null);
-            refreshUsers();
-          }}
+          onSaved={refreshUsers}
         />
       )}
       {resetUser && (
         <ResetPasswordModal
           user={resetUser}
           onClose={() => setResetUser(null)}
-          onSaved={() => {
-            setResetUser(null);
-            void usersQuery.refetch();
-          }}
+          onSaved={() => void usersQuery.refetch()}
         />
       )}
       {editingGroup && (
         <GroupModal
           group={editingGroup.group}
-          users={users}
+          users={allUsers}
           perms={perms}
           onClose={() => setEditingGroup(null)}
           onSaved={() => {
@@ -1277,6 +2059,17 @@ export default function AdminPage() {
         <ImportUsersModal
           onClose={() => setImportOpen(false)}
           onSaved={refreshUsers}
+        />
+      )}
+      {deleteGroup && (
+        <ConfirmDialog
+          title="删除用户组？"
+          impact={`将删除用户组「${deleteGroup.name}」，${(deleteGroup.members || []).length} 名成员会失去通过本组获得的权限；此操作不可撤销。`}
+          danger
+          confirmLabel="删除"
+          busy={deleteBusy}
+          onCancel={() => setDeleteGroup(null)}
+          onConfirm={() => void doRemoveGroup()}
         />
       )}
     </>

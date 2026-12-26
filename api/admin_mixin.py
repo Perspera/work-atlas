@@ -68,8 +68,89 @@ class AdminMixin:
                     "deny": sorted(own["deny"]),
                 }
             )
+        # 服务端筛选/分页（账号数量大时前端不再一次渲染全部）；普通用户与组弹窗仍可拿全量简表。
+        query = query or {}
+        q = (query.get("q") or [""])[0].strip().lower()
+        status = (query.get("status") or [""])[0].strip()
+        branch_raw = (query.get("branch_id") or [""])[0].strip()
+        group_raw = (query.get("group_id") or [""])[0].strip()
+        must_change = (query.get("must_change") or [""])[0] == "1"
+        sort = (query.get("sort") or ["id"])[0].strip()
+        order = (query.get("order") or ["asc"])[0].strip().lower()
+
+        def matches(item):
+            if status and item["status"] != status:
+                return False
+            if must_change and not item["must_change_pwd"]:
+                return False
+            if branch_raw:
+                if branch_raw == "none":
+                    if item["branch_id"] is not None:
+                        return False
+                elif str(item["branch_id"] or "") != branch_raw:
+                    return False
+            if group_raw:
+                try:
+                    gid = int(group_raw)
+                except ValueError:
+                    return False
+                if not any(g["id"] == gid for g in item["groups"]):
+                    return False
+            if q:
+                hay = " ".join([
+                    item["username"] or "",
+                    item["display_name"] or "",
+                    item["branch_name"] or "",
+                    " ".join(g["name"] for g in item["groups"]),
+                ]).lower()
+                if q not in hay:
+                    return False
+            return True
+
+        all_rows = [item for item in result if matches(item)]
+        sort_keys = {
+            "id": lambda x: x["id"],
+            "username": lambda x: (x["username"] or "").lower(),
+            "display_name": lambda x: (x["display_name"] or "").lower(),
+            "last_login_at": lambda x: x["last_login_at"] or "",
+            "status": lambda x: x["status"] or "",
+        }
+        key_fn = sort_keys.get(sort, sort_keys["id"])
+        all_rows.sort(key=key_fn, reverse=(order == "desc"))
+
+        try:
+            page = max(1, int((query.get("page") or ["1"])[0]))
+        except ValueError:
+            page = 1
+        explicit_size = "page_size" in query and bool((query.get("page_size") or [""])[0])
+        try:
+            size = int((query.get("page_size") or ["50"])[0])
+        except ValueError:
+            size = 50
+        size = max(1, min(200, size))
+        total = len(all_rows)
+        # 兼容旧调用（不带分页参数时返回全量，smoke_test 等脚本依赖）
+        if not explicit_size and "page" not in query:
+            size = max(1, total)
+            page = 1
+        pages = max(1, (total + size - 1) // size)
+        page = min(page, pages)
+        start = (page - 1) * size
+        paged = all_rows[start : start + size]
         self.json_out({
-            "rows": result,
+            "rows": paged,
+            "total": total,
+            "page": page,
+            "size": size,
+            "pages": pages,
+            "all_total": len(result),
+            "all_users": [
+                {"id": item["id"], "username": item["username"], "display_name": item["display_name"],
+                 "status": item["status"]}
+                for item in result
+            ],
+            "all_active": sum(1 for item in result if item["status"] == "active"),
+            "all_must_change": sum(1 for item in result if item["must_change_pwd"]),
             "groups": self._groups_payload(),
             "branches": wh.list_branches(self.conn),
         })
@@ -89,10 +170,17 @@ class AdminMixin:
         role = body.get("role") or "viewer"
         if role not in perms.ROLE_TITLES:
             raise ApiError(400, "角色不存在")
+        branch_id = None
+        if body.get("branch_id") not in (None, ""):
+            if not wh.get_branch(self.conn, body.get("branch_id")):
+                raise ApiError(400, "所属分公司不存在")
+            branch_id = int(body.get("branch_id"))
         uid = auth.create_user(
             self.conn, username, (body.get("display_name") or username).strip(),
             password, role=role, must_change=1,
         )
+        if branch_id is not None:
+            wh.set_user_branch(self.conn, uid, branch_id)
         if body.get("allow") is not None or body.get("deny") is not None:
             self.conn.execute("DELETE FROM user_permissions WHERE user_id=?", (uid,))
             for code in body.get("allow") or []:
@@ -150,10 +238,93 @@ class AdminMixin:
                         "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'deny')",
                         (uid, code),
                     )
+        if "branch_id" in body:
+            branch_value = body.get("branch_id")
+            if branch_value not in (None, ""):
+                if not wh.get_branch(self.conn, branch_value):
+                    raise ApiError(400, "所属分公司不存在")
+                branch_value = int(branch_value)
+            else:
+                branch_value = None
+            wh.set_user_branch(self.conn, uid, branch_value)
         db.bump_version(self.conn)
         db.audit(self.conn, self.user, self.client_ip(), "user.update", user["username"],
                  json.dumps(body, ensure_ascii=False))
         self.json_out({"ok": True})
+
+    def api_users_batch(self, _match, _query):
+        """批量改分公司/启停/加入或移出用户组。"""
+        self.require("action.users.manage")
+        body = self.read_json()
+        ids = []
+        for raw in body.get("ids") or []:
+            try:
+                ids.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        ids = sorted(set(ids))
+        if not ids:
+            raise ApiError(400, "请选择至少一个用户")
+        action = (body.get("action") or "").strip()
+        marks = ",".join("?" * len(ids))
+        existing = {
+            row["id"]: row["username"]
+            for row in self.conn.execute(
+                "SELECT id, username FROM users WHERE id IN (%s)" % marks, ids
+            )
+        }
+        if not existing:
+            raise ApiError(404, "用户不存在")
+        updated = 0
+        if action == "branch":
+            branch_value = body.get("branch_id")
+            if branch_value not in (None, ""):
+                if not wh.get_branch(self.conn, branch_value):
+                    raise ApiError(400, "所属分公司不存在")
+                branch_value = int(branch_value)
+            else:
+                branch_value = None
+            for uid in existing:
+                wh.set_user_branch(self.conn, uid, branch_value)
+                updated += 1
+            audit_detail = "branch_id=%s" % branch_value
+        elif action == "status":
+            status = body.get("status")
+            if status not in ("active", "disabled"):
+                raise ApiError(400, "状态只能是 active 或 disabled")
+            for uid in existing:
+                if uid == self.user["id"] and status == "disabled":
+                    raise ApiError(400, "不能停用自己")
+            for uid in existing:
+                self.conn.execute("UPDATE users SET status=? WHERE id=?", (status, uid))
+                updated += 1
+            audit_detail = "status=%s" % status
+        elif action in ("add_group", "remove_group"):
+            try:
+                gid = int(body.get("group_id"))
+            except (TypeError, ValueError):
+                raise ApiError(400, "缺少 group_id")
+            if not self.conn.execute("SELECT 1 FROM groups WHERE id=?", (gid,)).fetchone():
+                raise ApiError(404, "用户组不存在")
+            for uid in existing:
+                if action == "add_group":
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO group_members(group_id, user_id) VALUES(?,?)", (gid, uid)
+                    )
+                else:
+                    self.conn.execute(
+                        "DELETE FROM group_members WHERE group_id=? AND user_id=?", (gid, uid)
+                    )
+                updated += 1
+            audit_detail = "group_id=%s" % gid
+        else:
+            raise ApiError(400, "不支持的批量操作")
+        db.bump_version(self.conn)
+        db.audit(
+            self.conn, self.user, self.client_ip(), "user.batch", ",".join(existing.values()),
+            "%s %s updated=%d by=%s" % (action, audit_detail, updated, self.user["username"]),
+        )
+        self.json_out({"ok": True, "updated": updated})
 
     def api_user_reset(self, match, _query):
         self.require("action.users.resetpwd")
@@ -222,8 +393,25 @@ class AdminMixin:
             )
         except Exception:
             raise ApiError(400, "组名已存在")
+        gid = cur.lastrowid
+        for uid in body.get("members") or []:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO group_members(group_id, user_id) VALUES(?,?)", (gid, int(uid))
+            )
+        for code in body.get("allow") or []:
+            if code in perms.PERM_CODES:
+                self.conn.execute(
+                    "INSERT INTO group_permissions(group_id, perm_code, effect) VALUES(?,?,'allow')",
+                    (gid, code),
+                )
+        for code in body.get("deny") or []:
+            if code in perms.PERM_CODES:
+                self.conn.execute(
+                    "INSERT INTO group_permissions(group_id, perm_code, effect) VALUES(?,?,'deny')",
+                    (gid, code),
+                )
         db.audit(self.conn, self.user, self.client_ip(), "group.create", name, "")
-        self.json_out({"ok": True, "id": cur.lastrowid})
+        self.json_out({"ok": True, "id": gid})
 
     def api_group_update(self, match, _query):
         self.require("action.users.manage")
