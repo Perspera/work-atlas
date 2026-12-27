@@ -247,11 +247,19 @@ def install_session_scope(conn, user, tables=SCOPE_TABLES):
     仅用于只读业务请求。PDF 导出、机器人 DM 写入、旧文件导入不走用户会话，
     不调用本函数；若普通账号调用写 `ship_lines`/`inbound_lines` 的接口，TEMP
     VIEW 会拒绝修改，这是有意的保护。
+
+    注意：连接会被 nginx upstream keepalive 在不同请求/账号间复用，TEMP VIEW
+    必须在请求结束后由 `clear_session_scope` 清除，否则后续落账 UPDATE main 表
+    会报 `cannot modify ship_lines because it is a view`。这里先统一清掉全部
+    范围视图（含写请求不挂的归档表），避免上一请求的归档视图残留。
     """
-    for table in tables:
+    for table in READ_SCOPE_TABLES:
         if not re.match(r"^[a-z_][a-z0-9_]*$", table):
             raise WarehouseError("非法的范围视图表名")
         conn.execute("DROP VIEW IF EXISTS temp.%s" % table)
+    for table in tables:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
     if user is None:
         return {"unrestricted": True, "warehouse_codes": []}
     if is_hq_user(conn, int(user["id"])):
@@ -274,7 +282,7 @@ def install_session_scope(conn, user, tables=SCOPE_TABLES):
     return {"unrestricted": False, "warehouse_codes": codes}
 
 
-def clear_session_scope(conn, tables=SCOPE_TABLES):
+def clear_session_scope(conn, tables=READ_SCOPE_TABLES):
     for table in tables:
         if not re.match(r"^[a-z_][a-z0-9_]*$", table):
             raise WarehouseError("非法的范围视图表名")

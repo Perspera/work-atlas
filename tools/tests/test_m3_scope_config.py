@@ -172,6 +172,21 @@ def main():
         # 清理视图后普通连接恢复可见全部（证明视图是会话级）
         warehouses.clear_session_scope(conn)
         check("清除视图后恢复全量读取", conn.execute("SELECT COUNT(*) AS c FROM ship_lines").fetchone()["c"] == 2)
+        # 回归：连接被 keepalive 复用时，清掉视图后落账 UPDATE main 表必须成功，
+        # 不能报 cannot modify ship_lines because it is a view。
+        try:
+            conn.execute("UPDATE ship_lines SET qty=qty WHERE warehouse_code='WMWHSE1'")
+            updated = True
+        except Exception:
+            updated = False
+        check("清除视图后可直接 UPDATE ship_lines", updated)
+        # 回归：先挂只读全量视图、再切到写请求的 SCOPE_TABLES，归档表视图也必须被清掉
+        warehouses.install_session_scope(conn, user, tables=warehouses.READ_SCOPE_TABLES)
+        warehouses.install_session_scope(conn, user, tables=warehouses.SCOPE_TABLES)
+        temp_views = {r[0] for r in conn.execute("SELECT name FROM sqlite_temp_master WHERE type='view'")}
+        check("切换范围表集合后不残留归档表 TEMP VIEW",
+              temp_views <= set(warehouses.SCOPE_TABLES), str(sorted(temp_views)))
+        warehouses.clear_session_scope(conn)
 
         # ------------------ /api/wh/config 目录 ------------------
         res, exc = call(conn, admin, "api_wh_config", None)

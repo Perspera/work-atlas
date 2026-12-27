@@ -239,6 +239,13 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             except Exception:
                 pass
         finally:
+            # 连接是线程本地、可被 keepalive 复用：请求结束必须清掉用户范围 TEMP VIEW，
+            # 否则后续机器落账/归档写入会落到视图上（cannot modify ... because it is a view）。
+            if self.conn is not None:
+                try:
+                    warehouses.clear_session_scope(self.conn, warehouses.READ_SCOPE_TABLES)
+                except Exception:
+                    pass
             # SSE 是长连接（直到断开才走到这里），不算慢请求。
             if path != "/api/events":
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
@@ -354,6 +361,7 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             return
         # 下载机上传：机器令牌鉴权，不走 Cookie 会话（必须在 require_login 之前）
         if path == "/api/ingest/upload" and method == "POST":
+            warehouses.clear_session_scope(self.conn, warehouses.READ_SCOPE_TABLES)
             self.handle_ingest_upload_public()
             return
         # DM 同步机器人：独立 X-DM-Token 鉴权，必须在 require_login 之前
@@ -361,6 +369,8 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             self.handle_dm_sync_scheduler_runtime()
             return
         if method == "POST" and path.startswith("/api/dm-sync/"):
+            # 机器请求不挂用户范围 TEMP VIEW；连接可能被 keepalive 复用，先清掉残留
+            warehouses.clear_session_scope(self.conn, warehouses.READ_SCOPE_TABLES)
             if self.handle_dm_sync_machine(method, path):
                 return
 
