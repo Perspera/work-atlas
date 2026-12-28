@@ -179,6 +179,8 @@ ROUTES = [
             ("GET", r"^/api/dm-sync/state$", "api_dm_sync_state"),
             ("PUT", r"^/api/dm-sync/scheduler-config$", "api_dm_sync_scheduler_config_save"),
             ("GET", r"^/api/dm-sync/scheduler-runtime$", "api_dm_sync_scheduler_runtime"),
+            ("GET", r"^/api/dm-sync/executor$", "api_dm_sync_executor"),
+            ("DELETE", r"^/api/dm-sync/nodes/([^/]+)$", "api_dm_sync_node_delete"),
             ("GET", r"^/api/dm-sync/batches$", "api_dm_sync_batches"),
             ("GET", r"^/api/dm-sync/batches/([^/]+)$", "api_dm_sync_batch_detail"),
             # M3 分公司 / 仓库配置（仅 action.users.manage）

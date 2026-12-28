@@ -6,6 +6,7 @@ import { num } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
 import { ConfirmDialog, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
 import WmsPanel from "../features/wms-download";
+import { DmExecutorCard } from "../features/dm-executor-card";
 import { ZoneNamesPanel } from "../features/zone-names";
 
 interface SourceDir {
@@ -49,6 +50,7 @@ export default function SourcesPage() {
   const [partsBusy, setPartsBusy] = useState(false);
   const [pendingPartsFile, setPendingPartsFile] = useState<File | null>(null);
   const canPartsImport = hasPerm(me, "action.parts.import");
+  const canManageExecutor = hasPerm(me, "action.users.manage");
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["sources"],
@@ -112,6 +114,13 @@ export default function SourcesPage() {
           </Panel>
 
           <div style={{ height: 14 }} />
+
+          {canManageExecutor && (
+            <>
+              <DmExecutorCard />
+              <div style={{ height: 14 }} />
+            </>
+          )}
 
           <Panel
             title="备件主数据（调拨价）"

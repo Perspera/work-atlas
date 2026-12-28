@@ -11,6 +11,24 @@ from pathlib import Path
 from .config import DEFAULT_LOG_FILE
 
 
+def redact_text(value, secrets=()):
+    """把令牌/Bearer/凭据赋值从一段文本中遮蔽；供日志和 CLI 错误输出共用。"""
+    message = str(value)
+    for secret in secrets or ():
+        if secret:
+            message = message.replace(str(secret), "[REDACTED]")
+    for pattern in RedactingFilter._patterns:
+        if pattern.pattern.startswith("(?i)(X-DM"):
+            message = pattern.sub(r"\1=[REDACTED]", message)
+        elif pattern.pattern.startswith("\\bdck_"):
+            message = pattern.sub("[REDACTED]", message)
+        elif "Bearer" in pattern.pattern or "bearer" in pattern.pattern:
+            message = pattern.sub("Bearer [REDACTED]", message)
+        else:
+            message = pattern.sub(lambda m: m.group(1) + "=[REDACTED]", message)
+    return message
+
+
 class RedactingFilter(logging.Filter):
     """兜底遮蔽 Bearer 令牌、凭证赋值和 DataDrive Key。"""
 
@@ -25,15 +43,7 @@ class RedactingFilter(logging.Filter):
             message = record.getMessage()
         except Exception:  # noqa: BLE001
             return True
-        for pattern in self._patterns:
-            if pattern.pattern.startswith("(?i)(X-DM"):
-                message = pattern.sub(r"\1=[REDACTED]", message)
-            elif pattern.pattern.startswith("\\bdck_"):
-                message = pattern.sub("[REDACTED]", message)
-            elif "Bearer" in pattern.pattern or "bearer" in pattern.pattern:
-                message = pattern.sub("Bearer [REDACTED]", message)
-            else:
-                message = pattern.sub(lambda m: m.group(1) + "=[REDACTED]", message)
+        message = redact_text(message)
         record.msg = message
         record.args = ()
         return True

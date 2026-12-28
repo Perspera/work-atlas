@@ -19,6 +19,7 @@ import time
 from backend import dm_ledger
 from backend.core import db
 from backend.dm_sync import ledger as dm_sync_ledger
+from backend.dm_sync import nodes as sync_nodes
 from backend.dm_sync.timewindow import format_utc, normalize_utc_offset, window_to_utc
 
 QUERY_TABLES = {
@@ -218,7 +219,7 @@ def _ensure_not_stale(conn, batch):
             )
 
 
-def apply_committed_batch(conn, run_id, applied_by="dm_sync"):
+def apply_committed_batch(conn, run_id, applied_by="dm_sync", worker_node_id=None, worker_lease_token=None):
     """把一个 committed 批次增量落账；同批次重复调用返回首次结果，不重复写。"""
     started = time.perf_counter()
     run_id = str(run_id or "").strip()
@@ -243,6 +244,7 @@ def apply_committed_batch(conn, run_id, applied_by="dm_sync"):
     t_load = time.perf_counter()
 
     with db.transaction(conn):
+        sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
         # 双检：可能在上面的只读校验期间另一连接已落账同一批次。
         existing = _applied_row(conn, run_id)
         if existing is not None:

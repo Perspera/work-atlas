@@ -717,6 +717,34 @@ CREATE TABLE IF NOT EXISTS dm_ledger_applies (
 CREATE INDEX IF NOT EXISTS ix_dm_ledger_applies_order
   ON dm_ledger_applies(query_code, warehouse_code, batch_rowid);
 
+-- ===== DM 定时同步：执行节点与云端租约（自动主备 / 手动指定）=====
+CREATE TABLE IF NOT EXISTS dm_sync_nodes (
+  node_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT,
+  last_heartbeat_ts REAL,
+  last_heartbeat_at TEXT,
+  last_status TEXT NOT NULL DEFAULT '',
+  last_result TEXT NOT NULL DEFAULT '',
+  last_result_at TEXT,
+  last_error TEXT NOT NULL DEFAULT '',
+  last_ip TEXT
+);
+-- 单实例租约：id 恒为 1；owner + lease_token_hash + expires_ts 共同构成写入门禁
+CREATE TABLE IF NOT EXISTS dm_sync_lease (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  owner_node_id TEXT NOT NULL,
+  lease_token_hash TEXT NOT NULL,
+  acquired_ts REAL NOT NULL,
+  renewed_ts REAL NOT NULL,
+  expires_ts REAL NOT NULL,
+  config_revision INTEGER NOT NULL,
+  updated_at TEXT
+);
+
 -- ===== M2：分公司 / 仓库维度 / 账号归属 =====
 CREATE TABLE IF NOT EXISTS wh_branch (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

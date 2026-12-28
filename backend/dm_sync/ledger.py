@@ -20,6 +20,7 @@ import re
 import time
 
 from backend.core import db
+from backend.dm_sync import nodes as sync_nodes
 from backend.dm_sync.timewindow import effective_schedule_offset, normalize_utc_offset
 
 MODES = ("snapshot_and_dataset", "snapshot_only")
@@ -238,11 +239,12 @@ def _state_failure(conn, query_code, warehouse_code, run_id, message, now):
     )
 
 
-def create_batch(conn, body):
+def create_batch(conn, body, worker_node_id=None, worker_lease_token=None):
     data = _validate_create(body, conn)
     now = now_str()
     run_id = data["run_id"]
     with db.transaction(conn):
+        sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
         existing = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
         if existing is not None:
             same_cols = (
@@ -341,7 +343,7 @@ def _validate_chunk_rows(rows, columns, where):
     return canonical
 
 
-def add_chunk(conn, run_id, body):
+def add_chunk(conn, run_id, body, worker_node_id=None, worker_lease_token=None):
     _validate_run_id(run_id)
     _need(isinstance(body, dict), "请求体必须是 JSON 对象")
     chunk_index = body.get("chunk_index")
@@ -366,6 +368,7 @@ def add_chunk(conn, run_id, body):
     digest = sha256_text(rows_json)
 
     with db.transaction(conn):
+        sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
         # 进写事务后复核批次状态，避免与 finalize / 失败标记并发时写进已关闭的批次。
         batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
         _need(batch is not None, "批次不存在", 404)
@@ -420,7 +423,7 @@ def _fail_staging(conn, batch, message, now):
     _state_failure(conn, batch["query_code"], batch["warehouse_code"], batch["run_id"], message, now)
 
 
-def finalize_batch(conn, run_id, body):
+def finalize_batch(conn, run_id, body, worker_node_id=None, worker_lease_token=None):
     _valid_run = isinstance(run_id, str) and RUN_ID_RE.match(run_id)
     _need(_valid_run, "run_id 不合法")
     _need(isinstance(body, dict), "请求体必须是 JSON 对象")
@@ -503,6 +506,7 @@ def finalize_batch(conn, run_id, body):
     # ---- 写事务：只做状态复核 + 落库/失败标记 ----
     if failure is not None:
         with db.transaction(conn):
+            sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
             current = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
             _need(current is not None, "批次不存在", 404)
             early = _check_status(current)
@@ -513,6 +517,7 @@ def finalize_batch(conn, run_id, body):
         raise LedgerError(422, failure or "finalize 校验失败")
 
     with db.transaction(conn):
+        sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
         current = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
         _need(current is not None, "批次不存在", 404)
         early = _check_status(current)
@@ -559,7 +564,7 @@ def finalize_batch(conn, run_id, body):
         }
 
 
-def record_failure(conn, body):
+def record_failure(conn, body, worker_node_id=None, worker_lease_token=None):
     _need(isinstance(body, dict), "请求体必须是 JSON 对象")
     query_code = body.get("query_code")
     warehouse_code = body.get("warehouse_code")
@@ -575,6 +580,7 @@ def record_failure(conn, body):
     message = message[:1000]
     now = now_str()
     with db.transaction(conn):
+        sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
         if run_id:
             batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
             if batch is not None:

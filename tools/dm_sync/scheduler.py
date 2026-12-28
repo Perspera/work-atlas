@@ -22,6 +22,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -29,14 +30,17 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     __package__ = "tools.dm_sync"
 
-from . import config, registry, runner  # noqa: E402
+from . import config, datadrive_profiles as dd, registry, runner  # noqa: E402
+from . import node_identity  # noqa: E402
 from .cloud_client import CloudClient  # noqa: E402
-from .logging_util import get_logger, log_event, setup_logging  # noqa: E402
+from .logging_util import get_logger, log_event, redact_text, setup_logging  # noqa: E402
 
 DEFAULT_CONFIG_FILE = config.DM_SYNC_DIR / "scheduler.json"
 DEFAULT_LOG_FILE = config.DM_SYNC_DIR / "logs" / "scheduler.log"
 DEFAULT_LOCK_FILE = config.DM_SYNC_DIR / "logs" / "scheduler.lock"
 DEFAULT_STATE_FILE = config.DM_SYNC_DIR / "logs" / "scheduler_last.json"
+DEFAULT_NODE_FILE = node_identity.DEFAULT_NODE_FILE
+LEASE_HEARTBEAT_SECONDS = 60.0
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 _OFFSET_RE = re.compile(r"^([+-])([01]\d|2[0-3]):([0-5]\d)$")
@@ -260,12 +264,16 @@ def load_startup_config(path=None):
     return validate_config(raw)
 
 
-def fetch_runtime_config(bootstrap, cloud_factory=None):
+def fetch_runtime_config(bootstrap, cloud_factory=None, node_file=None, client=None):
     """从线上拉取调度配置与所选仓库运行定义，并在本地再次强校验。"""
     try:
-        if cloud_factory is None:
-            client = CloudClient(base_url=bootstrap["cloud_base_url"], timeout=bootstrap.get("timeout", 10.0))
-        else:
+        if client is None and cloud_factory is None:
+            kwargs = dict(base_url=bootstrap["cloud_base_url"], timeout=bootstrap.get("timeout", 10.0))
+            node = node_identity.load_node_credentials(node_file) if node_file else None
+            if node:
+                kwargs.update(node_id=node["node_id"], node_token=node["node_token"])
+            client = CloudClient(**kwargs)
+        elif client is None:
             client = cloud_factory(base_url=bootstrap["cloud_base_url"])
         payload = client.get_scheduler_runtime()
     except Exception as exc:  # noqa: BLE001
@@ -305,11 +313,14 @@ def fetch_runtime_config(bootstrap, cloud_factory=None):
     }
 
 
-def resolve_execution_plan(path=None, cloud_factory=None):
+def resolve_execution_plan(path=None, cloud_factory=None, node_file=None):
     """解析配置来源：本地完整配置，或拉取云端配置并返回可执行的计划。"""
     startup = load_startup_config(path)
     if isinstance(startup, dict) and startup.get("config_source") == "cloud":
-        remote = fetch_runtime_config(startup, cloud_factory=cloud_factory)
+        remote = fetch_runtime_config(
+            startup, cloud_factory=cloud_factory,
+            node_file=(node_file or DEFAULT_NODE_FILE) if cloud_factory is None else None,
+        )
         return {
             "config_source": "cloud",
             "config": remote["config"],
@@ -398,8 +409,92 @@ def _task_summary(task):
     return {key: task.get(key) for key in keys if task.get(key) is not None}
 
 
+class _LeaseRenewer:
+    """后台心跳续租：独立于查询执行，网络抖动时可重试，失租后阻止后续查询。"""
+
+    def __init__(self, client, token, config_revision, interval=None, logger=None):
+        self.client = client
+        self.token = token
+        self.config_revision = config_revision
+        self.interval = max(0.05, float(interval or LEASE_HEARTBEAT_SECONDS))
+        self.log = logger or get_logger()
+        self.renewed_count = 0
+        self._lost = False
+        self._last_error = None
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread = None
+        self._stopped = False
+        self.released = False
+
+    def start(self):
+        if self._thread is not None:
+            return
+
+        def loop():
+            while not self._stop_event.wait(self.interval):
+                self.renew_once()
+
+        self._thread = threading.Thread(target=loop, name="dm-lease-heartbeat", daemon=True)
+        self._thread.start()
+
+    def renew_once(self):
+        try:
+            result = self.client.renew_lease(self.token, self.config_revision)
+        except Exception as exc:  # noqa: BLE001
+            message = "%s: %s" % (type(exc).__name__, exc)
+            with self._lock:
+                self._last_error = message
+                if getattr(exc, "status", None) in (401, 403, 409):
+                    self._lost = True
+            log_event(self.log, logging.WARNING, "scheduler.lease_renew_failed", error=message)
+            return False
+        if not isinstance(result, dict) or not result.get("granted"):
+            reason = result.get("reason") if isinstance(result, dict) else "invalid_response"
+            message = "租约续期被拒绝：%s" % reason
+            with self._lock:
+                self._last_error = message
+                self._lost = True
+            log_event(self.log, logging.WARNING, "scheduler.lease_lost", reason=reason)
+            return False
+        with self._lock:
+            self.renewed_count += 1
+            self._last_error = None
+            new_token = result.get("lease_token")
+            if isinstance(new_token, str) and new_token and new_token != self.token:
+                # 网络抖动导致旧租约过期后重新获得租约：云端会签发新 token，需同步更新。
+                self.token = new_token
+                try:
+                    self.client.lease_token = new_token
+                except Exception:  # noqa: BLE001
+                    pass
+        return True
+
+    def error(self):
+        with self._lock:
+            return self._last_error if self._lost else None
+
+    def last_error(self):
+        with self._lock:
+            return self._last_error
+
+    def stop(self):
+        self._stop_event.set()
+        self._stopped = True
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5.0)
+        self._thread = None
+
+
+def _node_capable(client):
+    return callable(getattr(client, "claim_lease", None)) and callable(getattr(client, "renew_lease", None))
+
+
 def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=None,
-                      lock_path=None, state_path=None, runtime_warehouse=None, provenance=None):
+                      lock_path=None, state_path=None, runtime_warehouse=None, provenance=None,
+                      node_file=None, node_client=None, lease_heartbeat_seconds=None,
+                      profile_resolver=None, legacy=False):
     """按已校验配置执行一次调度检查/运行，返回写入状态文件的摘要字典。"""
     now_dt = normalize_now(now)
     schedule_tz = _offset_timezone(cfg["schedule_utc_offset"])
@@ -437,23 +532,130 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
     started_monotonic = time.monotonic()
     state = dict(
         base, status="failed", started_at=now_text, finished_at=None, duration_ms=None,
-        queries=[], error=None,
+        queries=[], error=None, datadrive_profile=None,
     )
+    renewer = None
+    cloud = node_client
     try:
+        try:
+            profile = (profile_resolver or dd.resolve_datadrive_profile)()
+        except dd.ProfileError as exc:
+            state["error"] = redact_text(exc)
+            state["duration_ms"] = int((time.monotonic() - started_monotonic) * 1000)
+            state["finished_at"] = _time_text(
+                schedule_now + dt.timedelta(milliseconds=state["duration_ms"])
+            )
+            _write_state(state, state_path or DEFAULT_STATE_FILE)
+            log_event(log, logging.ERROR, "scheduler.profile_invalid",
+                      status=state["status"], error=state["error"])
+            return state
+        profile_meta = (
+            profile.observable()
+            if profile is not None
+            else {"id": None, "mode": "legacy"}
+        )
+        state["datadrive_profile"] = profile_meta
         log_event(
             log, logging.INFO, "scheduler.start", warehouse=cfg["warehouse"], now=now_text,
             schedule_now=_time_text(schedule_now),
             active_window="%s-%s" % (cfg["active_start"], cfg["active_end"]),
             rolling_days=json.dumps(cfg["rolling_days"], ensure_ascii=False, sort_keys=True),
             workers=cfg["workers"],
+            datadrive_profile=profile_meta.get("id") or "legacy",
         )
-        cloud = None
         cloud_error = None
-        try:
-            cloud = cloud_factory(base_url=cfg["cloud_base_url"])
-        except Exception as exc:  # noqa: BLE001
-            cloud_error = "%s: %s" % (type(exc).__name__, exc)
-            log_event(log, logging.ERROR, "scheduler.cloud_init_failed", error=cloud_error)
+        if cloud is None:
+            try:
+                cloud = cloud_factory(base_url=cfg["cloud_base_url"])
+            except Exception as exc:  # noqa: BLE001
+                cloud_error = "%s: %s" % (type(exc).__name__, exc)
+                log_event(log, logging.ERROR, "scheduler.cloud_init_failed", error=cloud_error)
+
+        # ---- 执行节点租约：支持新节点协议的客户端先注册/取得租约，再取数落账 ----
+        if cloud_error is None and not legacy and _node_capable(cloud):
+            try:
+                credentials = node_identity.load_node_credentials(node_file)
+                if node_client is None:
+                    if credentials is None:
+                        credentials = node_identity.ensure_node_credentials(cloud, node_file)
+                    if isinstance(cloud, CloudClient):
+                        # 注册用的是全局令牌客户端；取得节点身份后切换为节点凭据客户端。
+                        cloud = CloudClient(
+                            base_url=cfg["cloud_base_url"],
+                            timeout=getattr(cloud, "timeout", 10.0),
+                            node_id=credentials["node_id"],
+                            node_token=credentials["node_token"],
+                        )
+                node_id = getattr(cloud, "node_id", None) or (credentials or {}).get("node_id")
+                revision = (provenance or {}).get("revision")
+                claim_payload = {
+                    "active": True,
+                    "config_revision": int(revision) if revision is not None else 0,
+                }
+                try:
+                    lease_resp = cloud.claim_lease(claim_payload)
+                except Exception as exc:  # noqa: BLE001
+                    raise SchedulerError("申请执行租约失败：%s: %s" % (type(exc).__name__, exc)) from None
+                if not isinstance(lease_resp, dict):
+                    raise SchedulerError("申请执行租约失败：云端响应格式错误")
+                if not lease_resp.get("granted"):
+                    reason = str(lease_resp.get("reason") or "not_granted")
+                    status = {
+                        "disabled": "disabled",
+                        "inactive": "disabled",
+                        "config_changed": "config_changed",
+                    }.get(reason, "standby")
+                    state["status"] = status
+                    state["lease"] = {
+                        "granted": False,
+                        "reason": reason,
+                        "owner_node_id": lease_resp.get("owner_node_id"),
+                        "config_revision": lease_resp.get("config_revision"),
+                        "expires_at": lease_resp.get("expires_at"),
+                        "node_id": node_id,
+                    }
+                    state["duration_ms"] = int((time.monotonic() - started_monotonic) * 1000)
+                    state["finished_at"] = _time_text(
+                        schedule_now + dt.timedelta(milliseconds=state["duration_ms"])
+                    )
+                    if status == "config_changed":
+                        state["error"] = "云端调度配置版本与本轮不一致，等待下一轮重取"
+                    elif status == "disabled":
+                        state["error"] = "云端调度未启用或本机已停用"
+                    else:
+                        state["error"] = "当前由其他节点执行或等待租约，本节点待命"
+                    _write_state(state, state_path or DEFAULT_STATE_FILE)
+                    log_event(
+                        log, logging.INFO, "scheduler.lease_skipped", status=status, reason=reason,
+                        owner_node_id=lease_resp.get("owner_node_id"), node_id=node_id,
+                    )
+                    return state
+                token = lease_resp.get("lease_token")
+                if not isinstance(token, str) or not token:
+                    raise SchedulerError("申请执行租约失败：云端未返回 lease_token")
+                cloud.lease_token = token
+                lease_revision = lease_resp.get("config_revision", claim_payload["config_revision"])
+                state["lease"] = {
+                    "granted": True,
+                    "node_id": node_id,
+                    "owner_node_id": lease_resp.get("owner_node_id") or node_id,
+                    "config_revision": lease_revision,
+                    "expires_at": lease_resp.get("expires_at"),
+                    "expires_at_ts": lease_resp.get("expires_at_ts"),
+                    "renewed": bool(lease_resp.get("renewed")),
+                }
+                renewer = _LeaseRenewer(cloud, token, lease_revision, lease_heartbeat_seconds, log)
+                renewer.start()
+                log_event(
+                    log, logging.INFO, "scheduler.lease_acquired", node_id=node_id,
+                    owner_node_id=state["lease"]["owner_node_id"],
+                    config_revision=lease_revision, expires_at=state["lease"].get("expires_at"),
+                    renewed=state["lease"]["renewed"],
+                )
+            except Exception as exc:  # noqa: BLE001
+                cloud_error = str(exc) if isinstance(exc, SchedulerError) else "%s: %s" % (type(exc).__name__, exc)
+                log_event(log, logging.ERROR, "scheduler.lease_failed", error=cloud_error)
+                state["lease"] = {"granted": False, "error": cloud_error}
 
         all_ok = cloud_error is None
         for code, days in cfg["rolling_days"].items():
@@ -470,12 +672,21 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
                 all_ok = False
                 state["queries"].append(query_state)
                 continue
+            lease_lost = renewer.error() if renewer is not None else None
+            if lease_lost:
+                query_state["error"] = "执行租约已失效：" + lease_lost
+                all_ok = False
+                log_event(log, logging.ERROR, "scheduler.query_skipped", query=code,
+                          warehouse=cfg["warehouse"], error=query_state["error"])
+                state["queries"].append(query_state)
+                continue
             try:
                 run_kwargs = dict(
                     query_codes=[code], warehouse_codes=[cfg["warehouse"]],
                     window_start=start_text, window_end=end_text,
                     workers=cfg["workers"], apply=True, cloud=cloud, now=schedule_now,
                     schedule_utc_offset=cfg["schedule_utc_offset"],
+                    datadrive_profile=profile,
                 )
                 if runtime_warehouse is not None:
                     run_kwargs["warehouse_definitions"] = [runtime_warehouse]
@@ -513,40 +724,137 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
         state["finished_at"] = _time_text(schedule_now + dt.timedelta(milliseconds=state["duration_ms"]))
         if cloud_error is not None:
             state["error"] = cloud_error
+        if renewer is not None:
+            renewer.stop()
+            state["lease"]["renewed_count"] = renewer.renewed_count
+            state["lease"]["last_error"] = renewer.last_error()
+            if callable(getattr(cloud, "report_node_result", None)):
+                report_error = state.get("error")
+                if not report_error and state["status"] != "ok":
+                    for query in state["queries"]:
+                        if query.get("error"):
+                            report_error = query["error"]
+                            break
+                    if not report_error:
+                        report_error = "部分查询失败"
+                try:
+                    cloud.report_node_result(state["status"], error=report_error)
+                except Exception as exc:  # noqa: BLE001
+                    log_event(log, logging.WARNING, "scheduler.node_report_failed",
+                              error="%s: %s" % (type(exc).__name__, exc))
+            try:
+                released = cloud.release_lease(renewer.token)
+                state["lease"]["released"] = bool(isinstance(released, dict) and released.get("released"))
+            except Exception as exc:  # noqa: BLE001
+                state["lease"]["released"] = False
+                state["lease"]["release_error"] = "%s: %s" % (type(exc).__name__, exc)
+                log_event(log, logging.WARNING, "scheduler.lease_release_failed",
+                          error=state["lease"]["release_error"])
+            renewer.released = True
         _write_state(state, state_path or DEFAULT_STATE_FILE)
         log_event(log, logging.INFO if all_ok else logging.ERROR, "scheduler.done",
                   status=state["status"], duration_ms=state["duration_ms"],
                   queries=len(state["queries"]))
         return state
     finally:
+        if renewer is not None and not renewer.released:
+            renewer.stop()
+            try:
+                if cloud is not None:
+                    cloud.release_lease(renewer.token)
+            except Exception:  # noqa: BLE001
+                pass
         lock.release()
 
 
+def _remote_error_state(exc, now, state_path, log):
+    now_dt = normalize_now(now)
+    state = {
+        "generated_at": _time_text(now_dt.astimezone().replace(tzinfo=None)),
+        "enabled": None,
+        "warehouse": None,
+        "config_source": "cloud",
+        "status": "config_unavailable" if isinstance(exc, RemoteConfigError) else "config_invalid",
+        "error": str(exc),
+        "queries": [],
+    }
+    _write_state(state, state_path or DEFAULT_STATE_FILE)
+    log_event(log, logging.ERROR, "scheduler.config_fetch_failed",
+              status=state["status"], error=state["error"])
+    return state
+
+
 def run_scheduled(config_path=None, now=None, runner_fn=None, cloud_factory=None,
-                  logger=None, lock_path=None, state_path=None):
-    cloud_factory = cloud_factory or CloudClient
+                  logger=None, lock_path=None, state_path=None, node_file=None,
+                  lease_heartbeat_seconds=None, profile_resolver=None, legacy=False):
+    """调度入口。
+
+    生产默认走节点租约协议：本机没有 ``logs/node.json`` 时先用全局令牌注册一次，
+    随后用节点凭据读取运行配置、申请租约并取数落账。旧的全局令牌单机流程仅保留给
+    未实现节点协议的测试/旧客户端（传入自定义 cloud_factory）兼容使用。
+    """
+    log = logger or get_logger()
+    node_file_path = Path(node_file) if node_file is not None else DEFAULT_NODE_FILE
+    use_node_flow = (not legacy) and (cloud_factory is None or node_file is not None)
+    if not use_node_flow:
+        cloud_factory = cloud_factory or CloudClient
+        try:
+            plan = resolve_execution_plan(config_path, cloud_factory=cloud_factory)
+        except (RemoteConfigError, RemoteConfigInvalid) as exc:
+            return _remote_error_state(exc, now, state_path, log)
+        return execute_scheduled(
+            plan["config"], now=now, runner_fn=runner_fn, cloud_factory=cloud_factory,
+            logger=logger, lock_path=lock_path, state_path=state_path,
+            runtime_warehouse=plan["warehouse"], provenance=plan,
+            profile_resolver=profile_resolver, legacy=legacy,
+        )
+
+    node_client = None
     try:
-        plan = resolve_execution_plan(config_path, cloud_factory=cloud_factory)
+        startup = load_startup_config(config_path)
+
+        def make_client(**kwargs):
+            if cloud_factory is None:
+                return CloudClient(
+                    base_url=startup["cloud_base_url"], timeout=startup.get("timeout", 10.0), **kwargs
+                )
+            return cloud_factory(base_url=startup["cloud_base_url"], **kwargs)
+
+        creds = node_identity.load_node_credentials(node_file_path)
+        if creds is None:
+            try:
+                creds = node_identity.ensure_node_credentials(make_client(), node_file_path)
+            except Exception as exc:  # noqa: BLE001
+                raise RemoteConfigError("注册执行节点失败：%s" % exc) from None
+        node_client = make_client(node_id=creds["node_id"], node_token=creds["node_token"])
+        if isinstance(startup, dict) and startup.get("config_source") == "cloud":
+            remote = fetch_runtime_config(startup, client=node_client)
+            plan = {
+                "config_source": "cloud",
+                "config": remote["config"],
+                "warehouse": remote["warehouse"],
+                "revision": remote["revision"],
+                "updated_at": remote["updated_at"],
+                "updated_by": remote["updated_by"],
+            }
+        else:
+            plan = {
+                "config_source": "local",
+                "config": startup,
+                "warehouse": None,
+                "revision": None,
+                "updated_at": None,
+                "updated_by": None,
+            }
     except (RemoteConfigError, RemoteConfigInvalid) as exc:
-        now_dt = normalize_now(now)
-        state = {
-            "generated_at": _time_text(now_dt.astimezone().replace(tzinfo=None)),
-            "enabled": None,
-            "warehouse": None,
-            "config_source": "cloud",
-            "status": "config_unavailable" if isinstance(exc, RemoteConfigError) else "config_invalid",
-            "error": str(exc),
-            "queries": [],
-        }
-        _write_state(state, state_path or DEFAULT_STATE_FILE)
-        log = logger or get_logger()
-        log_event(log, logging.ERROR, "scheduler.config_fetch_failed",
-                  status=state["status"], error=state["error"])
-        return state
+        return _remote_error_state(exc, now, state_path, log)
     return execute_scheduled(
         plan["config"], now=now, runner_fn=runner_fn, cloud_factory=cloud_factory,
         logger=logger, lock_path=lock_path, state_path=state_path,
         runtime_warehouse=plan["warehouse"], provenance=plan,
+        node_file=node_file_path, node_client=node_client,
+        lease_heartbeat_seconds=lease_heartbeat_seconds,
+        profile_resolver=profile_resolver,
     )
 
 
@@ -560,15 +868,19 @@ def build_parser():
     p_check = sub.add_parser("check", help="检查调度配置与当前是否处于运行时间段（云端模式只读取配置，不同步）")
     p_check.add_argument("--config", default=str(DEFAULT_CONFIG_FILE), help="调度配置路径")
     p_check.add_argument("--verbose", action="store_true", help="输出 DEBUG 级日志（仅 run 生效）")
+    p_check.add_argument("--legacy", action="store_true", help="旧后端单机兼容模式（不注册执行节点/不申请租约）")
 
     p_run = sub.add_parser("run", help="在运行时间段内按 rolling_days 逐查询同步并增量落账")
     p_run.add_argument("--config", default=str(DEFAULT_CONFIG_FILE), help="调度配置路径")
     p_run.add_argument("--verbose", action="store_true", help="输出 DEBUG 级日志")
+    p_run.add_argument("--legacy", action="store_true", help="旧后端单机兼容模式（不注册执行节点/不申请租约）")
     return parser
 
 
 def _cmd_check(args):
-    plan = resolve_execution_plan(args.config)
+    plan = resolve_execution_plan(
+        args.config, cloud_factory=CloudClient if args.legacy else None,
+    )
     cfg = plan["config"]
     now = normalize_now()
     local_now = now.astimezone().replace(tzinfo=None)
@@ -585,6 +897,7 @@ def _cmd_check(args):
     payload = {
         "config_path": str(Path(args.config)),
         "config_source": plan["config_source"],
+        "execution_mode": "legacy" if args.legacy else "node",
         "machine_now": _time_text(local_now),
         "schedule_now": _time_text(schedule_now),
         "schedule_utc_offset": cfg["schedule_utc_offset"],
@@ -612,7 +925,11 @@ def _cmd_check(args):
 def _cmd_run(args):
     log = setup_logging(str(DEFAULT_LOG_FILE), args.verbose)
     try:
-        state = run_scheduled(args.config, logger=log)
+        state = run_scheduled(
+            args.config, logger=log,
+            cloud_factory=CloudClient if args.legacy else None,
+            legacy=args.legacy,
+        )
     except SchedulerError as exc:
         log_event(log, logging.ERROR, "scheduler.config_error", error=str(exc))
         print("调度配置错误：%s" % exc, file=sys.stderr)
@@ -630,6 +947,7 @@ def _cmd_run(args):
         "warehouse": state.get("warehouse"),
         "enabled": state.get("enabled"),
         "error": state.get("error"),
+        "datadrive_profile": state.get("datadrive_profile"),
         "active_window": state.get("active_window"),
         "queries": [
             {key: q.get(key) for key in ("query_code", "window_days", "window_start", "window_end", "status", "tasks", "ok", "failed", "error")}

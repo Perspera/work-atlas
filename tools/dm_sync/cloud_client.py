@@ -22,6 +22,10 @@ from .resilience import FatalRemoteError, TransientRemoteError
 class CloudClientError(FatalRemoteError):
     """云端同步接口返回不可重试错误或结构异常。"""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
 
 def load_cloud_token(token=None, env_name=DEFAULT_CLOUD_TOKEN_ENV, credentials_file=None):
     """令牌优先级：显式参数 → 环境变量 → 本地 DSH credentials；不写入日志。"""
@@ -52,14 +56,33 @@ def load_cloud_token(token=None, env_name=DEFAULT_CLOUD_TOKEN_ENV, credentials_f
 
 
 class CloudClient:
-    def __init__(self, base_url=None, token=None, token_env=None, timeout=DEFAULT_CLOUD_TIMEOUT, credentials_file=None):
+    def __init__(
+        self, base_url=None, token=None, token_env=None, timeout=DEFAULT_CLOUD_TIMEOUT,
+        credentials_file=None, node_id=None, node_token=None, lease_token=None,
+    ):
         self.base_url = (base_url or os.environ.get("DM_CLOUD_BASE_URL") or DEFAULT_CLOUD_BASE_URL).rstrip("/")
-        self.token, self.token_source = load_cloud_token(token, token_env or DEFAULT_CLOUD_TOKEN_ENV, credentials_file)
+        self.node_id = (node_id or "").strip() or None
+        self.node_token = (node_token or "").strip() or None
+        self.lease_token = lease_token
+        if self.node_id and self.node_token:
+            # 已注册节点用独立节点凭据访问云端，不再依赖/发送全局令牌
+            self.token, self.token_source = None, "node"
+        else:
+            self.node_id = None
+            self.node_token = None
+            self.token, self.token_source = load_cloud_token(token, token_env or DEFAULT_CLOUD_TOKEN_ENV, credentials_file)
         self.timeout = float(timeout)
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _request(self, method, path, body=None, timeout=None):
-        headers = {"X-DM-Token": self.token, "Accept": "application/json"}
+        headers = {"Accept": "application/json"}
+        if self.node_id and self.node_token:
+            headers["X-DM-Node-Id"] = self.node_id
+            headers["X-DM-Node-Token"] = self.node_token
+            if self.lease_token:
+                headers["X-DM-Lease-Token"] = self.lease_token
+        else:
+            headers["X-DM-Token"] = self.token
         data = None
         if body is not None:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -80,7 +103,7 @@ class CloudClient:
             )
             if exc.code == 429 or 500 <= exc.code <= 599:
                 raise TransientRemoteError(message) from None
-            raise CloudClientError(message) from None
+            raise CloudClientError(message, status=exc.code) from None
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             raise TransientRemoteError("云端 DM 同步接口连接失败（%s %s）：%s" % (method, path, exc)) from None
         if not raw.strip():
@@ -111,6 +134,32 @@ class CloudClient:
 
     def report_failure(self, payload, timeout=None):
         return self._request("POST", "/api/dm-sync/failures", payload, timeout=timeout)
+
+    # ------------------------------------------------------------ 执行节点/租约
+    def enroll_node(self, name, timeout=None):
+        return self._request("POST", "/api/dm-sync/nodes/enroll", {"name": str(name or "")}, timeout=timeout)
+
+    def claim_lease(self, payload, timeout=None):
+        """心跳并抢占/续租；payload 含 active、config_revision、可选 lease_token。"""
+        return self._request("POST", "/api/dm-sync/scheduler/lease", payload, timeout=timeout)
+
+    def renew_lease(self, lease_token, config_revision, timeout=None):
+        return self._request(
+            "POST", "/api/dm-sync/scheduler/lease",
+            {"active": True, "lease_token": lease_token, "config_revision": config_revision},
+            timeout=timeout,
+        )
+
+    def release_lease(self, lease_token, timeout=None):
+        return self._request(
+            "POST", "/api/dm-sync/scheduler/lease/release", {"lease_token": lease_token}, timeout=timeout
+        )
+
+    def report_node_result(self, status, error=None, timeout=None):
+        payload = {"status": status}
+        if status == "failed":
+            payload["error"] = str(error or "未知错误")
+        return self._request("POST", "/api/dm-sync/scheduler/nodes/report", payload, timeout=timeout)
 
     # 管理只读接口（使用同一个 X-DM-Token；机器人可用来复核提交结果）。
     def get_batch(self, run_id, timeout=None):

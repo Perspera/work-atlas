@@ -24,6 +24,12 @@ export interface SchedulerEnvelope {
   updated_at: string | null;
   updated_by: string | null;
   config: SchedulerConfig | null;
+  executor?: SchedulerExecutor;
+}
+
+export interface SchedulerExecutor {
+  mode: "auto" | "manual";
+  node_id: string | null;
 }
 
 interface WarehouseOption {

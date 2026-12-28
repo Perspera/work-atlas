@@ -13,8 +13,11 @@ DEFAULT_LOG_FILE = DM_SYNC_DIR / "logs" / "dm_sync.log"
 
 # 机器人只从环境变量或本地 DSH credentials 文件读密钥，不把令牌写进仓库。
 DEFAULT_CREDENTIALS_FILE = Path(os.environ.get("DSH_HOME") or (Path.home() / ".dsh")) / ".credentials.yaml"
+DEFAULT_PROFILES_FILE = DEFAULT_CREDENTIALS_FILE.parent / "datadrive_profiles.json"
 DEFAULT_MCP_URL = "http://10.8.120.101:8010/mcp"
 DEFAULT_MCP_TOKEN_ENV = "MCP_DATADRIVE_TOKEN"
+DEFAULT_DATADRIVE_PROFILE_ENV = "DM_DATADRIVE_PROFILE"
+DATADRIVE_TOKEN_REF_PREFIX = "MCP_DATADRIVE_TOKEN_"
 DEFAULT_CLOUD_TOKEN_ENV = "DM_SYNC_TOKEN"
 DEFAULT_CLOUD_BASE_URL = "http://127.0.0.1:8787"
 
