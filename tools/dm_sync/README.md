@@ -434,3 +434,13 @@ python -m tools.dm_sync validate          # ok=true, 2 queries × 16 warehouses
 
 - 12:05 CST 那轮发生在云端接口上线前，按预期记为一次 `config_unavailable`（旧接口无 `/scheduler-runtime`，HTTP 401），未取数、未建批次；上线后的 12:10 轮次自动恢复，无需手工补建任务或补触发。
 - **回退**：保留发布前版本 `/opt/work-atlas/releases/20261226-112843`、发布前旧本机配置备份 `data/backups/dm_scheduler_local_before_cloud_20261226.json`、线上配置审计（保存/停用/恢复共 5 个 revision，无删除接口）。如需回退前端/后端：切回上一 release 并重启 `work-atlas`；如需放弃云端配置来源：停用计划任务、将旧本机配置模板恢复并重新启用任务，且切勿重复触发同一窗口的同步。
+
+## 14. 本机接管与本地员工档案（2026-12-28）
+
+> 日常操作、验收证据与故障处理以 [DM 同步本地接管与日常运维 SOP](../../docs/运维/DM同步本地接管与日常运维SOP_2026-12-28.md) 为准。
+
+- 云端员工档案/API Key 配置方案已回退；当前生产仍是原单机版本。员工档案和 DataDrive API Key 只保存在同步机本地，推荐通过根目录 `切换DM同步员工.bat`（菜单入口 `python -m tools.dm_sync.menu`）维护。
+- 档案元数据位于 `%USERPROFILE%\.dsh\datadrive_profiles.json`（设置 `DSH_HOME` 时在该目录下），API Key 保存在本机 `%USERPROFILE%\.dsh\.credentials.yaml` 的独立引用 `MCP_DATADRIVE_TOKEN_<档案ID大写>` 中；凭据与日志不提交 Git，页面/菜单不回显明文。每次取数按当次解析到的档案执行，取数日志按档案脱敏。
+- 旧云端只接受全局 `DM_SYNC_TOKEN` 接口时，手工运行和计划任务都要带 `--legacy`：`python -m tools.dm_sync.scheduler check --legacy`、`python -m tools.dm_sync.scheduler run --legacy --config tools/dm_sync/scheduler.json`。菜单里的检查/运行会自动传入该参数；`run_dm_sync.vbs` 也已使用 `--legacy`。
+- 本机计划任务使用 `tools/dm_sync/scheduler.json` 指向生产云端配置接口；本机没有节点身份，仍沿用全局令牌兼容路径。执行节点与租约保护代码（`--legacy` 以外的节点注册/租约模式）尚未发布，后续迁移需按 SOP 单独确认。
+- 验证：`test_dm_datadrive_profiles.py`、`test_dm_profile_menu.py`、`test_dm_legacy_mode.py`、`test_dm_scheduler.py`、`test_dm_scheduler_lease.py` 通过；2026-12-28 本机 17:21、17:26 两个自然周期已成功。运行日志与本地档案/密钥文件不要提交。
