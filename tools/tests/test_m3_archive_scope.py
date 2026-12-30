@@ -101,6 +101,23 @@ def main():
         gz_user = auth.get_user(conn, gz_uid)
         other_user = auth.get_user(conn, other_uid)
 
+        # 组件缓存范围指纹：同仓范围账号共享；总部全量、已选单仓、其他分公司隔离。
+        check("缓存范围：总部未选仓为 all",
+              warehouses.cache_scope_key(conn, admin) == "all",
+              warehouses.cache_scope_key(conn, admin))
+        gz_scope = warehouses.cache_scope_key(conn, gz_user)
+        check("缓存范围：广州账号为本仓 codes",
+              gz_scope == "codes:WMWHSE1", gz_scope)
+        check("缓存范围：另一分公司账号与广州隔离",
+              warehouses.cache_scope_key(conn, other_user) == "codes:WMWHSE2",
+              warehouses.cache_scope_key(conn, other_user))
+        admin_selected = dict(admin, selected_warehouse="WMWHSE1")
+        check("缓存范围：总部选仓后与同仓分公司共享且不同于 all",
+              warehouses.cache_scope_key(conn, admin_selected) == gz_scope != "all",
+              warehouses.cache_scope_key(conn, admin_selected))
+        check("缓存范围：未登录不共享",
+              warehouses.cache_scope_key(conn, None) is None)
+
         conn.execute("INSERT INTO daily_archive(biz_date,seq,group_no,warehouse_code) VALUES(?,?,?,?)",
                      ("2026-12-24", 1, "G1", "WMWHSE1"))
         conn.execute("INSERT INTO daily_archive(biz_date,seq,group_no,warehouse_code) VALUES(?,?,?,?)",

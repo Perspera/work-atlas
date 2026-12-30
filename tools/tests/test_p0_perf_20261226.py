@@ -155,8 +155,9 @@ def main():
         create_committed(conn, [row1], "p0-run-1", "2026-12-26 05:00:00")
         first = dm_incremental.apply_committed_batch(conn, "p0-run-1", applied_by="unit-test")
         check("首批落账 inserted=1", first["counts"].get("inserted") == 1, first["counts"])
+        stage = db.staging_connect()
         check("落账成功即删除该批 dm_sync_rows 暂存正文",
-              conn.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-run-1'").fetchone()["c"] == 0)
+              stage.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-run-1'").fetchone()["c"] == 0)
         shipped = conn.execute(
             "SELECT id, updated_at FROM ship_lines WHERE wms_no='P0-001' AND line_no='1'").fetchone()
         check("发运落账写入 ship_applied_at 元数据",
@@ -180,20 +181,22 @@ def main():
               and db.get_meta(conn, "ship_applied_at", "") == second["applied_at"],
               db.get_meta(conn, "ship_applied_at:WMWHSE1", ""))
         check("第二批暂存正文也已删除",
-              conn.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-run-2'").fetchone()["c"] == 0)
+              stage.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-run-2'").fetchone()["c"] == 0)
 
         # ---- 4. 存量清理：只删已落账批次，未落账/孤立批次保留 -----------------
         for i in range(5):
-            conn.execute("INSERT INTO dm_sync_rows(run_id, row_index, row_json) VALUES('p0-run-1', ?, '{}')", (i,))
+            stage.execute("INSERT INTO dm_sync_rows(run_id, row_index, row_json) VALUES('p0-run-1', ?, '{}')", (i,))
         for i in range(3):
-            conn.execute("INSERT INTO dm_sync_rows(run_id, row_index, row_json) VALUES('p0-zombie', ?, '{}')", (i,))
+            stage.execute("INSERT INTO dm_sync_rows(run_id, row_index, row_json) VALUES('p0-zombie', ?, '{}')", (i,))
+        stage.commit()
         result = sync_ledger.cleanup_applied_rows(conn, chunk=2)
         check("cleanup_applied_rows 只删已落账批次正文",
               result.get("deleted") == 5
-              and conn.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-run-1'").fetchone()["c"] == 0
-              and conn.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-zombie'").fetchone()["c"] == 3,
+              and stage.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-run-1'").fetchone()["c"] == 0
+              and stage.execute("SELECT COUNT(*) AS c FROM dm_sync_rows WHERE run_id='p0-zombie'").fetchone()["c"] == 3,
               result)
     finally:
+        db.close_staging()
         db.DB_PATH, db.DATA_DIR = old[0], old[1]
         try:
             if conn is not None:

@@ -193,7 +193,8 @@ def main():
         check("配置接口返回分支/仓库/账号/查询目录",
               exc is None and res and len(res["warehouses"]) >= 16 and res["queries"] and "error" not in res["queries"][0])
         check("配置接口标记总部不限",
-              res["scope"]["is_hq"] is True and res["queries"][0]["code"] == "receipt_putaway")
+              res["scope"]["is_hq"] is True
+              and any(q.get("code") == "receipt_putaway" for q in res["queries"]))
     finally:
         if conn is not None:
             try:

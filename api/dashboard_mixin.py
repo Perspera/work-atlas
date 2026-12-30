@@ -4,6 +4,7 @@
 from backend.domain import alerts
 from backend.core import auth
 from backend.core import db
+from backend.core import warehouses
 import json
 import re
 from backend.domain import rules
@@ -547,8 +548,15 @@ class DashboardMixin:
             }
         )
 
-    def api_widget(self, _match, _query):
-        body = self.read_json()
+    def _widget_cache_scope(self):
+        """当前请求可共享的组件缓存范围；失败时返回 None（退回按账号隔离）。"""
+        try:
+            return warehouses.cache_scope_key(self.conn, self.user)
+        except Exception:  # noqa: BLE001 - 范围指纹失败不能影响取数本身
+            return None
+
+    def _widget_calc(self, body):
+        """计算单个组件数据（POST /api/widget 与 /api/widgets/batch 共用）。"""
         widget_type = body.get("widget_type") or "bar"
         if widget_type not in (
             "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text", "cards"
@@ -573,13 +581,14 @@ class DashboardMixin:
             context = {"period": period, "offset": max(-520, min(0, offset))}
 
         if widget_type == "text":
-            self.json_out({"kind": "text", "text": body.get("text") or ""})
-            return
+            return {"kind": "text", "text": body.get("text") or ""}
         archive_mode = (body.get("mode") or "live") == "archive"
+        # 归档表仅在只读路径装了范围视图；archive 模式沿用逐账号缓存，不跨账号共享。
+        cache_scope = None if archive_mode else self._widget_cache_scope()
         if widget_type in ("kpi", "progress"):
             data = widgets.single_value(
                 self.conn, date, self.user["id"], spec, self.with_amount(),
-                archive=archive_mode, context=context,
+                archive=archive_mode, context=context, scope=cache_scope,
             )
             if spec.get("compare"):
                 if context:
@@ -589,6 +598,7 @@ class DashboardMixin:
                         prev = widgets.single_value(
                             self.conn, date, self.user["id"], spec, self.with_amount(),
                             context={"period": context["period"], "offset": context["offset"] - 1},
+                            scope=cache_scope,
                         )
                         data["prev_value"] = prev.get("value")
                         data["prev_date"] = "上期同期"
@@ -599,7 +609,8 @@ class DashboardMixin:
                         prev_date = rules.previous_biz_date(self.conn, date)
                     if prev_date:
                         prev = widgets.single_value(
-                            self.conn, prev_date, self.user["id"], spec, self.with_amount()
+                            self.conn, prev_date, self.user["id"], spec, self.with_amount(),
+                            scope=cache_scope,
                         )
                         data["prev_value"] = prev.get("value")
                         data["prev_date"] = prev_date
@@ -607,18 +618,41 @@ class DashboardMixin:
                 before = data.get("prev_value")
                 if isinstance(current, (int, float)) and isinstance(before, (int, float)) and before:
                     data["delta"] = (current - before) / before
-            self.json_out({"kind": "value", **data, "spec": widgets.normalize_spec(spec)})
-            return
+            return {"kind": "value", **data, "spec": widgets.normalize_spec(spec)}
         if widget_type in ("funnel",):
             overview = rules.overview(self.conn, date, self.user["id"], self.with_amount())
-            self.json_out({"kind": "funnel", "items": overview["funnel"], "biz_date": date})
-            return
+            return {"kind": "funnel", "items": overview["funnel"], "biz_date": date}
         data = widgets.run(
             self.conn, date, self.user["id"], spec, self.with_amount(),
-            archive=archive_mode, context=context,
+            archive=archive_mode, context=context, scope=cache_scope,
         )
         data["biz_date"] = date
-        self.json_out(data)
+        return data
+
+    def api_widget(self, _match, _query):
+        self.json_out(self._widget_calc(self.read_json()))
+
+    def api_widgets_batch(self, _match, _query):
+        """一屏组件批量取数：按提交顺序返回，单个失败只标记该项，不影响其他组件。"""
+        body = self.read_json()
+        items = body.get("items")
+        if not isinstance(items, list) or not items:
+            raise ApiError(400, "items 必须是非空数组")
+        if len(items) > 40:
+            raise ApiError(400, "单次最多 40 个组件")
+        out = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                out.append({"index": index, "error": "组件参数必须是对象"})
+                continue
+            try:
+                data = self._widget_calc(item)
+                out.append({"index": index, "data": data})
+            except ApiError as exc:
+                out.append({"index": index, "error": exc.message})
+            except Exception:  # noqa: BLE001 - 单组件异常不影响整屏
+                out.append({"index": index, "error": "组件计算失败"})
+        self.json_out({"items": out})
 
     def api_pending_detail(self, _match, query):
         """待组波明细：所选订单日期中波次号为空的行。"""

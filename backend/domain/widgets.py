@@ -14,17 +14,31 @@ from backend.core import db
 from backend.domain import rules
 
 # ---------------------------------------------------------------- 结果缓存
-# 键里带数据版本号：任何写操作都会自增版本，缓存立即失效；
-# 30 秒 TTL 只是兜住并发写入后的短暂窗口，避免读到旧值。
+# 键只用业务参数，不再带全局数据版本：后台 DM/快照增量落账会频繁推进版本，
+# 若版本进键，一次落账就会让整屏所有组件同时失效并重算，多客户端叠加会雪崩。
+# 缓存按“仓库范围指纹”（scope）共享：数据范围由请求连接的 TEMP VIEW 约束，同范围
+# 的多个账号（或总部选同一仓、分公司看同一仓）看到的结果一致，不再按 user_id 各算一遍。
+# 未提供 scope 的调用仍按 user_id 隔离；archive 模式不传 scope，保持逐账号隔离。
+# 前端仍通过 SSE/meta 收到变更信号；缓存 90 秒内直接命中，过期后先返回旧值并后台
+# 单飞刷新，最长 600 秒兜底，避免每次轮询都重新压库。
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
-_CACHE_TTL = 30.0
-_CACHE_MAX = 512
+_CACHE_TTL = 90.0
+#: 过期后仍可先返回旧值、同时在后台单飞重算的最长时间。
+#: 这样浏览器刷新拿到的是“立即可用的上一版”，不会卡在整屏 40 个组件的重算上；
+#: 超过该时间才同步重算，避免长期不用的键无限期返回旧数据。
+_CACHE_STALE_MAX = 600.0
+#: 键里带范围指纹 / context（周期等），多仓多屏的变体会远多于 512；
+#: 上限太小会互相淘汰，导致每次刷新都重新冷算。2048 足以容纳多仓多屏的变体。
+_CACHE_MAX = 2048
 
 
-def _cache_key(kind, biz_date, user_id, spec, with_amount, archive, version, context=None):
+def _cache_key(kind, biz_date, user_id, spec, with_amount, archive, version, context=None, scope=None):
+    # version 参数保留以兼容调用方，但故意不进键：缓存按 TTL 过期，不随全局版本整体失效。
+    # scope 有值时替代 user_id 作为隔离维度；scope=None 保持旧的逐账号隔离行为。
     return json.dumps(
-        [kind, version, biz_date, user_id, bool(with_amount), bool(archive), spec, context or {}],
+        [kind, biz_date, scope if scope is not None else user_id,
+         bool(with_amount), bool(archive), spec, context or {}],
         sort_keys=True,
         ensure_ascii=False,
         default=str,
@@ -51,6 +65,93 @@ def _cache_put(key, value):
             oldest = min(_CACHE.items(), key=lambda kv: kv[1][0])[0]
             _CACHE.pop(oldest, None)
         _CACHE[key] = (time.time(), value)
+
+
+# 同一 cache key 只让一个线程真正计算，其余并发请求等待并复用结果；
+# 避免数据版本变化后多个标签页/轮询同时重算同一屏（缓存雪崩）。
+_INFLIGHT = {}
+_INFLIGHT_WAIT = 120.0
+# 进程内组件重取数并发上限，避免多个不同屏幕同时打满 CPU 与数据库。
+_COMPUTE_GATE = threading.BoundedSemaphore(2)
+
+
+def _store_cache(key, value):
+    with _CACHE_LOCK:
+        if len(_CACHE) >= _CACHE_MAX and key not in _CACHE:
+            oldest = min(_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _CACHE.pop(oldest, None)
+        _CACHE[key] = (time.time(), value)
+
+
+def _background_refresh(key, compute, event):
+    acquired = False
+    try:
+        # 后台刷新只利用空闲算力：拿不到闸门就放弃本次刷新，保留旧值。
+        # 绝不排队占住闸门，否则 TTL 集中到期时几十个后台线程会把前台冷键请求饿死。
+        acquired = _COMPUTE_GATE.acquire(False)
+        if not acquired:
+            return
+        value = compute()
+        _store_cache(key, value)
+    except Exception:  # noqa: BLE001 - 后台刷新失败保留旧值，下次请求再试
+        pass
+    finally:
+        if acquired:
+            _COMPUTE_GATE.release()
+        with _CACHE_LOCK:
+            _INFLIGHT.pop(key, None)
+        event.set()
+
+
+def _cache_compute(key, compute):
+    for _ in range(2):
+        now = time.time()
+        with _CACHE_LOCK:
+            item = _CACHE.get(key)
+            if item is not None:
+                age = now - item[0]
+                if age <= _CACHE_TTL:
+                    return dict(item[1])
+                if age <= _CACHE_STALE_MAX:
+                    # stale-while-revalidate：命中过期但未超上限的旧值先返回；
+                    # 同一个 key 只启动一个后台刷新线程，其余请求继续吃旧值。
+                    if key not in _INFLIGHT:
+                        event = threading.Event()
+                        _INFLIGHT[key] = event
+                        worker = threading.Thread(
+                            target=_background_refresh,
+                            args=(key, compute, event),
+                            name="widget-refresh",
+                            daemon=True,
+                        )
+                        worker.start()
+                    return dict(item[1])
+                _CACHE.pop(key, None)
+            event = _INFLIGHT.get(key)
+            if event is None:
+                event = threading.Event()
+                _INFLIGHT[key] = event
+                leader = True
+            else:
+                leader = False
+        if not leader:
+            event.wait(_INFLIGHT_WAIT)
+            with _CACHE_LOCK:
+                item = _CACHE.get(key)
+                if item is not None and time.time() - item[0] <= _CACHE_TTL:
+                    return dict(item[1])
+            continue
+        try:
+            with _COMPUTE_GATE:
+                value = compute()
+            _store_cache(key, value)
+            return dict(value)
+        finally:
+            with _CACHE_LOCK:
+                _INFLIGHT.pop(key, None)
+            event.set()
+    with _COMPUTE_GATE:
+        return compute()
 
 
 def _zone_names(conn):
@@ -1088,8 +1189,8 @@ def _labor_hour_series(conn, biz_date, user_id, spec, archive=False):
 
 # ---------------------------------------------------------------- 周/月/季度汇总组件
 _SUMMARY_CACHE = {}
-_SUMMARY_CACHE_TTL = 30.0
-_SUMMARY_CACHE_MAX = 64
+_SUMMARY_CACHE_TTL = 90.0
+_SUMMARY_CACHE_MAX = 256
 _SUMMARY_CACHE_LOCK = threading.Lock()
 
 _SUMMARY_GROUP_FIELDS = {
@@ -1154,7 +1255,7 @@ def _summary_context(context):
 
 def _summary_payload(conn, biz_date, user_id, context, with_amount):
     period, offset = _summary_context(context)
-    key = (db.get_version(conn), biz_date, user_id, bool(with_amount), period, offset)
+    key = (biz_date, user_id, bool(with_amount), period, offset)
     now = time.time()
     item = _SUMMARY_CACHE.get(key)
     if item and now - item[0] <= _SUMMARY_CACHE_TTL:
@@ -1177,7 +1278,7 @@ def _summary_payload(conn, biz_date, user_id, context, with_amount):
 def prime_summary_cache(conn, biz_date, user_id, context, with_amount, data):
     """把 /api/labor/summary 已算好的结果塞进组件缓存，避免汇总页重复计算。"""
     period, offset = _summary_context(context)
-    key = (db.get_version(conn), biz_date, user_id, bool(with_amount), period, offset)
+    key = (biz_date, user_id, bool(with_amount), period, offset)
     with _SUMMARY_CACHE_LOCK:
         _SUMMARY_CACHE[key] = (time.time(), data)
 
@@ -1529,19 +1630,19 @@ def _visible_columns(columns, spec):
     return [by_key[k] for k in keys if k not in hidden]
 
 
-def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
-    """执行组件取数，返回统一结构（带缓存，按数据版本失效）。"""
+def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None, scope=None):
+    """执行组件取数，返回统一结构（带缓存，按仓库范围/账号隔离，按 TTL 刷新）。"""
     spec = normalize_spec(spec)
     key = _cache_key("run", biz_date, user_id, spec, with_amount, archive,
-                     db.get_version(conn), context)
-    cached = _cache_get(key)
-    if cached is not None:
-        return cached
-    data = _run_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
-    if data.get("kind") == "rows":
-        data["columns"] = _visible_columns(data.get("columns"), spec)
-    _cache_put(key, data)
-    return data
+                     None, context, scope=scope)
+
+    def compute():
+        data = _run_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
+        if data.get("kind") == "rows":
+            data["columns"] = _visible_columns(data.get("columns"), spec)
+        return data
+
+    return _cache_compute(key, compute)
 
 
 #: 本地拦截分析图表共用的整页聚合：3 张图同源，按「库版本 + 数据日 + 采集时间」缓存，
@@ -1697,17 +1798,16 @@ def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False
     }
 
 
-def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None):
-    """KPI 组件：单一聚合值（带缓存，按数据版本失效）。"""
+def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=None,
+                 scope=None):
+    """KPI 组件：单一聚合值（带缓存，按仓库范围/账号隔离，按 TTL 刷新）。"""
     spec = normalize_spec(spec)
     key = _cache_key("kpi", biz_date, user_id, spec, with_amount, archive,
-                     db.get_version(conn), context)
-    cached = _cache_get(key)
-    if cached is not None:
-        return cached
-    data = _single_value_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
-    _cache_put(key, data)
-    return data
+                     None, context, scope=scope)
+    return _cache_compute(
+        key,
+        lambda: _single_value_uncached(conn, biz_date, user_id, spec, with_amount, archive, context),
+    )
 
 
 def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False,

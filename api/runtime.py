@@ -5,6 +5,7 @@
 """
 import os
 import queue
+import random
 import sys
 import threading
 import time
@@ -42,9 +43,20 @@ def log_line(message):
 
 # ---------------------------------------------------------------- 广播
 class Hub:
+    #: 服务端合并窗口：同一时间窗内只向浏览器推一次 update。
+    #: DM 增量每仓落账都会 broadcast；若逐条转发，旧版本前端每个事件都会
+    #: invalidateQueries() 重取全部接口，多仓多客户端时会把后端打满。
+    #: 这里只保留最新一条 pending，每 180 秒发一轮；同一轮内每个连接随机
+    #: 错开 0–40 秒收到（避免几十个标签页同一秒整屏重取把数据库打满）。
+    MIN_INTERVAL = 180.0
+    SPREAD = 40.0
+
     def __init__(self):
         self._lock = threading.Lock()
         self._clients = []
+        self._last_sent = 0.0
+        self._pending = None
+        self._timer = None
 
     def register(self):
         q = queue.Queue(maxsize=32)
@@ -57,14 +69,53 @@ class Hub:
             if q in self._clients:
                 self._clients.remove(q)
 
-    def broadcast(self, version):
-        with self._lock:
-            clients = list(self._clients)
+    def _emit_locked(self):
+        payload = self._pending
+        self._pending = None
+        if payload is None:
+            return
+        self._last_sent = time.time()
+        clients = list(self._clients)
         for q in clients:
-            try:
-                q.put_nowait(version)
-            except queue.Full:
-                pass
+            delay = random.uniform(0.0, self.SPREAD)
+            if delay < 0.05:
+                self._deliver(q, payload)
+                continue
+            timer = threading.Timer(delay, self._deliver, args=(q, payload))
+            timer.daemon = True
+            timer.start()
+
+    @staticmethod
+    def _deliver(q, payload):
+        try:
+            q.put_nowait(payload)
+        except queue.Full:
+            pass
+
+    def _flush(self):
+        with self._lock:
+            self._timer = None
+            self._emit_locked()
+
+    def broadcast(self, version, scope="global"):
+        """向所有 SSE 连接广播；scope=global 表示全量失效，warehouse:CODE 只失效该仓。
+
+        按 MIN_INTERVAL 合并：窗口内只保留最新一条，到点后统一发出，
+        避免每次 DM 落账都让所有打开页面整屏重取。
+        """
+        payload = {"version": version, "scope": scope or "global"}
+        with self._lock:
+            self._pending = payload
+            if self._timer is not None:
+                return
+            wait = self.MIN_INTERVAL - (time.time() - self._last_sent)
+            if wait <= 0:
+                self._emit_locked()
+                return
+            timer = threading.Timer(wait, self._flush)
+            timer.daemon = True
+            self._timer = timer
+            timer.start()
 
 
 HUB = Hub()
