@@ -204,7 +204,8 @@ def test_finalize_gate_and_reopen_flow():
         fin_checks = json.loads(run["checks"])["finalize"]
         assert fin_checks["ok"] is True and fin_checks["operator"] == "tester", fin_checks
         assert [c["name"] for c in fin_checks["checks"]] == [
-            "R6_cross_warehouse_additivity", "FINALIZE_live_reconcile", "FINALIZE_source_stability"]
+            "R6_cross_warehouse_additivity", "FINALIZE_live_reconcile",
+            "FINALIZE_source_stability", "FINALIZE_source_window"]
         # finalized 后禁止自动重算；必须先 reopen
         try:
             engine.run_settle(conn, WH1, D, now="2027-01-10 02:01:00")

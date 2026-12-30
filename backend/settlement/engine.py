@@ -7,7 +7,8 @@
 - settle 阶段：行级/自洽/空覆盖保护（R1、R8 等），不过则本次 revision 补偿删除并 failed；
 - finalize 阶段：R2（同仓同日存在 daily_archive 时与 fact 对账；无档案为不适用）、
   R6（实时跨仓可加总对账）、FINALIZE_live_reconcile（finalize 当刻现算 vs 当前事实）、
-  FINALIZE_source_stability（发运/入库来源在最近 2 个完整自然日内无写入的观察窗）；
+  FINALIZE_source_stability（发运/入库来源在最近 2 个完整自然日内无写入的观察窗）、
+  FINALIZE_source_window（业务日已走出仍生效的源取数窗口且来源已静默）；
 - cleanup 阶段：R7 由 `tools/cold_archive/cleanup.py` 的 finalized/归档/盘外确认/行级终态门禁执行。
 
 R3（人效）/R4（电池）/R5（PMS）的按仓日结事实与归档改造尚未实现，明确标记为
@@ -26,8 +27,9 @@ from backend.core import db
 from backend.core import warehouses
 from backend.settlement import facts_inbound
 from backend.settlement import facts_order
-from backend.settlement import ledger
+from backend.settlement import ledger, source_watermark
 from backend.settlement import stability
+from backend.settlement import window_policy
 
 
 class SettlementEngineError(Exception):
@@ -301,6 +303,14 @@ def run_settle(conn, warehouse_code, biz_date, trigger="manual", operator="", no
     run = ledger.begin_settle(conn, warehouse_code, biz_date, trigger=trigger, operator=operator, note=note, now=ts)
     run_id = run["run_id"]
     revision = int(run["revision"])
+    try:
+        watermark = source_watermark.collect(conn, warehouse_code, biz_date)
+        watermark_text = source_watermark.to_text(watermark)
+    except Exception:
+        # 水位只用于发现后续来源变化，不能因轻量指纹失败阻断正式结算；
+        # 缺失时按“来源已变化”处理，下一晚仍会重算并补齐水位。
+        watermark = None
+        watermark_text = None
     results = {}
     checks = []
     try:
@@ -334,9 +344,11 @@ def run_settle(conn, warehouse_code, biz_date, trigger="manual", operator="", no
             "checks": checks,
         }
         if summary["settle_ok"]:
-            fin = ledger.finish_settle(conn, run_id, status="done", checks=payload, source_counts=counts, now=ts)
+            fin = ledger.finish_settle(conn, run_id, status="done", checks=payload, source_counts=counts,
+                                       source_watermark=watermark_text, now=ts)
             return {"ok": True, "reconciled": summary["ok"], "finalize_ready": payload["finalize_ready"],
-                    "run": fin["run"], "state": fin["state"], "checks": payload, "source_counts": counts}
+                    "run": fin["run"], "state": fin["state"], "checks": payload, "source_counts": counts,
+                    "source_watermark": watermark}
         _purge_revision(conn, warehouse_code, biz_date, revision)
         payload["ok"] = False
         payload["settle_ok"] = False
@@ -423,8 +435,14 @@ def cross_warehouse_check(conn, biz_date):
     return _check("R6_cross_warehouse_additivity", ok, detail, stage="finalize")
 
 
-def evaluate_finalize_checks(conn, warehouse_code, biz_date, today=None):
-    """finalize 当刻要满足的动态检查：R6 跨仓可加总 + 本仓现算只读对账一致 + 来源稳定观察窗。"""
+def _finalize_now(today, now):
+    """把 finalize 参考时刻归一到 today 当天（now 只取时分秒），便于测试与夜间假时钟复现。"""
+    value = window_policy._as_datetime(now)
+    return datetime.datetime.combine(today, value.time())
+
+
+def evaluate_finalize_checks(conn, warehouse_code, biz_date, today=None, now=None):
+    """finalize 当刻动态检查：R6 + 本仓只读对账 + 来源稳定观察窗 + 源窗口/静默门。"""
     checks = [cross_warehouse_check(conn, biz_date)]
     try:
         from backend.settlement import reconcile
@@ -443,10 +461,22 @@ def evaluate_finalize_checks(conn, warehouse_code, biz_date, today=None):
     except Exception as exc:
         checks.append(_check(stability.CHECK_NAME, False,
                              "error: %s: %s" % (type(exc).__name__, exc), stage="finalize"))
+    try:
+        ref_today = today or datetime.date.today()
+        if isinstance(ref_today, str):
+            ref_today = datetime.datetime.strptime(ref_today, "%Y-%m-%d").date()
+        elif isinstance(ref_today, datetime.datetime):
+            ref_today = ref_today.date()
+        gate = window_policy.finalize_status(conn, warehouse_code, biz_date, _finalize_now(ref_today, now))
+        checks.append(_check("FINALIZE_source_window", bool(gate.get("ok")), gate.get("detail", ""),
+                             stage="finalize"))
+    except Exception as exc:
+        checks.append(_check("FINALIZE_source_window", False,
+                             "error: %s: %s" % (type(exc).__name__, exc), stage="finalize"))
     return checks
 
 
-def _finalize_evaluation(conn, warehouse_code, biz_date, today=None):
+def _finalize_evaluation(conn, warehouse_code, biz_date, today=None, now=None):
     """返回 (blockers, dynamic_checks)；dynamic_checks 仅在当前 run 可读时计算。"""
     blockers = []
     state = ledger.get_settle_state(conn, warehouse_code, biz_date)
@@ -484,7 +514,7 @@ def _finalize_evaluation(conn, warehouse_code, biz_date, today=None):
     dynamic_checks = []
     if run and int(run.get("revision") or 0) == cur_rev and run.get("status") == "done":
         try:
-            dynamic_checks = evaluate_finalize_checks(conn, warehouse_code, biz_date, today=today)
+            dynamic_checks = evaluate_finalize_checks(conn, warehouse_code, biz_date, today=today, now=now)
         except Exception as exc:
             dynamic_checks = [_check("FINALIZE_dynamic_checks", False,
                                      "error: %s: %s" % (type(exc).__name__, exc), stage="finalize")]
@@ -496,20 +526,24 @@ def _finalize_evaluation(conn, warehouse_code, biz_date, today=None):
     return blockers, dynamic_checks
 
 
-def finalize_blockers(conn, warehouse_code, biz_date, today=None):
+def finalize_blockers(conn, warehouse_code, biz_date, today=None, now=None):
     """返回不能 finalize 的原因列表；空列表表示三张 fact 的 scope 内全部门禁通过。
 
     门：settled 且当前 revision run=done；settle 对账无失败且无未声明占位；finalize 当刻
-    R6 跨仓可加总、现算只读对账、来源稳定观察窗（连续 2 个完整自然日无写入）全部通过；
-    业务日至少落后入库尾期 5 天。R3/R4/R5 不在本引擎 scope 内；R7 在 cleanup 单独执行——
+    R6 跨仓可加总、现算只读对账、来源稳定观察窗（连续 2 个完整自然日无写入）、
+    已走出仍生效的源窗口且来源静默全部通过；业务日至少落后入库尾期 5 天。
+    R3/R4/R5 不在本引擎 scope 内；R7 在 cleanup 单独执行——
     本函数放行不等于允许删除任何原始行。
     """
-    return _finalize_evaluation(conn, warehouse_code, biz_date, today=today)[0]
+    return _finalize_evaluation(conn, warehouse_code, biz_date, today=today, now=now)[0]
 
 
 def finalize_checked(conn, warehouse_code, biz_date, operator="", today=None, now=None):
     """满足 finalize_blockers 才允许 finalize；否则抛 SettlementEngineError。"""
-    blockers, dynamic_checks = _finalize_evaluation(conn, warehouse_code, biz_date, today=today)
+    if isinstance(now, datetime.datetime):
+        now = now.strftime("%Y-%m-%d %H:%M:%S")
+    blockers, dynamic_checks = _finalize_evaluation(
+        conn, warehouse_code, biz_date, today=today, now=now)
     if blockers:
         raise SettlementEngineError("不能 finalize：%s" % "；".join(blockers))
     # 把 finalize 当刻的动态证据固化到当前 run 的 checks（保留 settle 阶段内容），

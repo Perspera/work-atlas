@@ -2736,15 +2736,13 @@ REBUILD_WINDOW_DAYS = 45
 
 def _settled_snapshot_dates(conn):
     """已日结（finalized）的业务日：原始行可能已冷归档清理，快照不得再重算。"""
-    for sql in (
-        "SELECT biz_date FROM settle_state WHERE state='finalized'",
-        "SELECT biz_date FROM settle_state WHERE finalized=1",
-    ):
-        try:
-            return {r["biz_date"] for r in conn.execute(sql) if r["biz_date"]}
-        except Exception:  # noqa: BLE001 - 结算表尚未建立（M4）时全部视为未日结
-            continue
-    return set()
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT biz_date FROM settle_state WHERE status='finalized'"
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - 结算表尚未建立（M4）时全部视为未日结
+        return set()
+    return {r["biz_date"] for r in rows if r["biz_date"]}
 
 
 def rebuild_snapshots(conn, window_days=None):

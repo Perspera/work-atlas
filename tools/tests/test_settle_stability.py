@@ -41,6 +41,9 @@ def _make():
     conn.execute("ALTER TABLE ship_lines ADD COLUMN wave_person TEXT")
     conn.execute("INSERT INTO part_master(sku, price) VALUES ('A1', 100.0)")
     conn.execute("INSERT INTO work_breaks(start_time, end_time, enabled) VALUES ('12:00','13:00',1)")
+    # 本文件聚焦来源稳定/重开门禁；业务日窗口与静默门在 test_settle_source_policy.py 专测。
+    # 显式把最小业务日年龄固定为 1 天，避免默认 manifest 窗口(10+1)挡住这些用例。
+    db.set_meta(conn, "settle_lag_days", "1")
     return tmp, conn
 
 
@@ -155,7 +158,7 @@ def test_engine_finalize_stability_evidence_and_audit_reopen_only_unstable():
         fin = json.loads(run["checks"])["finalize"]
         names = [c["name"] for c in fin["checks"]]
         assert names == ["R6_cross_warehouse_additivity", "FINALIZE_live_reconcile",
-                         "FINALIZE_source_stability"], names
+                         "FINALIZE_source_stability", "FINALIZE_source_window"], names
         stab = fin["checks"][2]
         assert stab["ok"] is True and "idle_days=2" in stab["detail"] and "inbound_rows=1" in stab["detail"], stab
 

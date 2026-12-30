@@ -51,6 +51,10 @@ def _make():
     _ins(conn, WH1, "R3", D2)
     _ins(conn, WH2, "R4", D2)
     conn.commit()
+    # 这些用例关注夜间编排/幂等/范围；业务日窗口策略用显式最小年龄 1 天固定，
+    # 专门的滞后/静默/水位用例见 test_settle_source_policy.py。
+    db.set_meta(conn, "settle_lag_days", "1")
+    conn.commit()
     return tmp, conn, old_dir
 
 
@@ -90,7 +94,7 @@ def test_nightly_settles_recent_days_and_is_idempotent_per_night():
         _restore(old_dir)
 
 
-def test_nightly_next_day_skips_finalized_and_retries_others():
+def test_nightly_next_day_skips_finalized_and_reruns_only_changed_sources():
     tmp, conn, old_dir = _make()
     try:
         assert nightly.nightly_tick(conn, now=_now("2026-12-30", "02:00:00"))["settled"] == 3
@@ -101,14 +105,33 @@ def test_nightly_next_day_skips_finalized_and_retries_others():
             (WH1, D2),
         )
         conn.commit()
+        # 次晚来源未变：settled 仓日不再每晚空转造新 revision；finalized 仍跳过。
         res = nightly.nightly_tick(conn, now=_now("2026-12-31", "02:00:00"))
         assert res["ran"] is True, res
-        assert res["settled"] == 2 and res["failed"] == 0, res
+        assert res["settled"] == 0 and res["failed"] == 0 and res["runs"] == [], res
         assert res["skipped"]["finalized"] == 1, res
+        assert res["skipped"]["unchanged"] == 2, res
         assert ledger.get_settle_state(conn, WH1, D2)["current_revision"] == 1
         assert ledger.get_settle_state(conn, WH1, D2)["status"] == "finalized"
+        assert ledger.get_settle_state(conn, WH1, D1)["current_revision"] == 1
+        assert ledger.get_settle_state(conn, WH2, D2)["current_revision"] == 1
+
+        # 来源发生晚到/更正（数量与 updated_at 变化）：只重算非 finalized 的已变仓日。
+        conn.execute(
+            "UPDATE inbound_lines SET qty_recv=qty_recv+1, updated_at='2026-12-30 10:00:00' "
+            "WHERE warehouse_code=? AND recv_no IN ('R1','R4')", (WH1,))
+        conn.execute(
+            "UPDATE inbound_lines SET qty_recv=qty_recv+1, updated_at='2026-12-30 10:00:00' "
+            "WHERE warehouse_code=? AND recv_no='R4'", (WH2,))
+        conn.commit()
+        res2 = nightly.nightly_tick(conn, now=_now("2026-12-31", "03:00:00"))
+        assert res2["ran"] is True, res2
+        assert res2["settled"] == 2 and res2["failed"] == 0, res2
+        assert {(r["warehouse"], r["date"]) for r in res2["runs"]} == {(WH1, D1), (WH2, D2)}, res2["runs"]
         assert ledger.get_settle_state(conn, WH1, D1)["current_revision"] == 2
         assert ledger.get_settle_state(conn, WH2, D2)["current_revision"] == 2
+        assert ledger.get_settle_state(conn, WH1, D2)["current_revision"] == 1
+        assert ledger.get_settle_state(conn, WH1, D2)["status"] == "finalized"
     finally:
         conn.close()
         _restore(old_dir)
@@ -228,6 +251,105 @@ def test_nightly_auto_finalizes_only_ready_states():
         res4 = nightly.nightly_tick(conn, now=_now("2027-01-10", "02:20:00"))
         assert res4["finalize"]["finalized"] == 0, res4["finalize"]
         assert ledger.get_settle_state(conn, WH1, D1)["status"] == "settled"
+    finally:
+        conn.close()
+        _restore(old_dir)
+
+
+def test_nightly_scope_limits_settle():
+    """settle_warehouses 限定夜间自动结算范围：范围外仓不生成 settled 状态。"""
+    tmp, conn, old_dir = _make()
+    try:
+        # 只允许广州，且验证大小写/空白规范化
+        db.set_meta(conn, "settle_warehouses", " wmwhse1 ")
+        assert nightly._configured_warehouses(conn) == [WH1]
+        assert nightly._warehouses(conn) == [WH1]
+        res = nightly.nightly_tick(conn, now=_now("2026-12-30", "02:00:00"))
+        assert res["ran"] is True and res["failed"] == 0, res
+        assert res["settled"] == 2, res
+        assert {(r["warehouse"], r["date"]) for r in res["runs"]} == {(WH1, D1), (WH1, D2)}, res["runs"]
+        states = {(s["warehouse_code"], s["biz_date"]) for s in ledger.list_settle_states(conn)}
+        assert states == {(WH1, D1), (WH1, D2)}, states
+        assert ledger.get_settle_state(conn, WH2, D2) is None
+        assert all(s["status"] == "settled" for s in ledger.list_settle_states(conn))
+    finally:
+        conn.close()
+        _restore(old_dir)
+
+
+def test_nightly_scope_limits_auto_finalize():
+    """settle_warehouses 同时限定 auto-finalize：范围外已 settled 的仓日不推进。"""
+    tmp, conn, old_dir = _make()
+    try:
+        # 先不设范围，让 WH1/WH2 的 3 个仓日都成为 settled 存量
+        res = nightly.nightly_tick(conn, now=_now("2026-12-30", "02:00:00"))
+        assert res["ran"] is True and res["settled"] == 3, res
+        db.set_meta(conn, "settle_warehouses", WH1)
+        # 跨过尾期后的 2027-01-10 已不在最近 7 天滚动结算窗口内，只触发 auto-finalize
+        res2 = nightly.nightly_tick(conn, now=_now("2027-01-10", "02:00:00"))
+        assert res2["ran"] is True, res2
+        assert res2["settled"] == 0 and res2["failed"] == 0 and res2["runs"] == [], res2
+        assert res2["finalize"]["finalized"] == 2 and res2["finalize"]["errors"] == 0, res2["finalize"]
+        for d in (D1, D2):
+            st = ledger.get_settle_state(conn, WH1, d)
+            assert st["status"] == "finalized" and st["current_revision"] == 1, st
+        # 范围外已 settled 的 WH2 不 finalize
+        st2 = ledger.get_settle_state(conn, WH2, D2)
+        assert st2["status"] == "settled" and st2["current_revision"] == 1, st2
+        assert not st2.get("finalized_at"), st2
+    finally:
+        conn.close()
+        _restore(old_dir)
+
+
+def test_nightly_scope_unknown_or_empty_warehouse_is_fail_closed():
+    """配置了范围但仓不存在/未启用时，不得回退为全部启用仓。"""
+    tmp, conn, old_dir = _make()
+    try:
+        db.set_meta(conn, "settle_warehouses", "WMWHSE404")
+        assert nightly._configured_warehouses(conn) == ["WMWHSE404"]
+        assert nightly._warehouses(conn) == []
+        res = nightly.nightly_tick(conn, now=_now("2026-12-30", "02:00:00"))
+        assert res["ran"] is True, res
+        assert res["settled"] == 0 and res["failed"] == 0, res
+        assert res["runs"] == [], res["runs"]
+        assert res["finalize"]["finalized"] == 0, res["finalize"]
+        assert ledger.list_settle_states(conn) == []
+        # 逗号分隔但没有任何有效编码也应按空范围处理
+        db.set_meta(conn, "settle_warehouses", " , ，")
+        assert nightly._warehouses(conn) == []
+    finally:
+        conn.close()
+        _restore(old_dir)
+
+
+def test_auto_cleanup_scope_filters_enabled_policies():
+    """夜间自动清理也只处理范围内仓，即使范围外仓的清理策略已启用。"""
+    tmp, conn, old_dir = _make()
+    try:
+        for code in (WH1, WH2):
+            conn.execute("INSERT INTO cold_archive_policy(warehouse_code, enabled) VALUES (?,1)", (code,))
+        conn.commit()
+        from tools.cold_archive import cleanup as cleanup_mod
+        calls = []
+        orig = cleanup_mod.cleanup_days
+
+        def fake_cleanup(path, **kwargs):
+            calls.append(kwargs["warehouse_code"])
+            return {"warehouses": []}
+
+        cleanup_mod.cleanup_days = fake_cleanup
+        try:
+            today = datetime.date(2027, 1, 10)
+            now = _now("2027-01-10", "02:00:00")
+            out = nightly._auto_cleanup(conn, "nightly", today, now, warehouses={WH1})
+            assert out["ran"] is True, out
+            assert calls == [WH1], calls
+            calls[:] = []
+            nightly._auto_cleanup(conn, "nightly", today, now, warehouses=None)
+            assert calls == [WH1, WH2], calls
+        finally:
+            cleanup_mod.cleanup_days = orig
     finally:
         conn.close()
         _restore(old_dir)

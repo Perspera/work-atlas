@@ -522,6 +522,8 @@ NEW_PERMISSION_GRANTS = (
     ("action.plan.override", "action.scan"),
     ("action.plan.params", "action.scan"),
     ("action.plan.no_transfer", "action.scan"),
+    # 结算正式重开：沿用现有管理用户/权限的授权，已有管理员无需逐个重配。
+    ("action.settle.reopen", "action.users.manage"),
 )
 
 #: 已下线的权限点。版本合并成一个策略后 V1.5/V2 的专属码不再存在；审批发布流程

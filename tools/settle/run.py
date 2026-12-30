@@ -7,9 +7,9 @@
     # finalize 会实时校验 R6 跨仓可加总与本仓现算对账；只认证三张 fact 的 scope，不等于可删原始行
   python3 -m tools.settle.run --nightly-once            # 手动触发一轮夜间批处理（仍受时间窗限制）
   python3 -m tools.settle.run --status --warehouse WMWHSE1 --days 7
-  python3 -m tools.settle.run --reopen --date ... --warehouse ... --reason "补录后重开"
+  python3 -m tools.settle.run --reopen --date ... --warehouse ... --reason "补录后重开" --operator 管理员账号
   python3 -m tools.settle.run --audit-finalized         # 只读复核已 finalized 仓日是否仍满足当前门禁
-  python3 -m tools.settle.run --reopen-unstable-finalized --reason "稳定窗复核" --operator ops
+  python3 -m tools.settle.run --reopen-unstable-finalized --reason "稳定窗复核" --operator 管理员账号
 退出码：0 全部成功/无未决；1 有失败或被 finalize 门拒绝。
 """
 import argparse
@@ -56,7 +56,8 @@ def main(argv=None):
     parser.add_argument("--date", help="业务日 YYYY-MM-DD（run/finalize/reopen/status 用）")
     parser.add_argument("--warehouse", action="append", help="仓编码，可重复；缺省=所有启用仓")
     parser.add_argument("--trigger", default="manual", help="settle_run.trigger；手动默认 manual")
-    parser.add_argument("--operator", default="cli", help="操作人")
+    parser.add_argument("--operator", default="cli",
+                        help="操作人；正式重开须为持有 action.settle.reopen 权限的启用用户")
     parser.add_argument("--note", default=None)
     parser.add_argument("--finalize", action="store_true", help="结算成功后按 finalize 动态门禁尝试 finalize（只认证三张 fact 的 scope）")
     parser.add_argument("--reopen", action="store_true", help="重开已 finalized 的 (仓,日)，需 --reason")
@@ -89,6 +90,11 @@ def main(argv=None):
         if args.reopen_unstable_finalized:
             if not str(args.reason or "").strip():
                 parser.error("--reopen-unstable-finalized 需要 --reason")
+            try:
+                ledger.authorize_reopen(conn, args.operator)
+            except ledger.SettlementError as exc:
+                _print({"ok": False, "error": str(exc)})
+                return 1
             report = stability.reopen_unstable_finalized(
                 conn, operator=args.operator, reason=args.reason, today=args.today)
             _print(report)
@@ -96,6 +102,11 @@ def main(argv=None):
         if not args.date or not args.warehouse:
             parser.error("需要 --date 和 --warehouse（或使用 --status / --nightly-once / --audit-finalized / --reopen-unstable-finalized）")
         if args.reopen:
+            try:
+                ledger.authorize_reopen(conn, args.operator)
+            except ledger.SettlementError as exc:
+                _print({"ok": False, "error": str(exc)})
+                return 1
             for wh in args.warehouse:
                 st = ledger.reopen_settle(conn, wh, args.date, args.reason, operator=args.operator)
                 _print({"reopened": st})

@@ -68,6 +68,7 @@ PERMISSIONS = [
     ("action.users.manage", "动作", "管理用户与权限", "建用户/组、分配权限"),
     ("action.users.resetpwd", "动作", "重置他人密码", "给用户重置为临时密码"),
     ("action.audit.view", "动作", "查看审计日志", "查询操作记录"),
+    ("action.settle.reopen", "动作", "重开已定稿仓日", "重开已定稿的结算仓日，必须填写原因并留审计"),
 
     # 字段与数据
     ("field.amount", "字段", "查看金额", "金额（元/万元）相关指标"),
@@ -86,6 +87,7 @@ PRESETS = {
         "action.users.manage",
         "action.users.resetpwd",
         "action.audit.view",
+        "action.settle.reopen",
         "action.dashboard.publish",
         "action.dealers.manage",
         "action.alerts.manage",

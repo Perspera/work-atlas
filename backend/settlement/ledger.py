@@ -19,6 +19,27 @@ class SettlementError(Exception):
     """结算账本状态不允许当前操作。"""
 
 
+REOPEN_PERMISSION = "action.settle.reopen"
+
+
+def authorize_reopen(conn, operator):
+    """校验正式重开操作人：必须是启用用户且持有 action.settle.reopen 权限。"""
+    from backend.core import auth
+
+    username = str(operator or "").strip()
+    if not username:
+        raise SettlementError("正式重开必须指定有权限的操作人 --operator")
+    user = auth.get_user_by_username(conn, username)
+    if not user:
+        raise SettlementError("正式重开操作人不存在：%s" % username)
+    if (user["status"] or "") != "active":
+        raise SettlementError("正式重开操作人已停用：%s" % username)
+    if REOPEN_PERMISSION not in auth.effective_permissions(conn, user["id"]):
+        raise SettlementError(
+            "正式重开操作人 %s 缺少权限 %s" % (username, REOPEN_PERMISSION))
+    return user
+
+
 def _valid_date(biz_date):
     try:
         datetime.datetime.strptime(str(biz_date), "%Y-%m-%d")
@@ -31,6 +52,15 @@ def _json_text(value):
     if value is None or isinstance(value, str):
         return value
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _audit(conn, operator, action, target, detail):
+    """结算状态流转审计；失败不阻断账本事务（db.audit 自身也会吞掉异常）。"""
+    try:
+        db.audit(conn, {"id": None, "username": operator or "system"}, "", action, target,
+                 json.dumps(detail, ensure_ascii=False, sort_keys=True))
+    except Exception:
+        pass
 
 
 def _state(conn, warehouse_code, biz_date):
@@ -179,6 +209,8 @@ def finalize_settle(conn, warehouse_code, biz_date, operator="", now=None):
             "WHERE warehouse_code=? AND biz_date=?",
             (ts, operator or None, ts, warehouse_code, biz_date),
         )
+        _audit(conn, operator, "settle.finalize", "%s/%s" % (warehouse_code, biz_date),
+               {"revision": state["current_revision"], "at": ts})
     return _state(conn, warehouse_code, biz_date)
 
 
@@ -202,6 +234,10 @@ def reopen_settle(conn, warehouse_code, biz_date, reason, operator="", now=None)
             "reopen_reason=?, reopened_by=?, reopened_at=?, updated_at=? WHERE warehouse_code=? AND biz_date=?",
             (reason, operator or None, ts, ts, warehouse_code, biz_date),
         )
+        _audit(conn, operator, "settle.reopen", "%s/%s" % (warehouse_code, biz_date),
+               {"reason": reason, "previous_revision": state["current_revision"],
+                "previous_finalized_at": state.get("finalized_at"),
+                "previous_finalized_by": state.get("finalized_by"), "at": ts})
     return _state(conn, warehouse_code, biz_date)
 
 

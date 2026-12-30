@@ -80,6 +80,22 @@ def main():
         rows = {r["biz_date"] for r in conn.execute("SELECT biz_date FROM daily_snapshot")}
         check("旧日期快照未被重算", old_day not in rows and recent in rows, rows)
 
+        # finalized 仓日受旧快照保护；settled/pending 等非 finalized 仓日不阻止刷新。
+        finalized_day = (today - timedelta(days=2)).isoformat()
+        conn.execute("INSERT INTO wave_registry(biz_date, wave_no) VALUES(?,?)", (finalized_day, "FIN-W"))
+        conn.execute(
+            "INSERT INTO settle_state(warehouse_code, biz_date, current_revision, status, finalized_at, updated_at) "
+            "VALUES(?,?,?,?,?,?)",
+            ("WMWHSE1", finalized_day, 1, "finalized", "2026-12-30 02:00:00", "2026-12-30 02:00:00"),
+        )
+        conn.commit()
+        check("_settled_snapshot_dates 只认 finalized 状态",
+              rules._settled_snapshot_dates(conn) == {finalized_day},
+              rules._settled_snapshot_dates(conn))
+        refreshed2 = rules.rebuild_snapshots(conn)
+        check("已定稿仓日快照不被重算、未定稿仓日照常刷新",
+              finalized_day not in refreshed2 and recent in refreshed2, refreshed2)
+
         # 空结果绝不覆盖已有存档
         a = archive.snapshot(conn, recent, None, force=True)
         b = labor_archive.snapshot(conn, recent, None, force=True)
