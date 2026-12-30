@@ -14,6 +14,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from backend.core import snapshots  # noqa: E402
+from backend.domain import inbound_alert_config  # noqa: E402
 from backend.domain import inbound_flow  # noqa: E402
 
 WH1 = "WMWHSE1"
@@ -110,6 +111,24 @@ def _alerts(flow):
     return {a["key"]: a for a in flow["alerts"]}
 
 
+def _confirm(path, warehouse_code, overrides=None):
+    """测试辅助：写入该仓草稿并显式确认，使其阈值按预期生效。"""
+    overrides = overrides or {}
+    items = []
+    for key, _title, value, _unit, _label in inbound_flow.ALERT_DEFAULTS:
+        item = {"key": key, "threshold_value": value, "enabled": True}
+        if key in overrides:
+            item["threshold_value"], item["enabled"] = overrides[key]
+        items.append(item)
+    sc = snapshots.connect(readonly=False, path=path)
+    try:
+        inbound_alert_config.save_draft(sc, warehouse_code, items, now="2026-12-30 10:00:00")
+        inbound_alert_config.confirm(sc, warehouse_code, {"username": "tester", "display_name": "测试管理员"},
+                                     now="2026-12-30 10:01:00")
+    finally:
+        sc.close()
+
+
 def test_missing_snapshot_is_graceful():
     conn = _main_conn()
     try:
@@ -123,6 +142,8 @@ def test_missing_snapshot_is_graceful():
         assert flow["transit"] == {"by_load": [], "by_center": []}
         assert flow["unshipped"]["by_source"] == [] and flow["unreceived"]["by_date"] == []
         assert flow["thresholds_confirmed"] is False
+        assert flow["thresholds_state"]["any_confirmed"] is False
+        assert flow["thresholds_state"]["pending_warehouses"] == [WH1, WH2]
     finally:
         conn.close()
 
@@ -133,6 +154,8 @@ def test_snapshot_aggregates_amounts_and_alerts():
     try:
         path = os.path.join(tmp, "dm_snapshots.db")
         _snap_db(path)
+        _confirm(path, WH1)
+        _confirm(path, WH2)
         flow = inbound_flow.build_flow(conn, [WH1, WH2], ANCHOR, snapshot_path=path, now=NOW)
         assert flow["available"] is True and flow["snapshot_at"] == "2026-12-30 11:30:00"
         assert flow["coverage"]["box_status"] == {"warehouses": 2, "total": 2, "snapshot_at": "2026-12-30 11:30:00"}
@@ -215,7 +238,8 @@ def test_snapshot_aggregates_amounts_and_alerts():
                 a["pending_putaway_overdue"]["qty"], a["pending_putaway_overdue"]["amount"]) == (3, "行", 15.0, 34.5)
         assert a["pending_putaway_overdue"]["details"] == {"lines": 3}
         assert all(x["threshold"] == y[2] and x["threshold_unit"] == y[3] for x, y in zip(flow["alerts"], inbound_flow.ALERT_DEFAULTS))
-        assert flow["thresholds_confirmed"] is False
+        assert flow["thresholds_confirmed"] is True
+        assert flow["thresholds_state"]["all_confirmed"] is True
     finally:
         conn.close()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -227,6 +251,7 @@ def test_single_warehouse_scope_drops_other_warehouses():
     try:
         path = os.path.join(tmp, "dm_snapshots.db")
         _snap_db(path)
+        _confirm(path, WH1)
         flow = inbound_flow.build_flow(conn, [WH1], ANCHOR, snapshot_path=path, now=NOW)
         assert flow["coverage"]["box_status"] == {"warehouses": 1, "total": 1, "snapshot_at": "2026-12-30 11:30:00"}
         k = flow["kpi"]
@@ -269,6 +294,22 @@ def test_alert_config_overrides_threshold_and_disable():
         )
         sc.commit()
         sc.close()
+        # 只写草稿不确认：不生效，WH1 仍视为未确认，所有超期结果不显示、不计入。
+        draft_only = inbound_flow.build_flow(conn, [WH1], ANCHOR, snapshot_path=path, now=NOW)
+        assert draft_only["available"] is True
+        assert draft_only["thresholds_confirmed"] is False
+        assert draft_only["thresholds_state"]["any_confirmed"] is False
+        assert draft_only["kpi"]["unreceived"]["orders"] == 2  # 当期总量仍是业务事实
+        assert draft_only["kpi"]["unreceived"]["overdue_orders"] == 0
+        assert draft_only["unshipped"]["overdue_boxes"] == 0
+        assert all(x["count"] == 0 and x["qty"] == 0.0 and x["amount"] == 0.0 for x in draft_only["alerts"])
+
+        # 管理员确认后，草稿阈值才生效。
+        sc = snapshots.connect(readonly=False, path=path)
+        try:
+            inbound_alert_config.confirm(sc, WH1, {"username": "tester", "display_name": "测试管理员"})
+        finally:
+            sc.close()
         flow = inbound_flow.build_flow(conn, [WH1], ANCHOR, snapshot_path=path, now=NOW)
         a = _alerts(flow)
         assert a["transit_unconfirmed_overdue"]["count"] == 0 and a["transit_unconfirmed_overdue"]["qty"] == 0.0
@@ -279,8 +320,100 @@ def test_alert_config_overrides_threshold_and_disable():
         # 阈值只影响预警，不改变在途/未收的当期 KPI 与明细
         assert flow["kpi"]["transit"]["loads"] == 1 and flow["kpi"]["unreceived"]["orders"] == 2
         assert len(flow["transit"]["by_load"]) == 2
-        assert flow["thresholds_confirmed"] is False
+        assert a["transit_unconfirmed_overdue"]["threshold"] == 30.0
+        assert a["arrived_not_received_overdue"]["threshold"] is None  # 启用项为空：无统一展示阈值
+        assert (a["box_unshipped_overdue"]["count"], a["box_unshipped_overdue"]["threshold"]) == (1, 4.0)
+        assert flow["thresholds_confirmed"] is True
+        assert flow["thresholds_state"]["confirmed_warehouses"] == [WH1]
     finally:
+        conn.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_unconfirmed_hides_alerts_and_confirm_is_per_warehouse():
+    tmp = tempfile.mkdtemp(prefix="inbound_flow_confirm_")
+    conn = _main_conn()
+    try:
+        path = os.path.join(tmp, "dm_snapshots.db")
+        _snap_db(path)
+        # 两个仓都还没确认：阈值结果全部隐藏，但非阈值类 KPI 仍按真实快照展示。
+        flow = inbound_flow.build_flow(conn, [WH1, WH2], ANCHOR, snapshot_path=path, now=NOW)
+        assert flow["available"] is True
+        assert flow["kpi"]["unreceived"]["orders"] == 3
+        assert flow["kpi"]["unreceived"]["overdue_orders"] == 0
+        assert flow["unshipped"]["overdue_boxes"] == 0
+        assert all(date["overdue_orders"] == 0 for date in flow["unreceived"]["by_date"])
+        assert all(a["count"] == 0 and a["threshold"] is None for a in flow["alerts"])
+        assert flow["thresholds_state"] == {
+            "confirmed_warehouses": [], "pending_warehouses": [WH1, WH2],
+            "confirmed_count": 0, "pending_count": 2,
+            "any_confirmed": False, "all_confirmed": False,
+        }
+        assert flow["thresholds_note"] == "预警阈值待逐仓确认后显示。"
+
+        # 只确认 WH1：WH2 的超期项（BOXU3、A3、R5）不得混入汇总，也不得让 WH1 误报。
+        _confirm(path, WH1)
+        flow = inbound_flow.build_flow(conn, [WH1, WH2], ANCHOR, snapshot_path=path, now=NOW)
+        a = _alerts(flow)
+        assert (a["transit_unconfirmed_overdue"]["count"], a["transit_unconfirmed_overdue"]["qty"]) == (1, 15.0)
+        assert (a["box_unshipped_overdue"]["count"], a["box_unshipped_overdue"]["qty"], a["box_unshipped_overdue"]["amount"]) == (1, 10.0, 19.0)
+        assert a["arrived_not_received_overdue"]["count"] == 1
+        assert (a["unreceived_overdue"]["count"], a["unreceived_overdue"]["qty"], a["unreceived_overdue"]["amount"]) == (2, 5.0, 12.5)
+        assert (a["pending_putaway_overdue"]["count"], a["pending_putaway_overdue"]["qty"], a["pending_putaway_overdue"]["amount"]) == (2, 6.0, 12.0)
+        assert flow["kpi"]["unreceived"]["overdue_orders"] == 2 and flow["unshipped"]["overdue_boxes"] == 1
+        assert flow["thresholds_state"]["confirmed_warehouses"] == [WH1]
+        assert flow["thresholds_state"]["pending_warehouses"] == [WH2]
+        assert flow["thresholds_state"]["any_confirmed"] is True
+        assert flow["thresholds_state"]["all_confirmed"] is False
+        assert flow["thresholds_confirmed"] is False
+        assert "另有 1 个仓待确认" in flow["thresholds_note"]
+
+        # WH2 单独保存草稿仍不生效；确认后才计入 WH2 的默认阈值超期项。
+        _confirm(path, WH2)
+        flow = inbound_flow.build_flow(conn, [WH1, WH2], ANCHOR, snapshot_path=path, now=NOW)
+        a = _alerts(flow)
+        assert a["box_unshipped_overdue"]["count"] == 2
+        assert a["unreceived_overdue"]["count"] == 3
+        assert a["pending_putaway_overdue"]["count"] == 3
+        assert flow["thresholds_state"]["all_confirmed"] is True
+        assert flow["thresholds_confirmed"] is True
+        assert flow["thresholds_note"] == ""
+    finally:
+        conn.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_per_warehouse_thresholds_differ_and_cache_invalidates():
+    tmp = tempfile.mkdtemp(prefix="inbound_flow_perwh_")
+    conn = _main_conn()
+    try:
+        path = os.path.join(tmp, "dm_snapshots.db")
+        _snap_db(path)
+        # WH1 未收 1 天（A1/A2 超期 2 单），WH2 未收 40 天（A3 29 天不超期）。
+        _confirm(path, WH1, {"unreceived_overdue": (1.0, True)})
+        _confirm(path, WH2, {"unreceived_overdue": (40.0, True)})
+        inbound_flow.clear_flow_cache()
+        flow = inbound_flow.build_flow_cached(conn, [WH1, WH2], ANCHOR, snapshot_path=path, now=NOW, ttl=60)
+        a = _alerts(flow)
+        # 各仓按自己的阈值计算：WH1 2 单超期，WH2 0 单；聚合后不能退回成某个全局阈值。
+        assert a["unreceived_overdue"]["count"] == 2
+        assert a["unreceived_overdue"]["threshold"] is None
+        assert a["unreceived_overdue"]["threshold_values"] == [1.0, 40.0]
+        assert flow["thresholds"]["unreceived_overdue"]["value"] is None
+        assert flow["thresholds"]["unreceived_overdue"]["values"] == [1.0, 40.0]
+
+        # 单仓视图展示该仓确认值。
+        one = inbound_flow.build_flow(conn, [WH2], ANCHOR, snapshot_path=path, now=NOW)
+        assert _alerts(one)["unreceived_overdue"]["threshold"] == 40.0
+        assert _alerts(one)["unreceived_overdue"]["count"] == 0
+
+        # 已确认后改草稿不立刻影响生效值；确认后才切换阈值。
+        _confirm(path, WH2, {"unreceived_overdue": (20.0, True)})
+        one = inbound_flow.build_flow(conn, [WH2], ANCHOR, snapshot_path=path, now=NOW)
+        assert _alerts(one)["unreceived_overdue"]["threshold"] == 20.0
+        assert _alerts(one)["unreceived_overdue"]["count"] == 1
+    finally:
+        inbound_flow.clear_flow_cache()
         conn.close()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -386,6 +519,8 @@ def main():
         test_snapshot_aggregates_amounts_and_alerts,
         test_single_warehouse_scope_drops_other_warehouses,
         test_alert_config_overrides_threshold_and_disable,
+        test_unconfirmed_hides_alerts_and_confirm_is_per_warehouse,
+        test_per_warehouse_thresholds_differ_and_cache_invalidates,
         test_parse_dt_fast_path_matches_iso_formats,
         test_flow_cache_hits_ttl_and_scope_isolation,
         test_flow_cache_serves_stale_and_refreshes_in_background,

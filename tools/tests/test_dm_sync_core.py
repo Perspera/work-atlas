@@ -44,7 +44,8 @@ def main():
     ship = by_code["ship_tracking"]
     inb = by_code["receipt_putaway"]
     check("发运 39 列", len(ship["manifest"]["columns"]) == 39 and ship["manifest"]["columns"][0] == "订单日期")
-    check("收货 25 列", len(inb["manifest"]["columns"]) == 25 and inb["manifest"]["columns"][-1] == "发票号")
+    check("收货 28 列（追加外部单号、库区编码、库区）",
+          len(inb["manifest"]["columns"]) == 28 and inb["manifest"]["columns"][-3:] == ["外部单号", "库区编码", "库区"])
     check("发运重命名 WMS单号→wms单号", ship["manifest"]["column_map"]["WMS单号"] == "wms单号")
     check("收货 key_fields 用规范名 lpn", "lpn" in inb["manifest"]["key_fields"])
     check("发运 key_fields 来自 columns", all(x in ship["manifest"]["columns"] for x in ship["manifest"]["key_fields"]))

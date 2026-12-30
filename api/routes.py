@@ -126,7 +126,12 @@ ROUTES = [
             ("GET", r"^/api/export/outbound-archive$", "api_export_outbound_archive"),
             # 入库总览（M6：只读，读结算事实 + 当日源表实时值）
             ("GET", r"^/api/inbound/overview$", "api_inbound_overview"),
+            ("GET", r"^/api/inbound/board$", "api_inbound_board"),
+            ("POST", r"^/api/inbound/load-eta$", "api_inbound_load_eta"),
             ("GET", r"^/api/inbound/pending-rows$", "api_inbound_pending_rows"),
+            ("GET", r"^/api/inbound/alert-config$", "api_inbound_alert_config"),
+            ("PUT", r"^/api/inbound/alert-config$", "api_inbound_alert_config_save"),
+            ("POST", r"^/api/inbound/alert-config/confirm$", "api_inbound_alert_config_confirm"),
             ("GET", r"^/api/export/unmapped-dealers$", "api_export_unmapped_dealers"),
             # 指标监控（非新品拦截率 / 新品拦截率 / BO 订单七天满足率）
             ("GET", r"^/api/metrics/summary$", "api_metrics_summary"),

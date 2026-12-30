@@ -101,6 +101,9 @@ INBOUND_FIELD_MAP = {
     "回传erp时间": "erp_dt",
     "发运单号": "ship_no",
     "发票号": "invoice_no",
+    "外部单号": "ext_no",
+    "库区编码": "zone_code",
+    "库区": "zone_name",
 }
 
 SHIP_NUMERIC = {"订单数量": "qty", "拣货数量": "pick_qty", "出库数量": "out_qty", "金额": "amount"}
@@ -345,6 +348,15 @@ def normalized_to_db_row(query_code, row):
         if not out.get("recv_month"):
             out["recv_month"] = (out.get("recv_time") or "")[:7] or None
         out["biz_date"] = out.get("recv_date")
+        zone_code = (out.get("zone_code") or "").strip()
+        zone_name = (out.get("zone_name") or "").strip()
+        if (str(out.get("suggest_loc") or "").strip().upper() == "UNKNOWN"
+                or not zone_code or zone_name.upper() in ("OTHER", "UNKONWNZONE")):
+            out["zone_code"] = None
+            out["zone_name"] = None
+        else:
+            out["zone_code"] = zone_code
+            out["zone_name"] = zone_name
         return out
     raise LedgerError("未知查询：%s" % query_code)
 
@@ -370,6 +382,7 @@ def _inbound_columns():
         "put_time", "put_date", "put_location", "pms_no", "erp_status", "line_key",
         "warehouse_code", "source", "authority", "fact_key", "biz_date", "recv_month",
         "suggest_loc", "supplier", "erp_resp", "erp_dt", "ship_no", "invoice_no",
+        "ext_no", "zone_code", "zone_name",
         "updated_at",
     ]
 

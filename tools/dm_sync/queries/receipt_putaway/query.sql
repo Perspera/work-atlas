@@ -23,7 +23,10 @@ SELECT
     b.erp_resp AS ERP响应信息,
     b.erp_dt AS 回传ERP时间,
     b.ship_no AS 发运单号,
-    b.invoice_no AS 发票号
+    b.invoice_no AS 发票号,
+    b.ext_no AS 外部单号,
+    b.zone_code AS 库区编码,
+    b.zone_name AS 库区
 FROM (
     SELECT
         q.*,
@@ -65,6 +68,9 @@ FROM (
             ADR.erp_dt AS erp_dt,
             ADR.ship_no AS ship_no,
             ADR.invoice_no AS invoice_no,
+            R.EXTERNASNNO AS ext_no,
+            LZ.ZONE_CODE AS zone_code,
+            LZ.ZONE_NAME AS zone_name,
             A.fromid AS from_id
         FROM
             (
@@ -120,6 +126,24 @@ FROM (
             LEFT JOIN {schema}.CODES RC ON R.TYPE = RC.CODE
                AND RC.TYPENAME = 'RECEIPTYPE'
             LEFT JOIN {schema}.SKU S ON S.SKU = A.sku
+            LEFT JOIN (
+                SELECT LOCKEY, ZONEKEY AS ZONE_CODE, NAME AS ZONE_NAME
+                FROM (
+                    SELECT
+                        L.LOCKEY,
+                        Z.ZONEKEY,
+                        Z.NAME,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY L.LOCKEY
+                            ORDER BY CASE WHEN Z.SECTIONKEY = L.SECTIONKEY THEN 0 ELSE 1 END,
+                                     Z.SECTIONKEY, Z.ZONEKEY
+                        ) AS RN
+                    FROM {schema}.LOC L
+                    JOIN {schema}.ZONE Z ON Z.ZONEKEY = L.ZONEKEY
+                        AND (Z.SECTIONKEY = L.SECTIONKEY OR Z.SECTIONKEY = 'FACILITY')
+                )
+                WHERE RN = 1
+            ) LZ ON LZ.LOCKEY = S.putawayloc
             LEFT JOIN (
                 SELECT
                     ADR.ASNNO,

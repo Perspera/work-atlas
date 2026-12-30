@@ -19,8 +19,12 @@ DATASETS = {
     "unreceived_balance": {
         "table": "dm_unreceived_balance",
         "columns": ["asn_no", "sku", "asn_type", "ext_prefix", "entry_dt",
-                    "qty_expected", "qty_received"],
-        "numeric": ["qty_expected", "qty_received"],
+                    "qty_expected", "qty_received", "asn_status", "ext_no",
+                    "box_count", "load_count"],
+        "numeric": ["qty_expected", "qty_received", "box_count", "load_count"],
+        "nullable_numeric": ["box_count", "load_count"],
+        # 旧批次发布前抓取的行没有这四个补数字段；允许缺省落库为 NULL。
+        "optional_columns": ["asn_status", "ext_no", "box_count", "load_count"],
         "key_fields": ["asn_no", "sku"],
     },
     "box_status": {
@@ -68,6 +72,10 @@ CREATE TABLE IF NOT EXISTS dm_unreceived_balance (
   entry_dt TEXT,
   qty_expected REAL NOT NULL DEFAULT 0,
   qty_received REAL NOT NULL DEFAULT 0,
+  asn_status TEXT,
+  ext_no TEXT,
+  box_count REAL,
+  load_count REAL,
   qty_open REAL NOT NULL DEFAULT 0,
   snapshot_at TEXT NOT NULL,
   PRIMARY KEY (warehouse_code, asn_no, sku)
@@ -112,6 +120,24 @@ CREATE TABLE IF NOT EXISTS dm_alert_config (
   updated_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (warehouse_code, alert_key)
 );
+-- 已确认生效的每仓阈值副本：只由“确认”动作从 dm_alert_config 复制写入，
+-- 入库总览的预警计算只读这张表，草稿保存不影响已生效口径。
+CREATE TABLE IF NOT EXISTS dm_alert_active (
+  warehouse_code TEXT NOT NULL,
+  alert_key TEXT NOT NULL,
+  threshold_value REAL NOT NULL,
+  threshold_unit TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (warehouse_code, alert_key)
+);
+CREATE TABLE IF NOT EXISTS dm_alert_confirmations (
+  warehouse_code TEXT PRIMARY KEY,
+  confirmed_at TEXT NOT NULL DEFAULT '',
+  confirmed_by TEXT NOT NULL DEFAULT '',
+  confirmed_by_name TEXT NOT NULL DEFAULT '',
+  revision INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -139,7 +165,17 @@ def connect(readonly=False, path=None):
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=20000")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn):
+    """老快照库补列（CREATE TABLE IF NOT EXISTS 不会补列）。"""
+    existing = set(row[1] for row in conn.execute("PRAGMA table_info(dm_unreceived_balance)").fetchall())
+    for name, column_type in (("asn_status", "TEXT"), ("ext_no", "TEXT"),
+                              ("box_count", "REAL"), ("load_count", "REAL")):
+        if name not in existing:
+            conn.execute("ALTER TABLE dm_unreceived_balance ADD COLUMN %s %s" % (name, column_type))
 
 
 def ensure_schema(path=None):
@@ -166,11 +202,16 @@ def validate_rows(dataset, rows):
         raise SnapshotError("未知快照数据集：%s" % dataset)
     expected = list(spec["columns"])
     numeric = set(spec["numeric"])
+    nullable_numeric = set(spec.get("nullable_numeric") or [])
+    optional_columns = set(spec.get("optional_columns") or [])
+    allowed = set(expected)
+    required = allowed - optional_columns
     seen = set()
     out = []
     for index, row in enumerate(rows):
-        if (not isinstance(row, dict) or set(row.keys()) != set(expected)
-                or len(row) != len(expected)):
+        row_keys = set(row.keys()) if isinstance(row, dict) else set()
+        if (not isinstance(row, dict) or not required.issubset(row_keys)
+                or not row_keys.issubset(allowed)):
             raise SnapshotError("快照 %s 第 %s 行字段与数据集定义不一致" % (dataset, index + 1))
         key = tuple(str(row.get(k) if row.get(k) is not None else "") for k in spec["key_fields"])
         if not any(key):
@@ -182,7 +223,10 @@ def validate_rows(dataset, rows):
         for name in expected:
             value = row.get(name)
             if name in numeric:
-                values.append(_num(value, "%s.%s" % (dataset, name)))
+                if name in nullable_numeric and (value is None or value == ""):
+                    values.append(None)
+                else:
+                    values.append(_num(value, "%s.%s" % (dataset, name)))
             else:
                 values.append(None if value is None else str(value))
         out.append(values)

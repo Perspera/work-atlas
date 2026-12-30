@@ -305,9 +305,12 @@ def fetch_rows(query, warehouse, window_start, window_end, client_factory=None,
                 client, query, warehouse, manifest, window_start, window_end,
             )
         rows = normalize_rows(raw_rows, manifest)
+        # snapshot_only 也可能返回同键多行：箱号被重复装载、或源端重复行。
+        # 只有 manifest 显式声明 last 时才按 SQL 排序保留最后一行，否则仍拒绝。
         rows, merged = _merge_slice_rows(
             rows, manifest["key_fields"],
-            manifest.get("slice_dedupe", "reject") if sliced else "reject",
+            manifest.get("slice_dedupe", "reject")
+            if (sliced or manifest["mode"] == "snapshot_only") else "reject",
         )
         stats = duplicate_stats(rows, manifest["key_fields"])
         if reject_duplicate_keys and stats["duplicate_key_groups"]:

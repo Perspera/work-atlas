@@ -2,9 +2,10 @@
 """入库总览 · 状态快照版块（在途 / 已装箱未发运 / 未收结余 / 到期预警）。
 
 只读快照库 `dm_snapshots.db`（每数据集每仓只保留最新一次整仓快照），金额按
-`part_master.price` 现算（与主库其它入库金额口径一致）。所有阈值默认取设计图稿
-草案（10 天 / 4 天 / 48 小时 / 15 天 / 2 天），可按仓在 `dm_alert_config` 覆盖；
-这些阈值属于展示预警口径，不改动任何正式业务指标。
+`part_master.price` 现算（与主库其它入库金额口径一致）。预警阈值按仓管理：
+草稿保存在 `dm_alert_config`；只有管理员确认后才写入 `dm_alert_active` 与
+`dm_alert_confirmations` 并按确认值生效。未确认的仓不显示、不计算任何超期预警，
+也不回退到设计图稿默认草案。这些阈值属于展示预警口径，不改动任何正式业务指标。
 
 数据尚未接入（无快照库或表）时返回 available=False 和全 0 结构，页面展示
 “待接入”，不把缺失数据当成 0 业务事实。
@@ -153,6 +154,7 @@ def _center_of(load_id):
 
 
 def _empty_flow(codes):
+    pending = [str(code) for code in (codes or [])]
     return {
         "available": False,
         "snapshot_at": None,
@@ -176,19 +178,46 @@ def _empty_flow(codes):
         "thresholds": {key: {"value": item["value"], "unit": item["unit"]}
                        for key, item in _DEFAULTS.items()},
         "thresholds_confirmed": False,
-        "thresholds_note": "预警阈值为设计图稿默认草案，待业务确认；按仓可在 dm_alert_config 覆盖。",
+        "thresholds_note": "预警阈值待逐仓确认后显示。",
+        "thresholds_state": {
+            "confirmed_warehouses": [],
+            "pending_warehouses": pending,
+            "confirmed_count": 0,
+            "pending_count": len(pending),
+            "any_confirmed": False,
+            "all_confirmed": False,
+        },
     }
 
 
+def _confirmed_warehouses(sconn, codes):
+    """已确认生效的仓库编码集合；旧快照库没有确认表时视为都未确认。"""
+    if not codes:
+        return set()
+    try:
+        cur = sconn.execute(
+            "SELECT warehouse_code FROM dm_alert_confirmations WHERE warehouse_code IN (%s)"
+            % _in_clause(codes), list(codes))
+        return {str(row[0] or "") for row in cur}
+    except sqlite3.Error:
+        return set()
+
+
 def _settings(sconn, codes):
-    """返回按仓阈值配置：{(wh,key): (value, enabled)}，缺省用设计稿草案。"""
+    """返回已确认生效的按仓阈值 {(wh,key): (value, enabled)}。
+
+    只读 `dm_alert_active` 且必须存在确认记录；草稿 `dm_alert_config` 不参与计算。
+    未确认（或已确认但缺项）的类型在 `_threshold` 中按未启用处理。
+    """
     rows = {}
     if not codes:
         return rows
     try:
         cur = sconn.execute(
-            "SELECT warehouse_code, alert_key, threshold_value, enabled FROM dm_alert_config "
-            "WHERE warehouse_code IN (%s)" % _in_clause(codes), list(codes))
+            "SELECT a.warehouse_code, a.alert_key, a.threshold_value, a.enabled "
+            "FROM dm_alert_active a JOIN dm_alert_confirmations c "
+            "ON c.warehouse_code = a.warehouse_code "
+            "WHERE a.warehouse_code IN (%s)" % _in_clause(codes), list(codes))
         for row in cur:
             key = str(row[1] or "")
             if key not in _DEFAULTS:
@@ -206,7 +235,8 @@ def _settings(sconn, codes):
 def _threshold(overrides, wh, key):
     if (wh, key) in overrides:
         return overrides[(wh, key)]
-    return _DEFAULTS[key]["value"], True
+    # 未确认仓库、或已确认但该项缺配置：一律视为未启用，不回退到设计稿默认值。
+    return _DEFAULTS[key]["value"], False
 
 
 def _load_snapshot_versions(sconn, codes):
@@ -579,6 +609,7 @@ def build_flow(conn, codes, anchor, snapshot_path=None, warehouse_names=None, no
 
         prices = _load_prices(conn)
         overrides = _settings(sconn, codes)
+        confirmed_set = _confirmed_warehouses(sconn, codes)
         coverage = {}
         stamps = []
         for dataset in ("unreceived_balance", "box_status", "box_unshipped"):
@@ -717,21 +748,46 @@ def build_flow(conn, codes, anchor, snapshot_path=None, warehouse_names=None, no
                 "amount": _round(po["amount"]), "lines": po["lines"],
             },
         }
+        confirmed_codes = [str(code) for code in codes if str(code) in confirmed_set]
+        pending_codes = [str(code) for code in codes if str(code) not in confirmed_set]
         alerts = []
+        thresholds = {}
         for key, title, value, unit, unit_label in ALERT_DEFAULTS:
             extra = alert_rows.get(key) or {}
+            distinct = sorted({
+                round(float(overrides[(wh, key)][0]), 4)
+                for wh in confirmed_codes
+                if (wh, key) in overrides and overrides[(wh, key)][1]
+            })
+            shown = distinct[0] if len(distinct) == 1 else None
+            thresholds[key] = {
+                "value": shown, "unit": unit, "unit_label": unit_label, "values": distinct,
+            }
             alerts.append({
                 "key": key, "title": title, "count": int(extra.get("count") or 0),
                 "unit": unit_label, "qty": _round(extra.get("qty") or 0.0, 4),
                 "amount": _round(extra.get("amount") or 0.0),
-                "threshold": value, "threshold_unit": unit,
+                "threshold": shown, "threshold_unit": unit, "threshold_values": distinct,
                 "details": {k: v for k, v in extra.items() if k not in ("count", "qty", "amount")},
             })
         flow["alerts"] = alerts
-        flow["thresholds"] = {key: {"value": item["value"], "unit": item["unit"], "unit_label": item["unit_label"]}
-                              for key, item in _DEFAULTS.items()}
-        flow["thresholds_confirmed"] = False
-        flow["thresholds_note"] = "预警阈值为设计图稿默认草案，待业务确认；按仓可在 dm_alert_config 覆盖。"
+        flow["thresholds"] = thresholds
+        flow["thresholds_state"] = {
+            "confirmed_warehouses": confirmed_codes,
+            "pending_warehouses": pending_codes,
+            "confirmed_count": len(confirmed_codes),
+            "pending_count": len(pending_codes),
+            "any_confirmed": bool(confirmed_codes),
+            "all_confirmed": bool(codes) and len(confirmed_codes) == len(codes),
+        }
+        flow["thresholds_confirmed"] = flow["thresholds_state"]["all_confirmed"]
+        if not confirmed_codes:
+            flow["thresholds_note"] = "预警阈值待逐仓确认后显示。"
+        elif pending_codes:
+            flow["thresholds_note"] = "仅统计已确认阈值的 %d 个仓；另有 %d 个仓待确认。" % (
+                len(confirmed_codes), len(pending_codes))
+        else:
+            flow["thresholds_note"] = ""
         return flow
     except sqlite3.Error:
         return empty
@@ -748,11 +804,18 @@ _FLOW_CACHE_LOCK = threading.Lock()
 _FLOW_CACHE_TTL = 180.0
 _FLOW_CACHE_MAX = 32
 _FLOW_BUILD_WAIT = 180.0
+_FLOW_EPOCH = 0
 
 
 def clear_flow_cache():
-    """测试/运维用：清空进程内快照汇总缓存。"""
+    """测试/运维/阈值确认后清空进程内快照汇总缓存。
+
+    同时推进 epoch 并把它放进缓存键：清空瞬间仍在后台跑的旧配置刷新只会写回
+    旧 key，不会被新请求读到。确认/保存阈值接口在同一服务进程内调用本函数。
+    """
+    global _FLOW_EPOCH
     with _FLOW_CACHE_LOCK:
+        _FLOW_EPOCH += 1
         _FLOW_CACHE.clear()
         _FLOW_INFLIGHT.clear()
 
@@ -806,7 +869,9 @@ def build_flow_cached(conn, codes, anchor, snapshot_path=None, warehouse_names=N
     """
     ttl = _FLOW_CACHE_TTL if ttl is None else float(ttl)
     path = snapshot_path if snapshot_path is not None else snapshots.snapshot_db_path()
-    key = (tuple(codes or ()), str(anchor), str(path or ""))
+    with _FLOW_CACHE_LOCK:
+        epoch = _FLOW_EPOCH
+    key = (tuple(codes or ()), str(anchor), str(path or ""), epoch)
     if ttl <= 0:
         return build_flow(
             conn, codes, anchor, snapshot_path=snapshot_path,

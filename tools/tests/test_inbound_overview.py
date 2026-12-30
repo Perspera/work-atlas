@@ -66,6 +66,14 @@ def _metrics(**kw):
     return base
 
 
+def _set_state(conn, wh, day, revision, status="settled", finalized_at=None, finalized_by=None):
+    conn.execute(
+        "INSERT INTO settle_state(warehouse_code, biz_date, current_revision, status, "
+        "finalized_at, finalized_by, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (wh, day, revision, status, finalized_at, finalized_by, "2026-12-30 01:30:00"),
+    )
+
+
 def _users(conn):
     admin = auth.create_user(conn, "admin", "管理员", "x", role="admin")
     u1 = auth.create_user(conn, "u1", "广州用户", "x", role="viewer")
@@ -97,6 +105,12 @@ def _seed_facts(conn):
         putaway_amount=225.0, putaway_orders=1, suppliers=1, parts=1,
     ))
     facts_inbound.store_inbound_day(conn, WH4, D, 1, _metrics(receive_lines=1000, receive_qty=1000, receive_amount=2500.0))
+    # 账本指向各仓的当前版本；旧 revision 仍在库中，但读侧不得自行取 MAX(revision)。
+    _set_state(conn, WH1, D, 2)
+    _set_state(conn, WH1, D1, 1)
+    _set_state(conn, WH2, D, 1)
+    _set_state(conn, WH3, D, 1)
+    conn.commit()
 
 
 def test_admin_overview_latest_revision_and_live():
@@ -193,6 +207,13 @@ def test_people_latest_revision_per_warehouse():
         facts_inbound.store_inbound_person_day(conn, WH1, D1, 1, [
             {"person": "王五", "role": "receive", "rows": 8, "hours_auto": 2.0, "hours_used": 2.0, "amount": 1.0},
         ])
+        # 高 revision 但未推进账本的孤儿事实行不得被读到。
+        facts_inbound.store_inbound_person_day(conn, WH1, D, 3, [
+            {"person": "孤儿", "role": "receive", "rows": 999, "hours_auto": 99.0, "hours_used": 99.0, "amount": 99.0},
+        ])
+        _set_state(conn, WH1, D, 2)
+        _set_state(conn, WH2, D, 1)
+        conn.commit()
         payload = inbound_overview.overview(conn, dict(admin), days=2, anchor_date=D)
         people = payload["people"]
         assert len(people) == 3, people  # 张三/李四 + 赵六；不含昨天王五、不含旧 revision 99 行
@@ -210,6 +231,35 @@ def test_people_latest_revision_per_warehouse():
         assert [(p["warehouse_code"], p["person"], p["role"]) for p in payload_branch["people"]] == [
             (WH1, "李四", "putaway"), (WH1, "张三", "receive"), (WH2, "赵六", "receive")
         ], payload_branch["people"]
+        conn.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_read_uses_settle_state_current_revision_and_status():
+    tmp = tempfile.mkdtemp(prefix="inbound_overview_")
+    try:
+        conn = _make_db(tmp)
+        admin, _, _ = _users(conn)
+        _seed_facts(conn)
+        # 新 revision 已写入 facts 但 settle_state 尚未推进（如 running/failed）：旧当前版本仍须可读。
+        facts_inbound.store_inbound_day(conn, WH1, D, 3, _metrics(receive_lines=777, receive_qty=777, receive_amount=777.0))
+        conn.execute(
+            "UPDATE settle_state SET status='finalized', finalized_at=?, finalized_by=? "
+            "WHERE warehouse_code=? AND biz_date=?",
+            ("2026-12-31 02:00:00", "admin", WH2, D),
+        )
+        conn.commit()
+        payload = inbound_overview.overview(conn, dict(admin), days=2, anchor_date=D)
+        w1 = next(w for w in payload["warehouses"] if w["warehouse_code"] == WH1)
+        w2 = next(w for w in payload["warehouses"] if w["warehouse_code"] == WH2)
+        assert w1["fact_revision"] == 2 and w1["fact_status"] == "provisional", w1
+        assert w1["fact"]["receive_qty"] == 14, w1
+        assert w2["fact_revision"] == 1 and w2["fact_status"] == "finalized", w2
+        ft = payload["fact_today"]
+        assert ft["provisional"] == 2 and ft["finalized"] == 1, ft
+        assert ft["statuses"].get("finalized") == 1, ft
+        assert ft["receive_qty"] == 14 + 5 + 100, ft
         conn.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -369,6 +419,7 @@ def main():
         test_admin_overview_latest_revision_and_live,
         test_branch_scope_and_selected_warehouse,
         test_people_latest_revision_per_warehouse,
+        test_read_uses_settle_state_current_revision_and_status,
         test_validation_and_permissions_registered,
         test_hourly_and_month_to_date_live_scope,
         test_hourly_amount_and_pending_putaway_snapshot,

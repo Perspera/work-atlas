@@ -569,6 +569,9 @@ CREATE TABLE IF NOT EXISTS inbound_lines (
   erp_dt TEXT,                       -- 回传erp时间
   ship_no TEXT,                      -- 发运单号
   invoice_no TEXT,                   -- 发票号
+  ext_no TEXT,                       -- 外部单号（DM 收货上架：ASN.EXTERNASNNO）
+  zone_code TEXT,                    -- 推荐库位所属库区编码（LOC×ZONE 权威映射）
+  zone_name TEXT,                    -- 推荐库位所属库区名称
   updated_at TEXT                    -- M2：DM 落账实际写入时间（无变化行不刷新）
 );
 CREATE INDEX IF NOT EXISTS ix_inbound_recv ON inbound_lines(recv_date);
@@ -894,6 +897,17 @@ CREATE TABLE IF NOT EXISTS fact_inbound_person_day (
   hours_used REAL NOT NULL DEFAULT 0,
   amount REAL NOT NULL DEFAULT 0,
   PRIMARY KEY (warehouse_code, biz_date, revision, person, role)
+);
+
+-- 入库总览：在途装载单的人工「预计到货时间」（设计图稿下拉：当日起 4 天 × 上午/下午；无源字段）
+CREATE TABLE IF NOT EXISTS inbound_load_eta (
+  warehouse_code TEXT NOT NULL,
+  load_id TEXT NOT NULL,
+  eta_date TEXT NOT NULL DEFAULT '',
+  eta_half TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (warehouse_code, load_id)
 );
 
 INSERT OR IGNORE INTO meta(key, value) VALUES ('data_version', '1');
@@ -1616,7 +1630,7 @@ def _migrate_ledger(conn):
     _ensure_column(conn, "inbound_lines", "biz_date", "TEXT")
     for col in (
         "recv_month", "suggest_loc", "supplier", "erp_resp", "erp_dt",
-        "ship_no", "invoice_no",
+        "ship_no", "invoice_no", "ext_no", "zone_code", "zone_name",
     ):
         _ensure_column(conn, "inbound_lines", col, "TEXT")
     _ensure_column(conn, "users", "branch_id", "INTEGER")
@@ -1759,7 +1773,7 @@ def _rebuild_inbound_lines_without_unique_line_key(conn):
         "recv_date", "put_person", "put_time", "put_date", "put_location", "pms_no",
         "erp_status", "line_key", "warehouse_code", "source", "authority", "fact_key",
         "biz_date", "recv_month", "suggest_loc", "supplier", "erp_resp", "erp_dt",
-        "ship_no", "invoice_no",
+        "ship_no", "invoice_no", "ext_no", "zone_code", "zone_name",
     ]
     col_sql = ", ".join(cols)
     conn.execute("BEGIN IMMEDIATE")
@@ -1781,7 +1795,7 @@ def _rebuild_inbound_lines_without_unique_line_key(conn):
               authority TEXT NOT NULL DEFAULT 'legacy',
               fact_key TEXT, biz_date TEXT, recv_month TEXT,
               suggest_loc TEXT, supplier TEXT, erp_resp TEXT, erp_dt TEXT,
-              ship_no TEXT, invoice_no TEXT
+              ship_no TEXT, invoice_no TEXT, ext_no TEXT, zone_code TEXT, zone_name TEXT
             )
             """
         )

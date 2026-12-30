@@ -66,6 +66,8 @@ const ACTION_LABELS: Record<string, string> = {
   "wh.warehouse_delete": "删除仓库",
   "dm_sync.scheduler_config": "保存 DM 定时同步配置",
   "dm_sync.batch.apply": "DM 批次落账",
+  "inbound.alert_config.save": "保存入库预警阈值草稿",
+  "inbound.alert_config.confirm": "确认入库预警阈值",
   "ingest.upload": "下载机上传入库",
   "ingest.upload.skip": "下载机重复上传跳过",
   "ingest.upload.fail": "下载机上传失败",
