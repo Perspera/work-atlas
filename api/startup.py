@@ -513,6 +513,10 @@ NEW_PERMISSION_GRANTS = (
     ("page.metrics", "page.dashboard"),
     # 分仓调拨计划：沿用指标监控/扫描/导出的既有授权
     ("page.plan", "page.metrics"),
+    # 入库总览：沿用订单/出库/单量分析已有授权（已有用户/组无需逐个重配）
+    ("page.inbound", "page.orders"),
+    ("page.inbound", "page.outbound"),
+    ("page.inbound", "page.volume"),
     ("action.plan.upload", "action.scan"),
     ("action.plan.run", "action.scan"),
     ("action.plan.override", "action.scan"),
@@ -720,7 +724,7 @@ def maybe_backup(conn):
             log_line("备份校验失败（%s），已丢弃本次备份，保留上一份：%s" % (verdict, target))
             return
         os.replace(tmp, target)
-        keep = int(CONFIG.get("backup_keep_days", 30) or 30)
+        keep = int(CONFIG.get("backup_keep_days", 3) or 3)
         cutoff = time.time() - keep * 86400
         for name in os.listdir(db.BACKUP_DIR):
             path = os.path.join(db.BACKUP_DIR, name)
@@ -749,26 +753,40 @@ def maybe_backup(conn):
 
 def scanner_loop():
     conn = db.connect()
+    from backend.dm_sync import ledger as dm_sync_ledger
+
     try:
         source_archive.migrate_storage(conn)
         source_archive.cleanup(conn)
     except Exception:  # noqa: BLE001
         log_line("归档初始化失败\n%s" % traceback.format_exc())
     try:
-        # 升级前已落账批次残留的 dm_sync_rows 正文只在历史库里有：启动时后台清一次
-        # （分小块删，不久占写锁）；之后每次落账成功都会在落账事务里顺手删掉本批正文。
-        from backend.dm_sync import ledger as dm_sync_ledger
-
-        cleaned = dm_sync_ledger.cleanup_applied_rows(conn, chunk=2000, sleep_s=0.05)
-        if cleaned.get("deleted"):
+        # DM 暂存库治理（M1）：启动时后台清一次已落账/失败/过期批次残留的暂存正文与
+        # 分片元数据（分小块删，不久占写锁）；之后每次落账成功也会在提交后删掉本批正文。
+        cleaned = dm_sync_ledger.cleanup_staging(conn, chunk=2000, sleep_s=0.05)
+        if cleaned.get("deleted") or cleaned.get("chunks_deleted"):
             log_line(
-                "已清理已落账批次的 dm_sync_rows 正文：%s 个批次 / %s 行"
-                % (cleaned.get("run_ids"), cleaned.get("deleted"))
+                "启动清理 DM 暂存库：%s 个批次 / %s 行 / %s 分片（已落账 %s、失败 %s、staging 超时 %s、committed 过期 %s）"
+                % (cleaned.get("run_ids"), cleaned.get("deleted"), cleaned.get("chunks_deleted"),
+                   cleaned.get("applied_cleaned"), cleaned.get("failed_cleaned"),
+                   cleaned.get("stale_staging_expired"), cleaned.get("committed_expired"))
             )
     except Exception:  # noqa: BLE001
-        log_line("清理 dm_sync_rows 历史正文失败\n%s" % traceback.format_exc())
+        log_line("清理 DM 暂存库失败\n%s" % traceback.format_exc())
+    last_staging_cleanup = 0.0
     while True:
         try:
+            if time.time() - last_staging_cleanup >= 600:
+                last_staging_cleanup = time.time()
+                try:
+                    swept = dm_sync_ledger.cleanup_staging(conn, chunk=2000, sleep_s=0.02)
+                    if swept.get("deleted") or swept.get("chunks_deleted"):
+                        log_line(
+                            "周期清理 DM 暂存库：%s 个批次 / %s 行 / %s 分片"
+                            % (swept.get("run_ids"), swept.get("deleted"), swept.get("chunks_deleted"))
+                        )
+                except Exception:  # noqa: BLE001
+                    log_line("周期清理 DM 暂存库失败\n%s" % traceback.format_exc())
             before = db.get_version(conn)
             # 本地文件扫描已停用（发运/收货由 DM 同步；经销商/电池等不再扫描）。
             # 后台循环保留自动归档补缺、PMS 采集、预警、会话清理与每日备份。

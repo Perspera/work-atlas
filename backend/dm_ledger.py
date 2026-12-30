@@ -370,6 +370,7 @@ def _inbound_columns():
         "put_time", "put_date", "put_location", "pms_no", "erp_status", "line_key",
         "warehouse_code", "source", "authority", "fact_key", "biz_date", "recv_month",
         "suggest_loc", "supplier", "erp_resp", "erp_dt", "ship_no", "invoice_no",
+        "updated_at",
     ]
 
 
@@ -403,19 +404,21 @@ def _load_inbound_by_line_key(conn, warehouse_code, line_keys):
     return result
 
 
-def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dry_run=False,
-                  manage_transaction=True, takeover_legacy=True):
-    """逐行接管 DM 规范化行。
+def prepare_dm_apply(conn, warehouse_code, query_code, rows, manifest, now=None, dry_run=False,
+                     takeover_legacy=True):
+    """M1 两阶段落账的第 1 阶段（只读）：算差异、生成带并发守卫的写入计划。
 
     - 旧完成行（legacy terminal）冻结不动；
     - 默认（切换时）旧未完成行同键匹配后复用原 id，写 DM 当前值并把 authority 改为 dm；
       ``takeover_legacy=False`` 时所有旧行只读，不接管（线上切换完成后的增量落账使用）；
     - 旧账本没有的 DM 新行直接插入；
     - DM 已接管且已达到终态的行冻结；未达终态的下轮继续更新；
-    - 未达终态、但本次 DM 值与库里现值完全相同的行**不写**（计 ``unchanged``）：
-      滚动窗口每轮重放，多数行没有变化，不重写可把写事务从秒级降到毫秒级；
+    - 未达终态、但本次 DM 值与库里现值完全相同的行**不写**（计 ``unchanged``）；
     - 旧窗口外行不会被本函数触碰（只处理传入行匹配到的键）。
-    返回对账计数；写操作在一个事务内完成。
+
+    本函数不持有主库写锁：读取现值、逐行算差异等重活都在这里完成。返回的 plan
+    交给 write_dm_plan 在 BEGIN IMMEDIATE 事务内分批执行；写入时每行带并发守卫
+    （发运按 updated_at、收货按 line_key、都按 authority），守卫不匹配则整批回滚。
     """
     if query_code not in _TABLES:
         raise LedgerError("未知查询：%s" % query_code)
@@ -512,33 +515,111 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
 
     if counts["conflicts"] and not dry_run:
         raise LedgerError("接管存在 %d 个键冲突，本次不写入" % len(counts["conflicts"]))
-    if dry_run:
-        for op, existing, dmkey, linekey, row in operations:
+    writes = []
+    for op, existing, dm_key, line_key, row in operations:
+        mapped = normalized_to_db_row(query_code, row)
+        meta = {
+            "warehouse_code": warehouse_code,
+            "source": "dm",
+            "authority": "dm",
+            "fact_key": dm_key,
+        }
+        if query_code == QUERY_SHIP:
+            cols = _ship_columns()
+            data = dict(mapped)
+            data.update(meta)
+            data["updated_at"] = now
             if op == "insert":
-                counts["inserted"] += 1
-            elif op == "takeover":
-                counts["taken_over"] += 1
+                writes.append(("insert", "ship_lines", tuple(cols), tuple(data.get(c) for c in cols)))
             else:
-                # 与真实落账同一口径：值没变的行不写（计 unchanged，不计 updated）。
-                mapped = normalized_to_db_row(query_code, row)
-                data = dict(mapped)
-                data.update({
-                    "warehouse_code": warehouse_code,
-                    "source": "dm",
-                    "authority": "dm",
-                    "fact_key": dmkey,
-                })
-                if query_code == QUERY_SHIP:
-                    cols = [c for c in _ship_columns() if c != "updated_at"]
-                else:
-                    data["line_key"] = linekey
-                    cols = _inbound_columns()
-                if _changed_columns(cols, data, existing):
-                    counts["updated"] += 1
-                else:
+                set_cols = [c for c in cols if c != "updated_at"]
+                changed = _changed_columns(set_cols, data, existing)
+                if not changed:
                     counts["unchanged"] += 1
-        return counts
+                    continue
+                writes.append((
+                    "update", "ship_lines", changed,
+                    [data.get(c) for c in changed] + [now],
+                    existing["id"], existing.get("authority") or "", existing.get("updated_at") or "",
+                    "ship",
+                ))
+            counts["inserted" if op == "insert" else ("taken_over" if op == "takeover" else "updated")] += 1
+        else:
+            mapped["line_key"] = line_key
+            cols = _inbound_columns()
+            data = dict(mapped)
+            data.update(meta)
+            data["updated_at"] = now
+            if op == "insert":
+                writes.append(("insert", "inbound_lines", tuple(cols), tuple(data.get(c) for c in cols)))
+            else:
+                set_cols = [c for c in cols if c != "updated_at"]
+                changed = _changed_columns(set_cols, data, existing)
+                if not changed:
+                    counts["unchanged"] += 1
+                    continue
+                writes.append((
+                    "update", "inbound_lines", changed + ["updated_at"],
+                    [data.get(c) for c in changed] + [now],
+                    existing["id"], existing.get("authority") or "", existing.get("line_key") or "",
+                    "inbound",
+                ))
+            counts["inserted" if op == "insert" else ("taken_over" if op == "takeover" else "updated")] += 1
+    return {
+        "query_code": query_code, "warehouse_code": warehouse_code, "now": now,
+        "counts": counts, "writes": writes, "dry_run": bool(dry_run),
+    }
 
+
+def write_dm_plan(conn, plan):
+    """M1 两阶段落账的第 2 阶段：在调用方的写事务里分批执行写入计划。
+
+    插入按表 executemany（500 行/批）；更新按“表 + 变更列集合 + 守卫类型”分组
+    executemany；用连接级 total_changes 核对受影响行数，任何一行守卫不匹配
+    （期间被其他写入改了 authority/updated_at/line_key）都抛错让整批回滚。
+    """
+    counts = plan["counts"]
+    if plan.get("dry_run"):
+        return counts
+    inserts = {}
+    updates = {}
+    for w in plan.get("writes") or []:
+        if w[0] == "insert":
+            _, table, cols, values = w
+            inserts.setdefault((table, cols), []).append(values)
+        else:
+            _, table, changed, values, rid, authority, guard, kind = w
+            updates.setdefault((table, tuple(changed), authority, kind), []).append((values, rid, guard))
+    for (table, cols), batch in inserts.items():
+        sql = "INSERT INTO %s(%s) VALUES(%s)" % (table, ", ".join(cols), ", ".join("?" * len(cols)))
+        for start in range(0, len(batch), 500):
+            conn.executemany(sql, batch[start:start + 500])
+    for (table, changed, authority, kind), batch in updates.items():
+        set_sql = ", ".join("%s=?" % c for c in changed)
+        if kind == "ship":
+            sql = ("UPDATE ship_lines SET %s, updated_at=? "
+                   "WHERE id=? AND authority=? AND IFNULL(updated_at,'')=?" % set_sql)
+        else:
+            sql = ("UPDATE inbound_lines SET %s "
+                   "WHERE id=? AND authority=? AND IFNULL(line_key,'')=?" % set_sql)
+        params = [tuple(values) + (rid, authority, guard) for values, rid, guard in batch]
+        for start in range(0, len(params), 500):
+            part = params[start:start + 500]
+            before = conn.total_changes
+            conn.executemany(sql, part)
+            if (conn.total_changes - before) != len(part):
+                raise LedgerError("落账期间行被并发修改（%s），本次整批回滚，请重试" % table)
+    return counts
+
+
+def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dry_run=False,
+                  manage_transaction=True, takeover_legacy=True):
+    """逐行接管 DM 规范化行（兼容旧入口/切换脚本；内部 = prepare + write）。"""
+    plan = prepare_dm_apply(conn, warehouse_code, query_code, rows, manifest, now=now,
+                            dry_run=dry_run, takeover_legacy=takeover_legacy)
+    counts = plan["counts"]
+    if dry_run:
+        return counts
     # 写入（默认单事务；manage_transaction=False 时由调用方包裹事务，便于跨查询原子切换）
     class _NoTx:
         def __enter__(self_inner):
@@ -549,61 +630,7 @@ def apply_dm_rows(conn, warehouse_code, query_code, rows, manifest, now=None, dr
 
     tx_ctx = db.transaction(conn) if manage_transaction else _NoTx()
     with tx_ctx:
-        for op, existing, dm_key, line_key, row in operations:
-            mapped = normalized_to_db_row(query_code, row)
-            meta = {
-                "warehouse_code": warehouse_code,
-                "source": "dm",
-                "authority": "dm",
-                "fact_key": dm_key,
-            }
-            if query_code == QUERY_SHIP:
-                cols = _ship_columns()
-                data = dict(mapped)
-                data.update(meta)
-                data["updated_at"] = now
-                if op == "insert":
-                    col_sql = ", ".join(cols)
-                    marks = ", ".join("?" * len(cols))
-                    conn.execute(
-                        "INSERT INTO ship_lines(%s) VALUES(%s)" % (col_sql, marks),
-                        [data.get(c) for c in cols],
-                    )
-                else:
-                    set_cols = [c for c in cols if c != "updated_at"]
-                    changed = _changed_columns(set_cols, data, existing)
-                    if not changed:
-                        counts["unchanged"] += 1
-                        continue
-                    set_sql = ", ".join("%s=?" % c for c in changed)
-                    conn.execute(
-                        "UPDATE ship_lines SET %s, updated_at=? WHERE id=?" % set_sql,
-                        [data.get(c) for c in changed] + [now, existing["id"]],
-                    )
-                counts["inserted" if op == "insert" else ("taken_over" if op == "takeover" else "updated")] += 1
-            else:
-                mapped["line_key"] = line_key
-                cols = _inbound_columns()
-                data = dict(mapped)
-                data.update(meta)
-                if op == "insert":
-                    col_sql = ", ".join(cols)
-                    marks = ", ".join("?" * len(cols))
-                    conn.execute(
-                        "INSERT INTO inbound_lines(%s) VALUES(%s)" % (col_sql, marks),
-                        [data.get(c) for c in cols],
-                    )
-                else:
-                    changed = _changed_columns(cols, data, existing)
-                    if not changed:
-                        counts["unchanged"] += 1
-                        continue
-                    set_sql = ", ".join("%s=?" % c for c in changed)
-                    conn.execute(
-                        "UPDATE inbound_lines SET %s WHERE id=?" % set_sql,
-                        [data.get(c) for c in changed] + [existing["id"]],
-                    )
-                counts["inserted" if op == "insert" else ("taken_over" if op == "takeover" else "updated")] += 1
+        write_dm_plan(conn, plan)
     return counts
 
 

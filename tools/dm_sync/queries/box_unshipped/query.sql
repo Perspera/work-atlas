@@ -1,0 +1,5 @@
+SELECT 日期 AS BIZ_DATE, 箱号 AS BOX_NO, 装载号 AS LOAD_NO, 备件编码 AS SKU,
+       数量 AS QTY, 外部单号 AS EXTERNAL_NO, 装载时间 AS LOAD_TIME
+FROM {schema}.V_BOX_DETAIL
+WHERE 装载号 IS NULL
+ORDER BY 箱号, 备件编码

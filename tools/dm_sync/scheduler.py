@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -125,6 +126,69 @@ def load_query_limits():
     return limits
 
 
+def plan_due_tasks(cfg, schedule_now, work_budget_seconds=240):
+    """v2 纯函数：算出当前这个 5 分钟 tick 到期的任务与相位释放秒数（不取数、不执行）。
+
+    - 每仓按自己的 active_start/active_end 判定；
+    - tick_index = (now_min - active_start_min) // 5（从当天仓时段开头起算，错过 tick 不补）；
+    - ship: tick_index % (ship.interval_min/5) == 0；
+    - receipt: tick_index % (receipt.interval_min/5) == receipt.offset_ticks；
+    - 三个状态快照数据集（未收结余/箱状态/已装箱未发运）跟随 receipt 到点，同仓内按
+      “发运→入库→快照”执行；整仓最新快照，窗口天数取各 manifest 默认 14 天；
+    - 相位只在 work_budget 内错峰：release_after_seconds = phase * (work_budget // phase_count)；
+    - 返回按 (release_after_seconds, 是否发运, 仓编码) 排序（稳定排序保持同仓内的任务顺序）。
+    """
+    if not cfg.get("enabled"):
+        return []
+    now_min = schedule_now.hour * 60 + schedule_now.minute
+    phase_count = int(cfg.get("phase_count") or 0)
+    if phase_count < 1:
+        raise SchedulerError("phase_count 必须 ≥ 1")
+    step = max(1, int(work_budget_seconds) // phase_count)
+    tasks = []
+    for item in cfg.get("warehouses") or []:
+        if not item.get("enabled"):
+            continue
+        code = item["code"]
+        start = _minutes(item["active_start"], code + ".active_start")
+        end = _minutes(item["active_end"], code + ".active_end")
+        if start < end:
+            inside = start <= now_min <= end
+        else:
+            inside = now_min >= start or now_min <= end
+        if not inside:
+            continue
+        tick = (now_min - start) // 5 if now_min >= start else (now_min + 1440 - start) // 5
+        release = int(item["phase"]) * step
+        ship = item["ship"]
+        ship_every = int(ship["interval_min"]) // 5
+        if ship_every > 0 and tick % ship_every == 0:
+            tasks.append({
+                "warehouse_code": code, "query_code": "ship_tracking", "kind": "ship",
+                "phase": int(item["phase"]), "release_after_seconds": release,
+                "interval_min": int(ship["interval_min"]), "window_days": int(ship["window_days"]),
+                "tick_index": tick,
+            })
+        receipt = item["receipt"]
+        every = int(receipt["interval_min"]) // 5
+        if every > 0 and tick % every == int(receipt["offset_ticks"]):
+            tasks.append({
+                "warehouse_code": code, "query_code": "receipt_putaway", "kind": "receipt",
+                "phase": int(item["phase"]), "release_after_seconds": release,
+                "interval_min": int(receipt["interval_min"]), "window_days": int(receipt["window_days"]),
+                "tick_index": tick,
+            })
+            for snapshot_code, snapshot_days in (SNAPSHOT_TASKS if SNAPSHOT_PLAN_ENABLED else ()):
+                tasks.append({
+                    "warehouse_code": code, "query_code": snapshot_code, "kind": "snapshot",
+                    "phase": int(item["phase"]), "release_after_seconds": release,
+                    "interval_min": int(receipt["interval_min"]),
+                    "window_days": snapshot_days, "tick_index": tick,
+                })
+    tasks.sort(key=lambda t: (t["release_after_seconds"], t["kind"] != "ship", t["warehouse_code"]))
+    return tasks
+
+
 def _clean_business_values(raw, query_limits=None, warehouses=None):
     if not isinstance(raw, dict):
         raise SchedulerError("调度配置必须是 JSON 对象")
@@ -186,6 +250,8 @@ def validate_business_config(raw, query_limits=None, warehouses=None):
     """校验线上/执行共用的业务字段（不含 cloud_base_url）；不联网。"""
     if not isinstance(raw, dict):
         raise SchedulerError("调度配置必须是 JSON 对象")
+    if raw.get("version") == 2 and not isinstance(raw.get("version"), bool):
+        return _clean_v2(raw, query_limits=query_limits, warehouses=warehouses)
     unknown = sorted(set(raw) - _BUSINESS_KEYS)
     if unknown:
         raise SchedulerError("调度配置含未知字段：%s" % ", ".join(unknown))
@@ -193,6 +259,122 @@ def validate_business_config(raw, query_limits=None, warehouses=None):
     if missing:
         raise SchedulerError("调度配置缺少字段：%s" % ", ".join(missing))
     return _clean_business_values(raw, query_limits=query_limits, warehouses=warehouses)
+
+
+_V2_KEYS = {"version", "enabled", "schedule_utc_offset", "workers", "phase_count", "warehouses"}
+_V2_WH_KEYS = {"code", "enabled", "phase", "active_start", "active_end", "ship", "receipt"}
+_V2_SHIP_KEYS = {"interval_min", "window_days"}
+_V2_RECEIPT_KEYS = {"interval_min", "offset_ticks", "window_days"}
+# 状态快照跟随每仓 receipt 到点（v2 计划）；窗口天数与各自 manifest 的 window_days 一致。
+SNAPSHOT_TASKS = (
+    ("unreceived_balance", 14),
+    ("box_status", 14),
+    ("box_unshipped", 14),
+)
+# 安全闸：云端落账/页面支持 snapshot_only 发布前保持 False，避免本机计划任务先派发新查询打旧后端；
+# 发布后端后翻为 True（本地任务每次新进程加载工作树代码即生效）。
+SNAPSHOT_PLAN_ENABLED = True
+
+
+def _require_int(value, field, low=None, high=None):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SchedulerError("%s 必须是整数" % field)
+    if low is not None and value < low:
+        raise SchedulerError("%s 不能小于 %d" % (field, low))
+    if high is not None and value > high:
+        raise SchedulerError("%s 不能大于 %d" % (field, high))
+    return value
+
+
+def _clean_v2(raw, query_limits=None, warehouses=None):
+    """多仓配置 schema v2（施工版 §4.1/§4.3）：每个仓一条自限配置；只校验不执行。"""
+    unknown = sorted(set(raw) - _V2_KEYS)
+    if unknown:
+        raise SchedulerError("调度配置含未知字段：%s" % ", ".join(unknown))
+    missing = sorted(_V2_KEYS - set(raw))
+    if missing:
+        raise SchedulerError("调度配置缺少字段：%s" % ", ".join(missing))
+    if not isinstance(raw["enabled"], bool):
+        raise SchedulerError("enabled 必须是 true / false")
+    _offset_timezone(raw["schedule_utc_offset"])
+    workers = _require_int(raw["workers"], "workers", 1, config.MAX_WORKERS)
+    phase_count = _require_int(raw["phase_count"], "phase_count", 1, 16)
+    if query_limits is None:
+        query_limits = load_query_limits()
+    if warehouses is None:
+        warehouses = {w["code"]: w for w in registry.load_warehouses()}
+    items = raw["warehouses"]
+    if not isinstance(items, list) or not items:
+        raise SchedulerError("warehouses 必须是非空数组")
+    seen = set()
+    clean_items = []
+    for index, item in enumerate(items):
+        label = "warehouses[%d]" % index
+        if not isinstance(item, dict):
+            raise SchedulerError("%s 必须是对象" % label)
+        bad = sorted(set(item) - _V2_WH_KEYS)
+        if bad:
+            raise SchedulerError("%s 含未知字段：%s" % (label, ", ".join(bad)))
+        lack = sorted(_V2_WH_KEYS - set(item))
+        if lack:
+            raise SchedulerError("%s 缺少字段：%s" % (label, ", ".join(lack)))
+        code = item["code"]
+        if not isinstance(code, str) or not code.strip():
+            raise SchedulerError("%s.code 必须是非空字符串" % label)
+        code = code.strip()
+        if code in seen:
+            raise SchedulerError("warehouses 含重复仓库：%s" % code)
+        seen.add(code)
+        target = warehouses.get(code)
+        if target is None:
+            raise SchedulerError("未知仓库 code：%s" % code)
+        if not target.get("enabled"):
+            raise SchedulerError("仓库 %s 已停用，不能出现在调度配置中" % code)
+        if not isinstance(item["enabled"], bool):
+            raise SchedulerError("%s.enabled 必须是 true / false" % code)
+        phase = _require_int(item["phase"], code + ".phase", 0, phase_count - 1)
+        if _minutes(item["active_start"], code + ".active_start") == _minutes(
+            item["active_end"], code + ".active_end"
+        ):
+            raise SchedulerError("%s.active_start 与 active_end 不能相同" % code)
+        ship = item["ship"]
+        if not isinstance(ship, dict) or set(ship) != _V2_SHIP_KEYS:
+            raise SchedulerError("%s.ship 必须且只能包含 interval_min、window_days" % code)
+        ship_interval = _require_int(ship["interval_min"], code + ".ship.interval_min", 5, 240)
+        if ship_interval % 5:
+            raise SchedulerError("%s.ship.interval_min 必须是 5 的倍数" % code)
+        ship_window = _require_int(ship["window_days"], code + ".ship.window_days", 1, query_limits["ship_tracking"])
+        receipt = item["receipt"]
+        if not isinstance(receipt, dict) or set(receipt) != _V2_RECEIPT_KEYS:
+            raise SchedulerError("%s.receipt 必须且只能包含 interval_min、offset_ticks、window_days" % code)
+        receipt_interval = _require_int(receipt["interval_min"], code + ".receipt.interval_min", 5, 240)
+        if receipt_interval % 5:
+            raise SchedulerError("%s.receipt.interval_min 必须是 5 的倍数" % code)
+        offset_ticks = _require_int(
+            receipt["offset_ticks"], code + ".receipt.offset_ticks", 0, receipt_interval // 5 - 1
+        )
+        receipt_window = _require_int(receipt["window_days"], code + ".receipt.window_days", 1, query_limits["receipt_putaway"])
+        clean_items.append({
+            "code": code,
+            "enabled": bool(item["enabled"]),
+            "phase": phase,
+            "active_start": item["active_start"],
+            "active_end": item["active_end"],
+            "ship": {"interval_min": ship_interval, "window_days": ship_window},
+            "receipt": {
+                "interval_min": receipt_interval,
+                "offset_ticks": offset_ticks,
+                "window_days": receipt_window,
+            },
+        })
+    return {
+        "version": 2,
+        "enabled": bool(raw["enabled"]),
+        "schedule_utc_offset": raw["schedule_utc_offset"],
+        "workers": workers,
+        "phase_count": phase_count,
+        "warehouses": clean_items,
+    }
 
 
 def validate_config(raw, query_limits=None, warehouses=None):
@@ -279,14 +461,38 @@ def fetch_runtime_config(bootstrap, cloud_factory=None):
         if isinstance(revision, bool) or not isinstance(revision, int) or revision < 1:
             raise ValueError("revision 必须是正整数")
         raw_cfg = payload.get("config")
-        raw_wh = payload.get("warehouse")
-        if not isinstance(raw_cfg, dict) or not isinstance(raw_wh, dict):
-            raise ValueError("缺少 config 或 warehouse 对象")
-        warehouse_map = {raw_wh.get("code"): raw_wh}
-        cfg = validate_business_config(raw_cfg, warehouses=warehouse_map)
-        runtime_wh = registry.validate_warehouses([raw_wh])[0]
-        if runtime_wh["code"] != cfg["warehouse"]:
-            raise ValueError("warehouse.code 与 config.warehouse 不一致")
+        if not isinstance(raw_cfg, dict):
+            raise ValueError("缺少 config 对象")
+        if raw_cfg.get("version") == 2:
+            # v2 多仓：config.warehouses 与 payload.warehouses 必须一一对应
+            raw_whs = payload.get("warehouses")
+            if not isinstance(raw_whs, list) or not raw_whs:
+                raise ValueError("缺少 warehouses 数组")
+            warehouse_map = {}
+            for item in raw_whs:
+                if not isinstance(item, dict):
+                    raise ValueError("warehouses 含非对象项")
+                code = item.get("code")
+                if not isinstance(code, str) or code in warehouse_map:
+                    raise ValueError("warehouses 缺少 code 或重复")
+                warehouse_map[code] = item
+            cfg = validate_business_config(raw_cfg, warehouses=warehouse_map)
+            runtime_whs = registry.validate_warehouses(raw_whs)
+            cfg_codes = sorted(w["code"] for w in cfg["warehouses"])
+            rt_codes = sorted(w["code"] for w in runtime_whs)
+            if cfg_codes != rt_codes:
+                raise ValueError("warehouses 与 config.warehouses 不一致")
+            runtime_wh = runtime_whs[0]
+        else:
+            raw_wh = payload.get("warehouse")
+            if not isinstance(raw_wh, dict):
+                raise ValueError("缺少 warehouse 对象")
+            warehouse_map = {raw_wh.get("code"): raw_wh}
+            cfg = validate_business_config(raw_cfg, warehouses=warehouse_map)
+            runtime_whs = registry.validate_warehouses([raw_wh])
+            runtime_wh = runtime_whs[0]
+            if runtime_wh["code"] != cfg["warehouse"]:
+                raise ValueError("warehouse.code 与 config.warehouse 不一致")
         updated_at = payload.get("updated_at")
         updated_by = payload.get("updated_by")
         if not isinstance(updated_at, str) or not updated_at.strip():
@@ -299,6 +505,7 @@ def fetch_runtime_config(bootstrap, cloud_factory=None):
     return {
         "config": cfg,
         "warehouse": runtime_wh,
+        "warehouses": runtime_whs,
         "revision": revision,
         "updated_at": updated_at,
         "updated_by": updated_by,
@@ -314,6 +521,7 @@ def resolve_execution_plan(path=None, cloud_factory=None):
             "config_source": "cloud",
             "config": remote["config"],
             "warehouse": remote["warehouse"],
+            "warehouses": remote.get("warehouses") or [],
             "revision": remote["revision"],
             "updated_at": remote["updated_at"],
             "updated_by": remote["updated_by"],
@@ -322,6 +530,7 @@ def resolve_execution_plan(path=None, cloud_factory=None):
         "config_source": "local",
         "config": startup,
         "warehouse": None,
+        "warehouses": [],
         "revision": None,
         "updated_at": None,
         "updated_by": None,
@@ -398,8 +607,221 @@ def _task_summary(task):
     return {key: task.get(key) for key in keys if task.get(key) is not None}
 
 
+def _execute_scheduled_v2(cfg, schedule_now, now_text, runner_fn=None, cloud_factory=None,
+                          logger=None, lock_path=None, state_path=None, runtime_warehouses=None,
+                          provenance=None, sleep_fn=None, work_budget_seconds=240):
+    """v2 多仓调度：每个 5 分钟 tick 只跑本 tick 到期的仓/数据集，相位错峰，失败指数退避。"""
+    runner_fn = runner_fn or runner.run_sync
+    cloud_factory = cloud_factory or CloudClient
+    sleep_fn = sleep_fn or time.sleep
+    log = logger or get_logger()
+    codes = [w["code"] for w in cfg["warehouses"]]
+    active_codes = [
+        w["code"] for w in cfg["warehouses"]
+        if w.get("enabled") and in_active_window(schedule_now, w["active_start"], w["active_end"])
+    ]
+    base = {
+        "generated_at": now_text,
+        "enabled": cfg["enabled"],
+        "warehouse": None,
+        "warehouses": codes,
+        "phase_count": cfg["phase_count"],
+        "active_window": None,
+        "schedule_utc_offset": cfg["schedule_utc_offset"],
+        "schedule_now": _time_text(schedule_now),
+        "active_now": bool(active_codes),
+        "config_source": (provenance or {}).get("config_source", "local"),
+    }
+    if provenance and provenance.get("revision") is not None:
+        base["config_revision"] = provenance.get("revision")
+        base["config_updated_at"] = provenance.get("updated_at")
+        base["config_updated_by"] = provenance.get("updated_by")
+    if not cfg["enabled"]:
+        return dict(base, status="disabled")
+    if not active_codes:
+        return dict(base, status="outside_active_window")
+    lock = SchedulerLock(lock_path or DEFAULT_LOCK_FILE)
+    if not lock.acquire():
+        return dict(base, status="already_running")
+    started_monotonic = time.monotonic()
+    state = dict(
+        base, status="failed", started_at=now_text, finished_at=None, duration_ms=None,
+        queries=[], skipped=[], error=None,
+    )
+    backoff_path = Path(state_path or DEFAULT_STATE_FILE).with_name("scheduler_backoff_v2.json")
+    try:
+        try:
+            backoff = json.loads(backoff_path.read_text(encoding="utf-8"))
+            if not isinstance(backoff, dict):
+                backoff = {}
+        except (OSError, ValueError):
+            backoff = {}
+        tasks = plan_due_tasks(cfg, schedule_now, work_budget_seconds)
+        rt_map = {w["code"]: w for w in (runtime_warehouses or [])
+                  if isinstance(w, dict) and w.get("code")}
+        cloud = None
+        cloud_error = None
+        try:
+            cloud = cloud_factory(base_url=cfg["cloud_base_url"])
+        except Exception as exc:  # noqa: BLE001
+            cloud_error = "%s: %s" % (type(exc).__name__, exc)
+            log_event(log, logging.ERROR, "scheduler.cloud_init_failed", error=cloud_error)
+        # 同一仓的到期任务（发运→入库）仍按顺序执行，失败后本 tick 不再打该仓；
+        # 不同仓按相位释放后并发执行，并发上限 = cfg["workers"]（自限默认 2）。
+        # 旧实现逐任务串行：08:05 首轮 20 个任务要顺序累加耗时，极易超过 240 秒预算。
+        groups = []            # [(release_after_seconds, warehouse_code, [(task_index, task), ...])]
+        group_pos = {}
+        for idx, task in enumerate(tasks):
+            code = task["warehouse_code"]
+            if code not in group_pos:
+                group_pos[code] = len(groups)
+                groups.append((float(task["release_after_seconds"]), code, []))
+            groups[group_pos[code]][2].append((idx, task))
+
+        def _new_query_state(code, task):
+            days = task["window_days"]
+            return {
+                "warehouse_code": code, "query_code": task["query_code"], "kind": task["kind"],
+                "window_days": days,
+                "window_start": _time_text(schedule_now - dt.timedelta(days=days)),
+                "window_end": now_text,
+                "status": "failed", "tasks": 0, "ok": 0, "failed": 0,
+                "results": [], "error": None,
+            }
+
+        def _run_warehouse_group(code, group):
+            """跑一个仓在本 tick 的到期任务；返回 (该仓是否全 ok, [(idx, query_state)], [(idx, skipped)])。"""
+            local_ok = True
+            queries_out, skipped_out = [], []
+            blocked = backoff.get(code)
+            if isinstance(blocked, dict) and str(blocked.get("until") or "") > now_text:
+                for idx, task in group:
+                    skipped_out.append((idx, {
+                        "warehouse_code": code, "query_code": task["query_code"],
+                        "reason": "backoff", "until": blocked.get("until"),
+                    }))
+                return True, queries_out, skipped_out
+            for pos, (idx, task) in enumerate(group):
+                kind = task["kind"]
+                query_state = _new_query_state(code, task)
+                if cloud_error is not None:
+                    query_state["error"] = cloud_error
+                    local_ok = False
+                    queries_out.append((idx, query_state))
+                    continue
+                try:
+                    run_kwargs = dict(
+                        query_codes=[task["query_code"]], warehouse_codes=[code],
+                        window_start=query_state["window_start"], window_end=now_text,
+                        workers=cfg["workers"], apply=True, cloud=cloud, now=schedule_now,
+                        schedule_utc_offset=cfg["schedule_utc_offset"],
+                    )
+                    if code in rt_map:
+                        run_kwargs["warehouse_definitions"] = [rt_map[code]]
+                    result = runner_fn(**run_kwargs)
+                    summary = result.get("summary") or {}
+                    summary_tasks = result.get("tasks") or []
+                    query_state["tasks"] = int(summary.get("tasks", len(summary_tasks)))
+                    query_state["ok"] = int(summary.get("ok", 0))
+                    query_state["failed"] = int(summary.get("failed", 0))
+                    query_state["results"] = [_task_summary(t) for t in summary_tasks]
+                    ok_here = (
+                        query_state["tasks"] > 0
+                        and query_state["failed"] == 0
+                        and query_state["ok"] == query_state["tasks"]
+                    )
+                    query_state["status"] = "ok" if ok_here else "failed"
+                    if not ok_here:
+                        local_ok = False
+                    for t in query_state["results"]:
+                        log_event(
+                            log, logging.INFO if ok_here else logging.ERROR, "scheduler.query_done",
+                            query=task["query_code"], warehouse=code, status=t.get("status"),
+                            run_id=t.get("run_id"), rows=t.get("expected_rows"),
+                            duration_ms=t.get("duration_ms"), error=t.get("error"),
+                        )
+                except Exception as exc:  # noqa: BLE001
+                    query_state["error"] = "%s: %s" % (type(exc).__name__, exc)
+                    local_ok = False
+                    log_event(log, logging.ERROR, "scheduler.query_failed", query=task["query_code"],
+                              warehouse=code, error=query_state["error"])
+                queries_out.append((idx, query_state))
+                if query_state["status"] == "ok":
+                    backoff.pop(code, None)
+                else:
+                    fails = int((backoff.get(code) or {}).get("failures") or 0) + 1
+                    minutes = min(60, 5 * (2 ** (fails - 1)))
+                    backoff[code] = {
+                        "failures": fails,
+                        "until": _time_text(schedule_now + dt.timedelta(minutes=minutes)),
+                        "query_code": task["query_code"],
+                    }
+                    log_event(log, logging.WARNING, "scheduler.backoff", warehouse=code,
+                              failures=fails, until=backoff[code]["until"])
+                    # 同仓后续任务本 tick 直接跳过（不发请求）；与旧逐任务实现语义一致。
+                    for rest_idx, rest_task in group[pos + 1:]:
+                        skipped_out.append((rest_idx, {
+                            "warehouse_code": code, "query_code": rest_task["query_code"],
+                            "reason": "backoff", "until": backoff[code]["until"],
+                        }))
+                    break
+            return local_ok, queries_out, skipped_out
+
+        all_ok = True
+        queries_by_idx, skipped_by_idx = {}, {}
+        pending = []
+        workers_cap = max(1, int(cfg.get("workers") or 1))
+        with ThreadPoolExecutor(max_workers=workers_cap, thread_name_prefix="dm-sched") as pool:
+            for release, code, group in groups:
+                wait = release - (time.monotonic() - started_monotonic)
+                if wait > 0:
+                    sleep_fn(wait)
+                pending.append((code, group, pool.submit(_run_warehouse_group, code, group)))
+            for code, group, fut in pending:
+                try:
+                    ok_here, queries_out, skipped_out = fut.result()
+                except Exception as exc:  # noqa: BLE001
+                    ok_here = False
+                    queries_out, skipped_out = [], []
+                    for idx, task in group:
+                        qs = _new_query_state(code, task)
+                        qs["error"] = "%s: %s" % (type(exc).__name__, exc)
+                        queries_out.append((idx, qs))
+                if not ok_here:
+                    all_ok = False
+                for idx, qs in queries_out:
+                    queries_by_idx[idx] = qs
+                for idx, skipped_item in skipped_out:
+                    skipped_by_idx[idx] = skipped_item
+        state["queries"] = [queries_by_idx[i] for i in sorted(queries_by_idx)]
+        state["skipped"] = [skipped_by_idx[i] for i in sorted(skipped_by_idx)]
+        try:
+            _write_state({k: v for k, v in backoff.items() if k in codes}, backoff_path)
+        except OSError:
+            pass
+        if cloud_error is not None:
+            state["status"] = "failed"
+            state["error"] = cloud_error
+        elif not state["queries"]:
+            state["status"] = "idle"
+        elif all_ok:
+            state["status"] = "ok"
+        else:
+            state["status"] = "failed"
+        state["duration_ms"] = int((time.monotonic() - started_monotonic) * 1000)
+        state["finished_at"] = _time_text(schedule_now + dt.timedelta(milliseconds=state["duration_ms"]))
+        _write_state(state, state_path or DEFAULT_STATE_FILE)
+        log_event(log, logging.INFO if state["status"] in ("ok", "idle") else logging.ERROR,
+                  "scheduler.done", status=state["status"], duration_ms=state["duration_ms"],
+                  queries=len(state["queries"]), skipped=len(state["skipped"]))
+        return state
+    finally:
+        lock.release()
+
+
 def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=None,
-                      lock_path=None, state_path=None, runtime_warehouse=None, provenance=None):
+                      lock_path=None, state_path=None, runtime_warehouse=None, provenance=None,
+                      runtime_warehouses=None, sleep_fn=None, work_budget_seconds=240):
     """按已校验配置执行一次调度检查/运行，返回写入状态文件的摘要字典。"""
     now_dt = normalize_now(now)
     schedule_tz = _offset_timezone(cfg["schedule_utc_offset"])
@@ -407,6 +829,13 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
     # 取数窗口、run_id/批次窗口与云端台账都使用运行时间段时区的本地时间，
     # 与手工演练（JST）保持一致；否则本机 CST 的窗口截止会早于已落账的 JST 截止。
     now_text = _time_text(schedule_now)
+    if cfg.get("version") == 2:
+        return _execute_scheduled_v2(
+            cfg, schedule_now, now_text, runner_fn=runner_fn, cloud_factory=cloud_factory,
+            logger=logger, lock_path=lock_path, state_path=state_path,
+            runtime_warehouses=runtime_warehouses, provenance=provenance,
+            sleep_fn=sleep_fn, work_budget_seconds=work_budget_seconds,
+        )
     active_now = in_active_window(schedule_now, cfg["active_start"], cfg["active_end"])
     base = {
         "generated_at": now_text,
@@ -547,6 +976,7 @@ def run_scheduled(config_path=None, now=None, runner_fn=None, cloud_factory=None
         plan["config"], now=now, runner_fn=runner_fn, cloud_factory=cloud_factory,
         logger=logger, lock_path=lock_path, state_path=state_path,
         runtime_warehouse=plan["warehouse"], provenance=plan,
+        runtime_warehouses=plan.get("warehouses") or [],
     )
 
 
@@ -574,6 +1004,38 @@ def _cmd_check(args):
     local_now = now.astimezone().replace(tzinfo=None)
     schedule_tz = _offset_timezone(cfg["schedule_utc_offset"])
     schedule_now = now.astimezone(schedule_tz).replace(tzinfo=None)
+    if cfg.get("version") == 2:
+        active_codes = [
+            w["code"] for w in cfg["warehouses"]
+            if w.get("enabled") and in_active_window(schedule_now, w["active_start"], w["active_end"])
+        ]
+        payload = {
+            "config_path": str(Path(args.config)),
+            "config_source": plan["config_source"],
+            "machine_now": _time_text(local_now),
+            "schedule_now": _time_text(schedule_now),
+            "schedule_utc_offset": cfg["schedule_utc_offset"],
+            "enabled": cfg["enabled"],
+            "version": 2,
+            "warehouse": None,
+            "warehouses": [w["code"] for w in cfg["warehouses"]],
+            "active_warehouses_now": active_codes,
+            "active_now": bool(active_codes),
+            "phase_count": cfg["phase_count"],
+            "workers": cfg["workers"],
+            "cloud_base_url": cfg["cloud_base_url"],
+            "due_tasks_if_run_now": [
+                {k: t[k] for k in ("warehouse_code", "query_code", "kind", "phase",
+                                   "release_after_seconds", "window_days")}
+                for t in plan_due_tasks(cfg, schedule_now)
+            ],
+        }
+        if plan["config_source"] == "cloud":
+            payload["config_revision"] = plan["revision"]
+            payload["config_updated_at"] = plan["updated_at"]
+            payload["config_updated_by"] = plan["updated_by"]
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
     active = in_active_window(schedule_now, cfg["active_start"], cfg["active_end"])
     effective = {}
     for code, days in cfg["rolling_days"].items():

@@ -1,0 +1,26 @@
+{
+  "code": "box_status",
+  "name": "箱状态（状态快照）",
+  "description": "近 window_days 天装载的箱×SKU 状态（BOX_LOAD 关联 BARCODEINFO）；状态由到货确认字段派生，整仓快照只保留最新一次。",
+  "dataset": "snapshot",
+  "ds_id": 5,
+  "mode": "snapshot_only",
+  "sql_file": "query.sql",
+  "window_days": 14,
+  "max_window_days": 30,
+  "params": {
+    "window_start": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 30},
+    "window_end": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 30}
+  },
+  "business_time_field": "B.LOADTIME（装载时间）",
+  "key_fields": ["box_no", "sku"],
+  "columns": ["load_id", "box_no", "load_time", "plate_no", "confirm_status", "arrival_time", "sku", "qty", "qty_received"],
+  "column_map": {
+    "LOAD_ID": "load_id", "BOX_NO": "box_no", "LOAD_TIME": "load_time", "PLATE_NO": "plate_no",
+    "CONFIRM_STATUS": "confirm_status", "ARRIVAL_TIME": "arrival_time", "SKU": "sku",
+    "QTY": "qty", "QTY_RECEIVED": "qty_received"
+  },
+  "numeric_columns": ["qty", "qty_received"],
+  "max_rows": 60000,
+  "timeout_seconds": 300
+}

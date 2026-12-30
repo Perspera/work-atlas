@@ -95,7 +95,8 @@ def warehouse_by_code(warehouses, code):
     return None
 
 
-def validate_sql(sql_text, require_placeholders=True, where="SQL", allow_warehouse_schema_literal=False):
+def validate_sql(sql_text, require_placeholders=True, where="SQL",
+                 allow_warehouse_schema_literal=False, required_placeholders=None):
     """只允许单条只读 SELECT/WITH；禁止注释、多语句、DDL/DML 与硬编码 schema。"""
     if not isinstance(sql_text, str) or not sql_text.strip():
         _fail("%s 不能为空" % where)
@@ -128,7 +129,9 @@ def validate_sql(sql_text, require_placeholders=True, where="SQL", allow_warehou
     if "{" in leftover or "}" in leftover:
         _fail("%s 含无法识别的花括号占位符" % where)
     if require_placeholders:
-        missing = sorted(ALLOWED_PLACEHOLDERS - set(tokens))
+        required = (set(required_placeholders) if required_placeholders is not None
+                    else ALLOWED_PLACEHOLDERS)
+        missing = sorted(required - set(tokens))
         if missing:
             _fail("%s 缺少占位符：%s" % (where, ", ".join(missing)))
     return True
@@ -267,7 +270,13 @@ def load_query(code, queries_dir=None):
         sql_template = sql_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         _fail("查询 %s 缺少 SQL 文件：%s" % (code, sql_path.name))
-    validate_sql(sql_template, require_placeholders=True, where="%s/query.sql" % code)
+    # snapshot_only 查询是整仓当前状态，不按时间窗切片：允许只引用
+    # {schema} / {window_end} 中实际需要的占位符（render_sql 仍会校验并替换
+    # 窗口参数）。增量/切片查询继续要求 schema + 起止窗口三个占位符。
+    required = ({"{schema}"} if manifest.get("mode") == "snapshot_only"
+                else ALLOWED_PLACEHOLDERS)
+    validate_sql(sql_template, require_placeholders=True, where="%s/query.sql" % code,
+                 required_placeholders=required)
     return {
         "manifest": manifest,
         "sql_template": sql_template,
