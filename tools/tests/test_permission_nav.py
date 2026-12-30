@@ -43,13 +43,14 @@ def _permission_catalog():
     check("新增权限点已登记",
           {"action.parts.import", "action.labor.remark"} <= set(perms.PERM_CODES), sorted(perms.PERM_CODES))
     check("新增 page.outbound", "page.outbound" in perms.PERM_CODES)
+    check("新增 page.inbound", "page.inbound" in perms.PERM_CODES and "page.inbound" in perms.PRESETS["viewer"])
     check("移除 page.progress", "page.progress" not in perms.PERM_CODES)
     check("移除 page.trend", "page.trend" not in perms.PERM_CODES)
     viewer = perms.PRESETS["viewer"]
     check("只读预设不含已下线页面", "page.progress" not in viewer and "page.trend" not in viewer)
     check("只读预设不含出库归档", "page.outbound" not in viewer)
     check("页面权限数与导航一致",
-          len([code for code in perms.PERM_CODES if code.startswith("page.")]) == 17,
+          len([code for code in perms.PERM_CODES if code.startswith("page.")]) == 16,
           [code for code in perms.PERM_CODES if code.startswith("page.")])
 
 

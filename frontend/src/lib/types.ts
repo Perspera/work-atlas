@@ -13,6 +13,11 @@ export interface Me {
   permissions?: string[];
   is_admin?: boolean;
   unread_alerts?: number;
+  warehouse_scope?: {
+    is_hq?: boolean;
+    branch_id?: number | null;
+    warehouse_codes?: string[];
+  };
 }
 
 export interface BizDate {
@@ -39,6 +44,10 @@ export interface Meta {
   data_range: { min: string | null; max: string | null; days: number };
   archived_dates: string[];
   permissions: string[];
+  /** 按仓库切换：当前账号可见的仓库（总部=全部启用仓，普通账号=所属分公司启用仓）。 */
+  warehouses?: { code: string; name: string; enabled: boolean }[];
+  /** 各仓数据版本（用于缓存键/SSE 校验）；键为仓编码或 "global"。 */
+  versions?: Record<string, number>;
 }
 
 export interface Series {

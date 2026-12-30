@@ -33,6 +33,7 @@ export interface PageDef {
 /** 导航顺序与权限码，与原前端 PAGES 保持一致。 */
 export const PAGES: PageDef[] = [
   { key: "overview", title: "今日总览", perm: "page.overview", group: "作业" },
+  { key: "inbound", title: "入库总览", perm: "page.inbound", group: "作业" },
   { key: "volume", title: "单量分析", perm: "page.volume", group: "作业", note: "待开发" },
   { key: "labor", title: "人工作业量", perm: "page.labor", group: "作业" },
   { key: "orders", title: "订单组登记", perm: "page.orders", group: "作业" },

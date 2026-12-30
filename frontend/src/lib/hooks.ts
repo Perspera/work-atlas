@@ -21,10 +21,10 @@ export function useMeta() {
   return useQuery({
     queryKey: META_KEY,
     queryFn: () => api<Meta>("/api/meta"),
-    staleTime: 30_000,
+    staleTime: 120_000,
     // 侧栏“出库数据更新”时间随 DM 增量落账变化；SSE 失效是主通道，
     // 这里保留 30 秒兜底轮询，避免长开页面一直显示旧时间。
-    refetchInterval: 30_000,
+    refetchInterval: 120_000,
   });
 }
 
@@ -36,12 +36,18 @@ export function useBizDate() {
 /**
  * SSE 实时刷新：收到 update 事件后统一失效所有查询，
  * 由 TanStack Query 决定哪些真正重取，避免每个页面各自轮询。
+ *
+ * 合并节流：DM 增量轮每 20–30 秒落账一次，如果每次 update 都 invalidateQueries，
+ * 多个打开页面会整屏重取所有接口（waves/alerts/order-groups/...）把后端打满。
+ * 这里保证两次自动失效至少间隔 180 秒，期间的事件合并为一次；用户自己的保存、
+ * 筛选等交互操作仍由各自代码立即失效查询，不受此节流影响。
  */
 export function startEventStream(): () => void {
   let source: EventSource | null = null;
   let timer = 0;
   let reconnect = 0;
   let closed = false;
+  let lastRefresh = 0;
   const { setOnline, touch } = useApp.getState();
 
   const connect = () => {
@@ -53,10 +59,16 @@ export function startEventStream(): () => void {
     source.addEventListener("update", () => {
       setOnline(true);
       touch(clock());
-      window.clearTimeout(timer);
+      if (timer) return;
+      const wait = lastRefresh === 0 ? 800 : Math.max(800, 180_000 - (Date.now() - lastRefresh));
       timer = window.setTimeout(() => {
-        queryClient.invalidateQueries();
-      }, 800);
+        timer = 0;
+        lastRefresh = Date.now();
+        // /api/me 只随登录/权限变化，不随后台增量落账变化；跳过它可少一轮无谓请求。
+        queryClient.invalidateQueries({
+          predicate: (query) => query.queryKey[0] !== "me",
+        });
+      }, wait);
     });
     source.onerror = () => {
       setOnline(false);

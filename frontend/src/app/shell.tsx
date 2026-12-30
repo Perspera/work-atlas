@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { startEventStream, useMeta } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
 import { LABOR_TABS } from "../lib/labor-tabs";
+import { queryClient } from "../lib/query";
 import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
 import { NAV_LABOR_OPEN_KEY, NAV_METRICS_OPEN_KEY, NAV_PLAN_OPEN_KEY } from "./navKeys";
@@ -118,6 +119,8 @@ export function Shell() {
   const date = useApp((state) => state.date);
   const setDate = useApp((state) => state.setDate);
   const meta = useMeta();
+  const warehouse = useApp((state) => state.warehouse);
+  const setWarehouse = useApp((state) => state.setWarehouse);
   const navigate = useNavigate();
   const location = useLocation();
   const [bellOpen, setBellOpen] = useState(false);
@@ -160,6 +163,15 @@ export function Shell() {
       setDate(meta.data.default_biz_date);
     }
   }, [meta.data, date, setDate]);
+
+  // 换账号/权限变化后，本地记住的仓库可能已不在可见范围内：自动回退到"全部仓库"。
+  useEffect(() => {
+    const codes = me?.warehouse_scope?.warehouse_codes;
+    if (warehouse && Array.isArray(codes) && !codes.includes(warehouse)) {
+      setWarehouse("");
+      queryClient.invalidateQueries();
+    }
+  }, [me, warehouse, setWarehouse]);
 
   // 直接进入人工作业量某个子页时展开这一组；导航到 /labor 的深链也适用。
   useEffect(() => {
@@ -417,6 +429,24 @@ export function Shell() {
               </svg>
             </button>
             <div className="topbar-right">
+              {(meta.data?.warehouses || []).length > 1 && (
+                <select
+                  className="select"
+                  aria-label="切换仓库"
+                  title="按仓库查看数据（只显示当前账号可见的仓）"
+                  value={(meta.data?.warehouses || []).some((item) => item.code === warehouse) ? warehouse : ""}
+                  style={{ width: "auto" }}
+                  onChange={(event) => {
+                    setWarehouse(event.target.value);
+                    queryClient.invalidateQueries();
+                  }}
+                >
+                  <option value="">全部仓库</option>
+                  {(meta.data?.warehouses || []).map((item) => (
+                    <option key={item.code} value={item.code}>{item.name || item.code}</option>
+                  ))}
+                </select>
+              )}
               <div style={{ position: "relative" }}>
                 <button
                   ref={dateBtnRef}

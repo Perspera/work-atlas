@@ -18,6 +18,7 @@ import BatteryPage from "./pages/battery";
 import BoardPage from "./pages/board";
 import DashboardPage from "./pages/dashboard";
 import LaborPage from "./pages/labor";
+import InboundPage from "./pages/inbound";
 import MetricsPage from "./pages/metrics";
 import MetricsEscapePage from "./pages/metrics-escape";
 import OrdersPage from "./pages/orders";
@@ -34,6 +35,8 @@ function pageElement(page: PageDef) {
   switch (page.key) {
     case "overview":
       return <OverviewPage />;
+    case "inbound":
+      return <InboundPage />;
     case "volume":
       return <VolumePage />;
     case "labor":

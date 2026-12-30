@@ -353,6 +353,7 @@ export function DonutChart({
   showValues,
   fontSize,
   labelColor,
+  percentLabels,
 }: {
   rows: { label: string; value: number }[];
   height?: number | string;
@@ -360,6 +361,8 @@ export function DonutChart({
   showValues?: boolean;
   fontSize?: number;
   labelColor?: string;
+  /** 扇区外标签只显示百分比（过小扇区不标，避免拥挤），默认沿用“名称 数值”。 */
+  percentLabels?: boolean;
 }) {
   if (!rows.length) return <div className="empty">暂无数据</div>;
   const labelInk = labelColor || "#5b6472";
@@ -381,7 +384,9 @@ export function DonutChart({
             label: {
               show: Boolean(showValues),
               position: "outside",
-              formatter: "{b} {c}",
+              formatter: percentLabels
+                ? (p: { percent?: number }) => ((p.percent ?? 0) >= 3 ? `${(p.percent ?? 0).toFixed(1)}%` : "")
+                : "{b} {c}",
               color: labelInk,
               fontSize,
             },

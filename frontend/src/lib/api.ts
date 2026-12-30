@@ -47,6 +47,8 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     body = JSON.stringify(options.body);
   }
   if (method !== "GET") headers["X-Dashboard-Client"] = "1";
+  const selectedWarehouse = useApp.getState().warehouse;
+  if (selectedWarehouse) headers["X-Warehouse-Code"] = selectedWarehouse;
 
   const res = await fetch(buildUrl(path, options.query), {
     method,
@@ -84,7 +86,10 @@ export async function downloadResult(
   const url = buildUrl(path, query);
   let res: Response;
   try {
-    res = await fetch(url, { method: "GET", credentials: "same-origin" });
+    const headers: Record<string, string> = {};
+    const selectedWarehouse = useApp.getState().warehouse;
+    if (selectedWarehouse) headers["X-Warehouse-Code"] = selectedWarehouse;
+    res = await fetch(url, { method: "GET", headers, credentials: "same-origin" });
   } catch {
     return { ok: false, message: "网络异常，导出失败" };
   }

@@ -46,6 +46,7 @@ from api.archive_mixin import ArchiveMixin
 from api.wms_mixin import WmsMixin
 from api.dm_sync_mixin import DmSyncMixin
 from api.warehouse_mixin import WarehouseMixin
+from api.inbound_mixin import InboundMixin
 from api.metrics_mixin import MetricsMixin
 from api.plan_mixin import PlanMixin
 from api.boards_init import (
@@ -116,7 +117,7 @@ class DashboardHTTPServer(ThreadingHTTPServer):
     request_queue_size = LISTEN_BACKLOG
 
 
-class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, DmSyncMixin, WarehouseMixin, MetricsMixin, PlanMixin, BaseHTTPRequestHandler):
+class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, AlertsMixin, AdminMixin, ExportMixin, ArchiveMixin, WmsMixin, DmSyncMixin, WarehouseMixin, InboundMixin, MetricsMixin, PlanMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "OpsDashboard/1.0"
     #: keep-alive 连接空闲超过这个秒数就关掉，避免空闲连接长期占着一个线程。
@@ -376,12 +377,22 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
         self.require_login()
 
+        # 按仓库切换：前端在请求头带上当前选择的仓库编码（X-Warehouse-Code）。
+        # 只能缩小到当前账号本来就有权限的启用仓；空/缺省=不切换（保持原有范围）。
+        selected_wh = str(self.headers.get("X-Warehouse-Code") or "").strip()
+        if selected_wh:
+            allowed = warehouses.effective_warehouse_codes(self.conn, self.user)
+            if selected_wh not in allowed:
+                raise ApiError(403, "无权访问所选仓库：%s" % selected_wh)
+            self.user = dict(self.user)
+            self.user["selected_warehouse"] = selected_wh
+
         # M3 统一仓库范围：在每个已登录的 API 请求连接上安装 TEMP VIEW，
         # 让 ShipLines / 入库行以及依赖它们的规则、组件、导出自动经过同一范围入口。
-        # 历史归档表在只读请求（GET 以及只读的 POST /api/widget）同样加范围视图；
-        # 写接口不挂归档视图，保证管理员/授权用户的归档写入仍落到 main 表。
+        # 历史归档表在只读请求（GET 以及只读的 POST /api/widget、/api/widgets/batch）
+        # 同样加范围视图；写接口不挂归档视图，保证管理员/授权用户的归档写入仍落到 main 表。
         scope_tables = warehouses.SCOPE_TABLES
-        if method == "GET" or path == "/api/widget":
+        if method == "GET" or path in ("/api/widget", "/api/widgets/batch"):
             scope_tables = warehouses.READ_SCOPE_TABLES
         try:
             warehouses.install_session_scope(self.conn, self.user, tables=scope_tables)
@@ -660,12 +671,21 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
         channel = HUB.register()
         try:
             version = db.get_version(self.conn)
-            self.wfile.write(("event: ready\ndata: %s\n\n" % json.dumps({"version": version})).encode("utf-8"))
+            try:
+                versions = db.warehouse_versions(self.conn)
+            except Exception:  # noqa: BLE001 - 极简测试库没有 warehouses 表
+                versions = {}
+            self.wfile.write(("event: ready\ndata: %s\n\n" % json.dumps(
+                {"version": version, "versions": versions})).encode("utf-8"))
             self.wfile.flush()
             while True:
                 try:
-                    version = channel.get(timeout=20)
-                    payload = "event: update\ndata: %s\n\n" % json.dumps({"version": version})
+                    item = channel.get(timeout=20)
+                    if isinstance(item, dict):
+                        data = item
+                    else:  # 兼容旧调用方直接 put 版本号
+                        data = {"version": item, "scope": "global"}
+                    payload = "event: update\ndata: %s\n\n" % json.dumps(data)
                 except queue.Empty:
                     payload = ": ping\n\n"
                 self.wfile.write(payload.encode("utf-8"))
@@ -822,6 +842,12 @@ def main(argv):
     thread = threading.Thread(target=scanner_loop, name="scanner", daemon=True)
     thread.start()
     threading.Thread(target=wal_keeper_loop, name="wal-keeper", daemon=True).start()
+    try:
+        from backend.settlement import nightly as settle_nightly
+
+        threading.Thread(target=settle_nightly.nightly_loop, name="settle-nightly", daemon=True).start()
+    except Exception:  # noqa: BLE001
+        log_line("夜间结算线程启动失败\n%s" % traceback.format_exc())
 
     server = DashboardHTTPServer((bind, port), Handler)
     server.daemon_threads = True
