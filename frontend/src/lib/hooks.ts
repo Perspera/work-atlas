@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { clock } from "./format";
 import { queryClient } from "./query";
+import { isScopeRelevant } from "./sseScope";
 import { useApp } from "./store";
 import type { Me, Meta } from "./types";
 
@@ -34,13 +35,15 @@ export function useBizDate() {
 }
 
 /**
- * SSE 实时刷新：收到 update 事件后统一失效所有查询，
+ * SSE 实时刷新：收到与当前所选仓相关的 update 事件后统一失效所有查询，
  * 由 TanStack Query 决定哪些真正重取，避免每个页面各自轮询。
  *
  * 合并节流：DM 增量轮每 20–30 秒落账一次，如果每次 update 都 invalidateQueries，
  * 多个打开页面会整屏重取所有接口（waves/alerts/order-groups/...）把后端打满。
  * 这里保证两次自动失效至少间隔 180 秒，期间的事件合并为一次；用户自己的保存、
  * 筛选等交互操作仍由各自代码立即失效查询，不受此节流影响。
+ * 选中单仓时，其它仓的 warehouse 事件直接跳过：既不失效查询，也不占节流窗口
+ * （不安排/推进自动刷新计时），避免压掉随后到达的本仓事件。
  */
 export function startEventStream(): () => void {
   let source: EventSource | null = null;
@@ -56,9 +59,21 @@ export function startEventStream(): () => void {
     source.addEventListener("ready", () => {
       setOnline(true);
     });
-    source.addEventListener("update", () => {
+    source.addEventListener("update", (event) => {
       setOnline(true);
       touch(clock());
+      let payload: unknown = null;
+      try {
+        payload = JSON.parse((event as MessageEvent<string>).data);
+      } catch {
+        payload = null;
+      }
+      const scope =
+        payload && typeof payload === "object" && "scope" in payload
+          ? (payload as { scope?: unknown }).scope
+          : undefined;
+      // 每次事件到达时从 store 读取最新选中的仓，避免闭包拿到切换前的旧值。
+      if (!isScopeRelevant(scope, useApp.getState().warehouse)) return;
       if (timer) return;
       const wait = lastRefresh === 0 ? 800 : Math.max(800, 180_000 - (Date.now() - lastRefresh));
       timer = window.setTimeout(() => {
