@@ -57,18 +57,11 @@ LEFT JOIN (
        SELECT wave_no, MAX(status) AS status, MAX(carrier) AS carrier
        FROM tms_status GROUP BY wave_no
 ) t ON t.wave_no = s.wave_no
-WHERE s.wave_no IN (
-       SELECT wave_no FROM wave_registry WHERE biz_date = ? AND deleted_at IS NULL
-)
+WHERE wr.id IS NOT NULL
 """
 
 # 当日全量口径：同一套维度增强，但只按订单日期过滤，不要求波次已登记
-BASE_DAY = BASE_LINES.replace(
-    "WHERE s.wave_no IN (\n"
-    "       SELECT wave_no FROM wave_registry WHERE biz_date = ? AND deleted_at IS NULL\n"
-    ")",
-    "WHERE s.order_date = ?",
-)
+BASE_DAY = BASE_LINES.replace("WHERE wr.id IS NOT NULL", "WHERE s.order_date = ?")
 
 # 「系统订单」口径不统计的单据类型：缓发出库单是暂缓发货的意向单，
 # 属于后续作业，不计入当日订单量/金额、待组波与登记覆盖率。
@@ -227,7 +220,7 @@ def _scope_conds(conn, user_id, filters, params, include_excluded=False):
 def lines_sql(conn, biz_date, user_id=None, filters=None, include_excluded=False,
               warehouse_code=None):
     """返回（已注入数据范围与筛选的）行级事实 SELECT（已登记波次口径）。"""
-    params = [biz_date, biz_date, biz_date]
+    params = [biz_date, biz_date]
     conds = _scope_conds(conn, user_id, filters, params, include_excluded)
     # 归档等显式指定仓的调用：在 SQL 上直接限定仓库，不依赖请求时的 TEMP VIEW。
     if warehouse_code is not None:
@@ -1957,16 +1950,21 @@ def route_completion(conn, biz_date, user_id=None):
 
 
 def kpi(conn, biz_date, user_id=None, with_amount=True):
-    gsql, gp = groups_sql(conn, biz_date, user_id)
-    row = conn.execute(
-        "SELECT COUNT(*) AS groups, "
-        "COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(amount),0) AS amount, "
-        "COALESCE(SUM(picked),0) AS picked, COALESCE(SUM(checked),0) AS checked, "
-        "COALESCE(SUM(out_lines),0) AS out_lines, "
-        "COALESCE(SUM(CASE WHEN out_lines >= lines THEN 1 ELSE 0 END),0) AS ship_groups "
-        "FROM (%s) g" % gsql,
-        gp,
-    ).fetchone()
+    from backend.domain import rollup
+
+    # 快路径：优先读发运日 KPI 汇总表（按需惰性刷新脏日期）；缺失/异常时回退明细。
+    row = rollup.ship_kpi(conn, biz_date)
+    if row is None:
+        gsql, gp = groups_sql(conn, biz_date, user_id)
+        row = conn.execute(
+            "SELECT COUNT(*) AS groups, "
+            "COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(amount),0) AS amount, "
+            "COALESCE(SUM(picked),0) AS picked, COALESCE(SUM(checked),0) AS checked, "
+            "COALESCE(SUM(out_lines),0) AS out_lines, "
+            "COALESCE(SUM(CASE WHEN out_lines >= lines THEN 1 ELSE 0 END),0) AS ship_groups "
+            "FROM (%s) g" % gsql,
+            gp,
+        ).fetchone()
     waves = registered_waves(conn, biz_date)
     pending_list = pending_waves(conn, biz_date)
     tms = tms_wave_set(conn)

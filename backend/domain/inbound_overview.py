@@ -11,13 +11,70 @@
 - 仓库范围统一走 `warehouses.effective_warehouse_codes`；总部=全部启用仓，
   普通账号=所属分公司启用仓，顶栏选中仓时只看该仓。无可见仓时返回全 0。
 """
+import copy
 import datetime
 import re
+import threading
+from collections import OrderedDict
 
 from backend.core import db
 from backend.core import warehouses
 from backend.domain import inbound_data
 from backend.domain import inbound_flow
+
+# 本月至今实时汇总 / 已收货未上架快照需要扫描较长时间窗；按
+# (数据写入序号 + 备件价格签名 + 仓库范围 + 日期) 缓存，任何 inbound_lines 写入
+# 触发器都会推进 inbound_seq，保证不会读到旧值。容量有界。
+_INBOUND_CACHE = OrderedDict()
+_INBOUND_CACHE_LOCK = threading.Lock()
+_INBOUND_CACHE_MAX = 64
+
+
+def _conn_db_path(conn):
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            if str(row[1]) == "main":
+                return str(row[2] or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return str(db.DB_PATH or "")
+
+
+def _inbound_cache_key(conn, kind, codes, *args):
+    try:
+        row = conn.execute(
+            "SELECT value FROM agg_counters WHERE name='inbound_seq'"
+        ).fetchone()
+        if row is None:
+            return None
+        seq = int(row[0] or 0)
+    except Exception:  # noqa: BLE001
+        # 极简测试库没有写入序号表时不做缓存，避免绕过触发器时读到旧值
+        return None
+    try:
+        from backend.domain import rollup
+
+        price_sig = rollup._inbound_price_sig(conn)
+    except Exception:  # noqa: BLE001
+        price_sig = ""
+    return (kind, _conn_db_path(conn), tuple(codes or ()), seq, price_sig) + tuple(args)
+
+
+def _inbound_cache_get(key):
+    with _INBOUND_CACHE_LOCK:
+        value = _INBOUND_CACHE.get(key)
+        if value is not None:
+            _INBOUND_CACHE.move_to_end(key)
+            return copy.deepcopy(value)
+        return None
+
+
+def _inbound_cache_put(key, value):
+    with _INBOUND_CACHE_LOCK:
+        _INBOUND_CACHE[key] = copy.deepcopy(value)
+        _INBOUND_CACHE.move_to_end(key)
+        while len(_INBOUND_CACHE) > _INBOUND_CACHE_MAX:
+            _INBOUND_CACHE.popitem(last=False)
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FIELDS = (
@@ -76,7 +133,41 @@ def _live_metrics(conn, codes, biz_date):
     by_wh = {code: _empty() for code in codes}
     if not codes:
         return _round_metrics(total), by_wh
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    from backend.domain import rollup
+
+    rows = rollup.inbound_daily(conn, codes, biz_date)
+    if rows is not None:
+        for row in rows:
+            wh = str(row["warehouse_code"] or "")
+            if wh not in by_wh:
+                continue
+            kind = str(row["metric_kind"] or "")
+            if kind == "recv":
+                by_wh[wh]["receive_lines"] = int(row["lines"] or 0)
+                by_wh[wh]["receive_qty"] = round(float(row["qty"] or 0.0), 4)
+                by_wh[wh]["receive_amount"] = round(float(row["amount"] or 0.0), 4)
+                by_wh[wh]["receive_orders"] = int(row["orders"] or 0)
+                by_wh[wh]["suppliers"] = int(row["suppliers"] or 0)
+                by_wh[wh]["parts"] = int(row["parts"] or 0)
+            elif kind == "put":
+                by_wh[wh]["putaway_lines"] = int(row["lines"] or 0)
+                by_wh[wh]["putaway_qty"] = round(float(row["qty"] or 0.0), 4)
+                by_wh[wh]["putaway_amount"] = round(float(row["amount"] or 0.0), 4)
+                by_wh[wh]["putaway_orders"] = int(row["orders"] or 0)
+        for code in codes:
+            m = by_wh[code]
+            _add(total, m)
+            by_wh[code] = _round_metrics(m)
+        return _round_metrics(total), by_wh
+
+    recv_from, recv_params = inbound_data.canonical_from(
+        codes, "l.recv_date = ?", [biz_date]
+    )
+    put_from, put_params = inbound_data.canonical_from(
+        codes,
+        "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date = ?)",
+        [biz_date],
+    )
     try:
         recv_rows = conn.execute(
             "SELECT l.warehouse_code AS wh, COUNT(*) AS lines, "
@@ -86,8 +177,8 @@ def _live_metrics(conn, codes, biz_date):
             "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.supplier, '')) <> '' THEN TRIM(l.supplier) END) AS suppliers, "
             "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.part_code, '')) <> '' THEN TRIM(l.part_code) END) AS parts "
             "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.recv_date = ? GROUP BY l.warehouse_code" % from_sql,
-            base_params + [biz_date],
+            "WHERE l.recv_date = ? GROUP BY l.warehouse_code" % recv_from,
+            recv_params + [biz_date],
         ).fetchall()
         for row in recv_rows:
             wh = str(row["wh"] or "")
@@ -105,8 +196,8 @@ def _live_metrics(conn, codes, biz_date):
             "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount, "
             "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders "
             "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.put_date = ? GROUP BY l.warehouse_code" % from_sql,
-            base_params + [biz_date],
+            "WHERE l.put_date = ? GROUP BY l.warehouse_code" % put_from,
+            put_params + [biz_date],
         ).fetchall()
         for row in put_rows:
             wh = str(row["wh"] or "")
@@ -167,15 +258,27 @@ def _month_metrics(conn, codes, date_from, date_to):
     }
     if not codes:
         return out
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    cache_key = _inbound_cache_key(conn, "month", codes, date_from, date_to)
+    if cache_key is not None:
+        cached = _inbound_cache_get(cache_key)
+        if cached is not None:
+            return cached
+    recv_from, recv_params = inbound_data.canonical_from(
+        codes, "l.recv_date BETWEEN ? AND ?", [date_from, date_to]
+    )
+    put_from, put_params = inbound_data.canonical_from(
+        codes,
+        "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date BETWEEN ? AND ?)",
+        [date_from, date_to],
+    )
     recv = conn.execute(
         "SELECT COUNT(*) AS lines, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount, "
         "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders "
         "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.recv_date BETWEEN ? AND ?" % from_sql,
-        base_params + [date_from, date_to],
+        "WHERE l.recv_date BETWEEN ? AND ?" % recv_from,
+        recv_params + [date_from, date_to],
     ).fetchone()
     put = conn.execute(
         "SELECT COUNT(*) AS lines, "
@@ -183,8 +286,8 @@ def _month_metrics(conn, codes, date_from, date_to):
         "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount, "
         "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders "
         "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.put_date BETWEEN ? AND ?" % from_sql,
-        base_params + [date_from, date_to],
+        "WHERE l.put_date BETWEEN ? AND ?" % put_from,
+        put_params + [date_from, date_to],
     ).fetchone()
     out.update({
         "receive_lines": int(recv["lines"] or 0),
@@ -196,6 +299,8 @@ def _month_metrics(conn, codes, date_from, date_to):
         "putaway_amount": round(float(put["amount"] or 0.0), 4),
         "putaway_orders": int(put["orders"] or 0),
     })
+    if cache_key is not None:
+        _inbound_cache_put(cache_key, out)
     return out
 
 
@@ -210,14 +315,44 @@ def _hourly(conn, codes, biz_date):
         }
     if not codes:
         return [buckets[h] for h in range(24)]
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    from backend.domain import rollup
+
+    agg_rows = rollup.inbound_hourly(conn, codes, biz_date)
+    if agg_rows is not None:
+        for row in agg_rows:
+            try:
+                hour = int(row["hour"])
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= hour <= 23):
+                continue
+            kind = str(row["metric_kind"] or "")
+            prefix = "receive" if kind == "recv" else ("putaway" if kind == "put" else "")
+            if not prefix:
+                continue
+            buckets[hour][prefix + "_lines"] += int(row["lines"] or 0)
+            buckets[hour][prefix + "_qty"] = round(
+                buckets[hour][prefix + "_qty"] + float(row["qty"] or 0.0), 4
+            )
+            buckets[hour][prefix + "_amount"] = round(
+                buckets[hour][prefix + "_amount"] + float(row["amount"] or 0.0), 4
+            )
+        return [buckets[h] for h in range(24)]
+    recv_from, recv_params = inbound_data.canonical_from(
+        codes, "l.recv_date = ?", [biz_date]
+    )
+    put_from, put_params = inbound_data.canonical_from(
+        codes,
+        "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date = ?)",
+        [biz_date],
+    )
     recv_rows = conn.execute(
         "SELECT substr(l.recv_time, 12, 2) AS hh, COUNT(*) AS lines, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount "
         "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.recv_date = ? AND length(l.recv_time) = 19 GROUP BY hh" % from_sql,
-        base_params + [biz_date],
+        "WHERE l.recv_date = ? AND length(l.recv_time) = 19 GROUP BY hh" % recv_from,
+        recv_params + [biz_date],
     ).fetchall()
     for row in recv_rows:
         try:
@@ -233,8 +368,8 @@ def _hourly(conn, codes, biz_date):
         "COALESCE(SUM(COALESCE(l.qty_put, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount "
         "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.put_date = ? AND length(l.put_time) = 19 GROUP BY hh" % from_sql,
-        base_params + [biz_date],
+        "WHERE l.put_date = ? AND length(l.put_time) = 19 GROUP BY hh" % put_from,
+        put_params + [biz_date],
     ).fetchall()
     for row in put_rows:
         try:
@@ -295,6 +430,12 @@ def _pending_snapshot(conn, codes, anchor):
     }
     if not codes:
         return empty
+    cache_key = _inbound_cache_key(conn, "pending", codes, anchor)
+    if cache_key is not None:
+        cached = _inbound_cache_get(cache_key)
+        if cached is not None:
+            cached["snapshot_at"] = db.now_str()
+            return cached
     from_sql, base_params = inbound_data.canonical_from(codes)
     use_zone = {"zone_code", "zone_name"}.issubset(_inbound_columns(conn))
     if use_zone:
@@ -393,7 +534,7 @@ def _pending_snapshot(conn, codes, anchor):
             "lines": d["lines"],
             "zones": sorted(d["zones"].values(), key=lambda z: (-z["lines"], z["zone_name"])),
         })
-    return {
+    result = {
         "lines": total_lines,
         "qty": total_qty,
         "amount": total_amount,
@@ -403,6 +544,9 @@ def _pending_snapshot(conn, codes, anchor):
         "snapshot_at": db.now_str(),
         "anchor_date": anchor,
     }
+    if cache_key is not None:
+        _inbound_cache_put(cache_key, result)
+    return result
 
 
 def pending_rows(conn, user, zone=None, recv_date=None, limit=50, offset=0, anchor_date=None):

@@ -124,6 +124,8 @@ ROUTES = [
             ("GET", r"^/api/outbound-archive$", "api_outbound_archive"),
             ("GET", r"^/api/outbound-archive/query$", "api_outbound_archive_query"),
             ("GET", r"^/api/export/outbound-archive$", "api_export_outbound_archive"),
+            ("GET", r"^/api/export/jobs/([0-9a-f]+)$", "api_export_job_status"),
+            ("GET", r"^/api/export/jobs/([0-9a-f]+)/file$", "api_export_job_file"),
             # 入库总览（M6：只读，读结算事实 + 当日源表实时值）
             ("GET", r"^/api/inbound/overview$", "api_inbound_overview"),
             ("GET", r"^/api/inbound/board$", "api_inbound_board"),

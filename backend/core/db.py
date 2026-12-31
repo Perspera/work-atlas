@@ -943,6 +943,252 @@ CREATE TABLE IF NOT EXISTS inbound_load_eta (
   PRIMARY KEY (warehouse_code, load_id)
 );
 
+-- ===== S2：发运日 KPI 预聚合汇总（口径对齐 rules.kpi，按需惰性刷新） =====
+CREATE TABLE IF NOT EXISTS agg_ship_daily_kpi (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  groups INTEGER NOT NULL DEFAULT 0,
+  lines INTEGER NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0,
+  picked INTEGER NOT NULL DEFAULT 0,
+  checked INTEGER NOT NULL DEFAULT 0,
+  out_lines INTEGER NOT NULL DEFAULT 0,
+  ship_groups INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_code, biz_date)
+);
+CREATE INDEX IF NOT EXISTS ix_agg_ship_kpi_date ON agg_ship_daily_kpi(biz_date);
+-- 发运行级维度汇总（route/zone/doc_type/status）：供 widgets lines 数据集快路径读取
+CREATE TABLE IF NOT EXISTS agg_ship_daily_wh (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  zone TEXT,
+  route TEXT,
+  doc_type TEXT,
+  status TEXT,
+  line_cnt INTEGER NOT NULL DEFAULT 0,
+  qty_sum REAL NOT NULL DEFAULT 0,
+  amount_sum REAL NOT NULL DEFAULT 0,
+  picked_cnt INTEGER NOT NULL DEFAULT 0,
+  checked_cnt INTEGER NOT NULL DEFAULT 0,
+  out_cnt INTEGER NOT NULL DEFAULT 0,
+  unchecked_cnt INTEGER NOT NULL DEFAULT 0,
+  unpicked_cnt INTEGER NOT NULL DEFAULT 0,
+  pending_cnt INTEGER NOT NULL DEFAULT 0,
+  erp_fail_cnt INTEGER NOT NULL DEFAULT 0,
+  erp_fail_amount REAL NOT NULL DEFAULT 0,
+  erp_missing_cnt INTEGER NOT NULL DEFAULT 0,
+  erp_missing_amount REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_agg_ship_wh_date ON agg_ship_daily_wh(biz_date);
+CREATE TABLE IF NOT EXISTS agg_refresh_state (
+  table_name TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  built_at TEXT,
+  PRIMARY KEY (table_name, biz_date)
+);
+CREATE TABLE IF NOT EXISTS agg_dirty (
+  table_name TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  PRIMARY KEY (table_name, biz_date)
+);
+-- 入库日/小时汇总（口径 = inbound_data.canonical_from 去重 + 订单类型白名单）
+CREATE TABLE IF NOT EXISTS agg_inbound_daily_wh (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  metric_kind TEXT NOT NULL,
+  lines INTEGER NOT NULL DEFAULT 0,
+  qty REAL NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0,
+  orders INTEGER NOT NULL DEFAULT 0,
+  suppliers INTEGER NOT NULL DEFAULT 0,
+  parts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_code, biz_date, metric_kind)
+);
+CREATE INDEX IF NOT EXISTS ix_agg_inbound_daily_date ON agg_inbound_daily_wh(biz_date);
+CREATE TABLE IF NOT EXISTS agg_inbound_hourly_wh (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  metric_kind TEXT NOT NULL,
+  hour TEXT NOT NULL,
+  lines INTEGER NOT NULL DEFAULT 0,
+  qty REAL NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_code, biz_date, metric_kind, hour)
+);
+CREATE INDEX IF NOT EXISTS ix_agg_inbound_hourly_date ON agg_inbound_hourly_wh(biz_date);
+CREATE TABLE IF NOT EXISTS agg_inbound_state (
+  biz_date TEXT PRIMARY KEY,
+  price_sig TEXT,
+  built_at TEXT
+);
+CREATE TABLE IF NOT EXISTS agg_counters (
+  name TEXT PRIMARY KEY,
+  value INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO agg_counters(name, value) VALUES ('inbound_seq', 0);
+-- PMS 指标日汇总（口径 = v_pms_calc，可加字段 + 质量检查计数；签名变化时整体重建）
+CREATE TABLE IF NOT EXISTS agg_pms_daily_wh_dealer (
+  warehouse_code TEXT NOT NULL,
+  submit_date TEXT NOT NULL,
+  brand_group TEXT NOT NULL,
+  owner_name TEXT NOT NULL,
+  satisfy_mode TEXT NOT NULL,
+  dealer_code TEXT NOT NULL,
+  lines INTEGER NOT NULL DEFAULT 0,
+  e_denom INTEGER NOT NULL DEFAULT 0,
+  f_hit INTEGER NOT NULL DEFAULT 0,
+  g_denom INTEGER NOT NULL DEFAULT 0,
+  h_hit INTEGER NOT NULL DEFAULT 0,
+  i_denom INTEGER NOT NULL DEFAULT 0,
+  j_hit INTEGER NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0,
+  days_sum REAL NOT NULL DEFAULT 0,
+  days_cnt INTEGER NOT NULL DEFAULT 0,
+  q01 INTEGER NOT NULL DEFAULT 0,
+  q02 INTEGER NOT NULL DEFAULT 0,
+  q03 INTEGER NOT NULL DEFAULT 0,
+  q04 INTEGER NOT NULL DEFAULT 0,
+  q05 INTEGER NOT NULL DEFAULT 0,
+  q06 INTEGER NOT NULL DEFAULT 0,
+  q07 INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_code, submit_date, brand_group, owner_name, satisfy_mode, dealer_code)
+);
+CREATE INDEX IF NOT EXISTS ix_agg_pms_date ON agg_pms_daily_wh_dealer(submit_date);
+DROP TRIGGER IF EXISTS trg_agg_ship_ins;
+DROP TRIGGER IF EXISTS trg_agg_ship_upd;
+DROP TRIGGER IF EXISTS trg_agg_ship_del;
+DROP TRIGGER IF EXISTS trg_agg_wave_ins;
+DROP TRIGGER IF EXISTS trg_agg_wave_upd;
+DROP TRIGGER IF EXISTS trg_agg_wave_del;
+DROP TRIGGER IF EXISTS trg_agg_ov_ins;
+DROP TRIGGER IF EXISTS trg_agg_ov_upd;
+DROP TRIGGER IF EXISTS trg_agg_ov_del;
+-- 注意：SQLite 触发器内的 OR IGNORE 会被外层语句的冲突策略覆盖（UPSERT 下仍抛错），
+-- 因此这里统一用 NOT EXISTS 先判重，保证任何写入路径都不会因脏标记冲突失败。
+CREATE TRIGGER trg_agg_ship_ins AFTER INSERT ON ship_lines
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10))
+  WHERE COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10)) <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi'
+                    AND d.biz_date = COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10)));
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', wr.biz_date FROM wave_registry wr
+  WHERE wr.wave_no = NEW.wave_no AND wr.deleted_at IS NULL AND wr.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = wr.biz_date);
+END;
+CREATE TRIGGER trg_agg_ship_upd AFTER UPDATE ON ship_lines
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10))
+  WHERE COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10)) <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi'
+                    AND d.biz_date = COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10)));
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10))
+  WHERE COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10)) <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi'
+                    AND d.biz_date = COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10)));
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', wr.biz_date FROM wave_registry wr
+  WHERE (wr.wave_no = OLD.wave_no OR wr.wave_no = NEW.wave_no)
+    AND wr.deleted_at IS NULL AND wr.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = wr.biz_date);
+END;
+CREATE TRIGGER trg_agg_ship_del AFTER DELETE ON ship_lines
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10))
+  WHERE COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10)) <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi'
+                    AND d.biz_date = COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10)));
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', wr.biz_date FROM wave_registry wr
+  WHERE wr.wave_no = OLD.wave_no AND wr.deleted_at IS NULL AND wr.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = wr.biz_date);
+END;
+CREATE TRIGGER trg_agg_wave_ins AFTER INSERT ON wave_registry
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', NEW.biz_date WHERE NEW.biz_date IS NOT NULL AND NEW.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = NEW.biz_date);
+END;
+CREATE TRIGGER trg_agg_wave_upd AFTER UPDATE ON wave_registry
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', OLD.biz_date WHERE OLD.biz_date IS NOT NULL AND OLD.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = OLD.biz_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', NEW.biz_date WHERE NEW.biz_date IS NOT NULL AND NEW.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = NEW.biz_date);
+END;
+CREATE TRIGGER trg_agg_wave_del AFTER DELETE ON wave_registry
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', OLD.biz_date WHERE OLD.biz_date IS NOT NULL AND OLD.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = OLD.biz_date);
+END;
+CREATE TRIGGER trg_agg_ov_ins AFTER INSERT ON order_overrides
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', NEW.biz_date WHERE NEW.biz_date IS NOT NULL AND NEW.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = NEW.biz_date);
+END;
+CREATE TRIGGER trg_agg_ov_upd AFTER UPDATE ON order_overrides
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', OLD.biz_date WHERE OLD.biz_date IS NOT NULL AND OLD.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = OLD.biz_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', NEW.biz_date WHERE NEW.biz_date IS NOT NULL AND NEW.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = NEW.biz_date);
+END;
+CREATE TRIGGER trg_agg_ov_del AFTER DELETE ON order_overrides
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'ship_kpi', OLD.biz_date WHERE OLD.biz_date IS NOT NULL AND OLD.biz_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = OLD.biz_date);
+END;
+DROP TRIGGER IF EXISTS trg_agg_inbound_ins;
+DROP TRIGGER IF EXISTS trg_agg_inbound_upd;
+DROP TRIGGER IF EXISTS trg_agg_inbound_del;
+CREATE TRIGGER trg_agg_inbound_ins AFTER INSERT ON inbound_lines
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', NEW.recv_date WHERE NEW.recv_date IS NOT NULL AND NEW.recv_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = NEW.recv_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', NEW.put_date WHERE NEW.put_date IS NOT NULL AND NEW.put_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = NEW.put_date);
+  UPDATE agg_counters SET value = value + 1 WHERE name = 'inbound_seq';
+END;
+CREATE TRIGGER trg_agg_inbound_upd AFTER UPDATE ON inbound_lines
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', OLD.recv_date WHERE OLD.recv_date IS NOT NULL AND OLD.recv_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = OLD.recv_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', NEW.recv_date WHERE NEW.recv_date IS NOT NULL AND NEW.recv_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = NEW.recv_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', OLD.put_date WHERE OLD.put_date IS NOT NULL AND OLD.put_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = OLD.put_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', NEW.put_date WHERE NEW.put_date IS NOT NULL AND NEW.put_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = NEW.put_date);
+  UPDATE agg_counters SET value = value + 1 WHERE name = 'inbound_seq';
+END;
+CREATE TRIGGER trg_agg_inbound_del AFTER DELETE ON inbound_lines
+BEGIN
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', OLD.recv_date WHERE OLD.recv_date IS NOT NULL AND OLD.recv_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = OLD.recv_date);
+  INSERT INTO agg_dirty(table_name, biz_date)
+  SELECT 'inbound', OLD.put_date WHERE OLD.put_date IS NOT NULL AND OLD.put_date <> ''
+    AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='inbound' AND d.biz_date = OLD.put_date);
+  UPDATE agg_counters SET value = value + 1 WHERE name = 'inbound_seq';
+END;
+
 INSERT OR IGNORE INTO meta(key, value) VALUES ('data_version', '1');
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
 """
@@ -992,6 +1238,12 @@ WAL_SIZE_LIMIT = 64 * 1024 * 1024
 LOCK_DEADLINE_SEC = 600.0
 #: 启动时 WAL 超过这个大小就做一次 TRUNCATE checkpoint。
 WAL_TRUNCATE_THRESHOLD = 256 * 1024 * 1024
+#: SQLite 页缓存（负值按 KiB 计）：128MB，让热 B-Tree 索引/汇总表常驻内存。
+SQLITE_CACHE_SIZE_KIB = -131072
+#: 内存映射 I/O：64 位进程 512MB，32 位进程降为 128MB。
+SQLITE_MMAP_SIZE = 536870912 if sys.maxsize > 2**32 else 134217728
+#: SQLite 内部排序/分组并行线程数（大 ORDER BY / GROUP BY 受益）。
+SQLITE_THREADS = 4
 
 _log_hook = None
 
@@ -1122,8 +1374,22 @@ def connect(timeout=20):
         # SQLite 打不开临时文件就抛 SQLITE_CANTOPEN，表现为 "unable to open database file"，
         # 让 /api/meta、/api/sources 这类只读查询整站 500。
         conn.execute("PRAGMA temp_store=MEMORY")
+        _apply_perf_pragmas(conn)
         _local.conn = conn
     return conn
+
+
+def _apply_perf_pragmas(conn):
+    """SQLite 内存与 I/O 调优（幂等；个别参数在精简构建上不可用时忽略）。"""
+    for sql in (
+        "PRAGMA cache_size=%d" % SQLITE_CACHE_SIZE_KIB,
+        "PRAGMA mmap_size=%d" % SQLITE_MMAP_SIZE,
+        "PRAGMA threads=%d" % SQLITE_THREADS,
+    ):
+        try:
+            conn.execute(sql)
+        except sqlite3.Error:
+            pass
 
 
 # ===== M1：DM 暂存正文独立库 =====
@@ -1186,6 +1452,7 @@ def staging_connect(timeout=20):
     except sqlite3.Error:
         pass
     conn.execute("PRAGMA temp_store=MEMORY")
+    _apply_perf_pragmas(conn)
     conn.executescript(STAGING_SCHEMA)
     _local.staging_conn = conn
     _local.staging_conn_path = path
@@ -1265,6 +1532,20 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_status ON ship_lines(warehouse_code, status)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_order_date ON ship_lines(warehouse_code, order_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_biz_wave ON ship_lines(warehouse_code, biz_date, wave_no)")
+        # 覆盖索引：看板聚合只读索引即可完成，避免回表读整行（S2）
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_ship_wh_biz_cover "
+            "ON ship_lines(warehouse_code, biz_date, wave_no, status, qty, amount)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_ship_wh_order_date_cover "
+            "ON ship_lines(warehouse_code, order_date, wave_no, status, qty, amount)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_tms_wave_cover ON tms_status(wave_no, status, carrier)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_wave_reg_date_active "
+            "ON wave_registry(biz_date, deleted_at, wave_no)"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_biz ON inbound_lines(warehouse_code, biz_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_status ON inbound_lines(warehouse_code, erp_status)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_recv ON inbound_lines(warehouse_code, recv_date)")
@@ -1281,12 +1562,56 @@ def init_db():
 
     warehouses.ensure_seeded(conn)
     _ensure_data_versions(conn)
+    try:
+        # 汇总立方体首次启用：把历史业务日标记为待刷新（按需惰性重算，不阻塞启动）。
+        if get_meta(conn, "agg_ship_kpi_v1") != "1":
+            conn.execute(
+                "INSERT OR IGNORE INTO agg_dirty(table_name, biz_date) "
+                "SELECT 'ship_kpi', biz_date FROM wave_registry "
+                "WHERE biz_date IS NOT NULL AND biz_date <> '' "
+                "UNION SELECT 'ship_kpi', biz_date FROM ship_lines "
+                "WHERE biz_date IS NOT NULL AND biz_date <> ''"
+            )
+            set_meta(conn, "agg_ship_kpi_v1", "1")
+    except sqlite3.Error as exc:
+        _log("发运 KPI 汇总表初始化失败（继续启动）：%s" % exc)
     return conn
 
 
 def refresh_dealer_lookup(conn):
-    """按 dealer_map 重建经销商查找表（361 行，毫秒级）。"""
+    """按 dealer_map 重建经销商查找表（361 行，毫秒级）。
+
+    经销商线路变化会影响发运维度汇总的 route，只有内容真的变了才把历史业务日
+    标脏（避免每次启动都全量重算）。
+    """
+    try:
+        old_rows = [
+            tuple(r) for r in conn.execute(
+                "SELECT key, short_name, region, route FROM main.dealer_lookup ORDER BY key"
+            ).fetchall()
+        ]
+    except sqlite3.Error:
+        old_rows = None
     conn.executescript(DEALER_LOOKUP_REFRESH)
+    try:
+        new_rows = [
+            tuple(r) for r in conn.execute(
+                "SELECT key, short_name, region, route FROM main.dealer_lookup ORDER BY key"
+            ).fetchall()
+        ]
+    except sqlite3.Error:
+        new_rows = None
+    if old_rows is not None and new_rows is not None and old_rows != new_rows:
+        try:
+            conn.execute(
+                "INSERT INTO agg_dirty(table_name, biz_date) "
+                "SELECT 'ship_kpi', biz_date FROM main.wave_registry "
+                "WHERE deleted_at IS NULL AND biz_date IS NOT NULL AND biz_date <> '' "
+                "AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' "
+                "AND d.biz_date = wave_registry.biz_date)"
+            )
+        except sqlite3.Error:
+            pass
 
 
 def ensure_views(conn):

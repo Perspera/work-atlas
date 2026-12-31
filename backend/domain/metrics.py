@@ -215,6 +215,13 @@ def daily(conn, start, end, mature_until, warehouse_codes=None):
     BO 有两套口径：bo_i/bo_j 只统计成熟窗口内的提交日（卡片与合计行用），
     bo_i_all/bo_j_all 不过滤（未成熟日展示用，不进卡片）。
     """
+    from backend.domain import pms_rollup
+
+    if pms_rollup.ensure(conn):
+        try:
+            return [dict(r) for r in pms_rollup.daily_rows(conn, start, end, mature_until, warehouse_codes)]
+        except Exception:  # noqa: BLE001
+            pass
     wh_sql, wh_params = _wh_and(warehouse_codes)
     rows = conn.execute(
         """
@@ -239,22 +246,31 @@ def daily(conn, start, end, mature_until, warehouse_codes=None):
 
 
 def owners(conn, start, end, mature_until, warehouse_codes=None):
+    from backend.domain import pms_rollup
+
     wh_sql, wh_params = _wh_and(warehouse_codes)
-    rows = conn.execute(
-        """
-        SELECT owner_name AS owner,
-               SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
-               SUM(g_denom) AS new_denom, SUM(h_hit) AS new_hit,
-               SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS bo_denom,
-               SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS bo_hit,
-               COUNT(*) AS lines
-        FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
-        GROUP BY owner_name
-        ORDER BY e_denom DESC
-        """,
-        [mature_until, mature_until, start, end] + wh_params,
-    ).fetchall()
+    rows = None
+    if pms_rollup.ensure(conn):
+        try:
+            rows = pms_rollup.owners_rows(conn, start, end, mature_until, warehouse_codes)
+        except Exception:  # noqa: BLE001
+            rows = None
+    if rows is None:
+        rows = conn.execute(
+            """
+            SELECT owner_name AS owner,
+                   SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
+                   SUM(g_denom) AS new_denom, SUM(h_hit) AS new_hit,
+                   SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS bo_denom,
+                   SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS bo_hit,
+                   COUNT(*) AS lines
+            FROM v_pms_calc
+            WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
+            GROUP BY owner_name
+            ORDER BY e_denom DESC
+            """,
+            [mature_until, mature_until, start, end] + wh_params,
+        ).fetchall()
     out = []
     for r in rows:
         item = dict(r)
@@ -266,18 +282,27 @@ def owners(conn, start, end, mature_until, warehouse_codes=None):
 
 
 def modes(conn, start, end, warehouse_codes=None):
+    from backend.domain import pms_rollup
+
     wh_sql, wh_params = _wh_and(warehouse_codes)
-    rows = conn.execute(
-        """
-        SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode,
-               COUNT(*) AS lines, SUM(e_denom) AS denom, SUM(f_hit) AS hit,
-               SUM(amount) AS amount
-        FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
-        GROUP BY 1 ORDER BY lines DESC
-        """,
-        [start, end] + wh_params,
-    ).fetchall()
+    rows = None
+    if pms_rollup.ensure(conn):
+        try:
+            rows = pms_rollup.modes_rows(conn, start, end, warehouse_codes)
+        except Exception:  # noqa: BLE001
+            rows = None
+    if rows is None:
+        rows = conn.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode,
+                   COUNT(*) AS lines, SUM(e_denom) AS denom, SUM(f_hit) AS hit,
+                   SUM(amount) AS amount
+            FROM v_pms_calc
+            WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
+            GROUP BY 1 ORDER BY lines DESC
+            """,
+            [start, end] + wh_params,
+        ).fetchall()
     return [
         {
             "mode": r["mode"],
@@ -295,22 +320,31 @@ def modes(conn, start, end, warehouse_codes=None):
 def quality(conn, start, end, warehouse_codes=None):
     # 每项质量检查原来各跑一条 COUNT，等于对 v_pms_calc 做 7 次全窗口扫描；
     # 合成一次 SUM(CASE) 扫描后，页面首屏的 summary 从 ~620ms 降到 1/3 左右。
+    from backend.domain import pms_rollup
+
     wh_sql, wh_params = _wh_and(warehouse_codes)
-    row = conn.execute(
-        "SELECT"
-        " SUM(CASE WHEN qty IS NOT NULL AND satisfy_qty IS NOT NULL AND qty <> satisfy_qty"
-        "          THEN 1 ELSE 0 END) AS q01,"
-        " SUM(CASE WHEN mode_blank = 1 THEN 1 ELSE 0 END) AS q02,"
-        " SUM(CASE WHEN TRIM(COALESCE(is_satisfied,'')) = '已关闭' THEN 1 ELSE 0 END) AS q03,"
-        " SUM(CASE WHEN TRIM(COALESCE(satisfy_mode,'')) IN " + CENTRAL_SQL + " THEN 1 ELSE 0 END) AS q04,"
-        " SUM(CASE WHEN owner_name = '未分配' THEN 1 ELSE 0 END) AS q05,"
-        " SUM(CASE WHEN COALESCE(TRIM(lc),'') IN ('O','T')"
-        "           OR COALESCE(TRIM(is_controlled),'') = '是' THEN 1 ELSE 0 END) AS q06,"
-        " SUM(CASE WHEN days_to_sale IS NULL AND e_denom = 1 THEN 1 ELSE 0 END) AS q07"
-        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql,
-        [start, end] + wh_params,
-    ).fetchone()
-    c = {key: _i(row[key]) for key in ("q01", "q02", "q03", "q04", "q05", "q06", "q07")} if row else {}
+    c = None
+    if pms_rollup.ensure(conn):
+        try:
+            c = pms_rollup.quality_counts(conn, start, end, warehouse_codes)
+        except Exception:  # noqa: BLE001
+            c = None
+    if c is None:
+        row = conn.execute(
+            "SELECT"
+            " SUM(CASE WHEN qty IS NOT NULL AND satisfy_qty IS NOT NULL AND qty <> satisfy_qty"
+            "          THEN 1 ELSE 0 END) AS q01,"
+            " SUM(CASE WHEN mode_blank = 1 THEN 1 ELSE 0 END) AS q02,"
+            " SUM(CASE WHEN TRIM(COALESCE(is_satisfied,'')) = '已关闭' THEN 1 ELSE 0 END) AS q03,"
+            " SUM(CASE WHEN TRIM(COALESCE(satisfy_mode,'')) IN " + CENTRAL_SQL + " THEN 1 ELSE 0 END) AS q04,"
+            " SUM(CASE WHEN owner_name = '未分配' THEN 1 ELSE 0 END) AS q05,"
+            " SUM(CASE WHEN COALESCE(TRIM(lc),'') IN ('O','T')"
+            "           OR COALESCE(TRIM(is_controlled),'') = '是' THEN 1 ELSE 0 END) AS q06,"
+            " SUM(CASE WHEN days_to_sale IS NULL AND e_denom = 1 THEN 1 ELSE 0 END) AS q07"
+            " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql,
+            [start, end] + wh_params,
+        ).fetchone()
+        c = {key: _i(row[key]) for key in ("q01", "q02", "q03", "q04", "q05", "q06", "q07")} if row else {}
 
     return [
         {
@@ -525,19 +559,28 @@ def summary(conn, config=None, warehouse_codes=None):
     wh_only_sql, wh_only_params = _wh_clause(warehouse_codes)
     wh_only_where = (" WHERE " + wh_only_sql) if wh_only_sql else ""
 
-    rows = conn.execute(
-        """
-        SELECT brand_group,
-               SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
-               SUM(g_denom) AS g_denom, SUM(h_hit) AS h_hit,
-               SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS i_denom,
-               SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS j_hit
-        FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
-        GROUP BY brand_group
-        """,
-        [mature_until, mature_until, start, end] + wh_params,
-    ).fetchall()
+    from backend.domain import pms_rollup
+
+    rows = None
+    try:
+        if pms_rollup.ensure(conn):
+            rows = pms_rollup.brand_totals(conn, start, end, mature_until, warehouse_codes)
+    except Exception:  # noqa: BLE001
+        rows = None
+    if rows is None:
+        rows = conn.execute(
+            """
+            SELECT brand_group,
+                   SUM(e_denom) AS e_denom, SUM(f_hit) AS f_hit,
+                   SUM(g_denom) AS g_denom, SUM(h_hit) AS h_hit,
+                   SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS i_denom,
+                   SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS j_hit
+            FROM v_pms_calc
+            WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
+            GROUP BY brand_group
+            """,
+            [mature_until, mature_until, start, end] + wh_params,
+        ).fetchall()
     per_brand = {r["brand_group"]: dict(r) for r in rows}
 
     def pack(brand):
@@ -615,12 +658,19 @@ def summary(conn, config=None, warehouse_codes=None):
             }
         )
 
-    total_lines = _i(
-        conn.execute(
-            "SELECT COUNT(*) AS c FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql,
-            [start, end] + wh_params,
-        ).fetchone()["c"]
-    )
+    total_lines = None
+    try:
+        if pms_rollup.ensure(conn):
+            total_lines = _i(pms_rollup.total_lines(conn, start, end, warehouse_codes))
+    except Exception:  # noqa: BLE001
+        total_lines = None
+    if total_lines is None:
+        total_lines = _i(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql,
+                [start, end] + wh_params,
+            ).fetchone()["c"]
+        )
 
     single_wh = wh_only_params[0] if len(wh_only_params) == 1 else None
     if single_wh:

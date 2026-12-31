@@ -123,6 +123,9 @@ def _meta_data(conn, version, today, scope_key):
 class CoreMixin:
 
     def api_meta(self, _match, _query):
+        return self.json_out(self._meta_payload())
+
+    def _meta_payload(self):
         # 只要拥有任一页面权限，就能加载 shell 元信息；避免只授权单页的账号被 403。
         self.require(*[code for code in perms.PERM_CODES if code.startswith("page.")])
         version = db.get_version(self.conn)
@@ -131,7 +134,7 @@ class CoreMixin:
         key = (today, tuple(sorted(self.perms)), scope_key)
         cached = _meta_cache_get(_META_CACHE, _META_CACHE_LOCK, key, _META_TTL)
         if cached is not None:
-            return self.json_out(cached)
+            return cached
         payload = dict(_meta_data(self.conn, version, today, scope_key))
         payload["version"] = version
         try:
@@ -166,7 +169,7 @@ class CoreMixin:
             "permissions": sorted(self.perms),
         })
         _meta_cache_put(_META_CACHE, _META_CACHE_LOCK, key, payload, _META_CACHE_MAX)
-        return self.json_out(payload)
+        return payload
 
     def api_overview(self, _match, query):
         self.require("page.overview")

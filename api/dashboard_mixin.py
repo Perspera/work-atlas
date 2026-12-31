@@ -231,7 +231,9 @@ class DashboardMixin:
         self.json_out({"rows": rows})
 
     def api_page_get(self, match, _query):
-        key = match.group(1)
+        return self.json_out(self._page_payload(match.group(1)))
+
+    def _page_payload(self, key):
         if key not in PAGE_TEMPLATES:
             raise ApiError(404, "页面不存在")
         self.require(templates.page_perm(key))
@@ -245,21 +247,19 @@ class DashboardMixin:
             layout = json.loads(source["layout_json"] or '{"widgets":[]}')
         except ValueError:
             layout = {"widgets": []}
-        self.json_out(
-            {
-                "key": key,
-                "name": source["name"],
-                "layout": layout,
-                "source": "personal" if personal else "public",
-                "public_version": public["version"] if public else 0,
-                "public_updated_at": public["updated_at"] if public else None,
-                "public_name": public["name"] if public else None,
-                "personal_version": personal["version"] if personal else 0,
-                "personal_updated_at": personal["updated_at"] if personal else None,
-                "can_edit": "action.dashboard.edit" in self.perms,
-                "can_publish": "action.dashboard.publish" in self.perms,
-            }
-        )
+        return {
+            "key": key,
+            "name": source["name"],
+            "layout": layout,
+            "source": "personal" if personal else "public",
+            "public_version": public["version"] if public else 0,
+            "public_updated_at": public["updated_at"] if public else None,
+            "public_name": public["name"] if public else None,
+            "personal_version": personal["version"] if personal else 0,
+            "personal_updated_at": personal["updated_at"] if personal else None,
+            "can_edit": "action.dashboard.edit" in self.perms,
+            "can_publish": "action.dashboard.publish" in self.perms,
+        }
 
     def api_page_save(self, match, _query):
         key = match.group(1)

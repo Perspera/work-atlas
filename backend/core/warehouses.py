@@ -275,6 +275,49 @@ def _sql_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _sync_scope_views(conn, tables, where):
+    """把连接上的仓库范围 TEMP VIEW 同步到目标集合。
+
+    同范围的连续请求（同一 keepalive 连接、同一账号/仓库）不再反复 DROP/CREATE：
+    SQLite 每次 DDL 都会推进 schema_cookie，让连接内所有已编译 SQL 的执行计划
+    全部作废重解析。这里先比对 temp 视图 SQL，完全一致时零 DDL 直接返回。
+    """
+    for table in READ_SCOPE_TABLES:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
+    for table in tables:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
+    desired = {}
+    for table in tables:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            continue
+        # SQLite 会把 TEMP 视图的建表语句规范化成不带 TEMP 前缀的文本；
+        # 比对时使用同样的写法，避免每次请求都被判定为“不一致”而重建。
+        desired[table] = "CREATE VIEW %s AS SELECT * FROM main.%s WHERE %s" % (
+            table, table, where
+        )
+    try:
+        current = {
+            row[0]: (row[1] or "")
+            for row in conn.execute("SELECT name, sql FROM sqlite_temp_master WHERE type='view'")
+        }
+    except Exception:  # noqa: BLE001 - 极简库/异常连接按无视图处理
+        current = {}
+    relevant = {t: current[t] for t in READ_SCOPE_TABLES if t in current}
+    if relevant == desired:
+        return False
+    for table in READ_SCOPE_TABLES:
+        conn.execute("DROP VIEW IF EXISTS temp.%s" % table)
+    for table, sql in desired.items():
+        # 实际建 TEMP 视图；比对用的文本保持与 sqlite_temp_master 一致（无 TEMP 前缀）。
+        conn.execute("CREATE TEMP " + sql[7:])
+    return True
+
+
 def install_session_scope(conn, user, tables=SCOPE_TABLES):
     """在请求连接上安装仓库范围的 TEMP VIEW（M3 统一读取入口）。
 
@@ -287,22 +330,16 @@ def install_session_scope(conn, user, tables=SCOPE_TABLES):
     不调用本函数；若普通账号调用写 `ship_lines`/`inbound_lines` 的接口，TEMP
     VIEW 会拒绝修改，这是有意的保护。
 
-    注意：连接会被 nginx upstream keepalive 在不同请求/账号间复用，TEMP VIEW
-    必须在请求结束后由 `clear_session_scope` 清除，否则后续落账 UPDATE main 表
-    会报 `cannot modify ship_lines because it is a view`。这里先统一清掉全部
-    范围视图（含写请求不挂的归档表），避免上一请求的归档视图残留。
+    连接会被 keepalive 在不同请求/账号间复用：同范围连续只读请求保持视图不动
+    （零 DDL）；范围变化时由 `_sync_scope_views` 同步；写请求结束由
+    `clear_session_scope` 清掉，避免后续落账 UPDATE main 表落到视图上。
     """
-    for table in READ_SCOPE_TABLES:
-        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
-            raise WarehouseError("非法的范围视图表名")
-        conn.execute("DROP VIEW IF EXISTS temp.%s" % table)
-    for table in tables:
-        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
-            raise WarehouseError("非法的范围视图表名")
     if user is None:
+        _sync_scope_views(conn, (), "")
         return {"unrestricted": True, "warehouse_codes": []}
     selected = str(user.get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
     if is_hq_user(conn, int(user["id"])) and not selected:
+        _sync_scope_views(conn, (), "")
         return {"unrestricted": True, "warehouse_codes": []}
     codes = effective_warehouse_codes(conn, user)
     if codes:
@@ -310,46 +347,26 @@ def install_session_scope(conn, user, tables=SCOPE_TABLES):
         where = "warehouse_code IN (%s)" % in_list
     else:
         where = "0"
-    for table in tables:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-        ).fetchone()
-        if not exists:
-            continue
-        conn.execute(
-            "CREATE TEMP VIEW %s AS SELECT * FROM main.%s WHERE %s" % (table, table, where)
-        )
+    _sync_scope_views(conn, tables, where)
     return {"unrestricted": False, "warehouse_codes": codes}
 
 
 def install_codes_scope(conn, codes, tables=READ_SCOPE_TABLES):
     """按给定仓库编码列表在当前连接上安装范围 TEMP VIEW（供后台只读刷新线程复用）。"""
-    for table in READ_SCOPE_TABLES:
-        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
-            raise WarehouseError("非法的范围视图表名")
-        conn.execute("DROP VIEW IF EXISTS temp.%s" % table)
-    for table in tables:
-        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
-            raise WarehouseError("非法的范围视图表名")
     clean = [str(c).strip() for c in (codes or []) if str(c or "").strip()]
     if clean:
         in_list = ",".join(_sql_literal(code) for code in clean)
         where = "warehouse_code IN (%s)" % in_list
     else:
         where = "0"
-    for table in tables:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
-        ).fetchone()
-        if not exists:
-            continue
-        conn.execute(
-            "CREATE TEMP VIEW %s AS SELECT * FROM main.%s WHERE %s" % (table, table, where)
-        )
+    _sync_scope_views(conn, tables, where)
     return {"unrestricted": False, "warehouse_codes": clean}
 
 
 def clear_session_scope(conn, tables=READ_SCOPE_TABLES):
+    for table in READ_SCOPE_TABLES:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
     for table in tables:
         if not re.match(r"^[a-z_][a-z0-9_]*$", table):
             raise WarehouseError("非法的范围视图表名")

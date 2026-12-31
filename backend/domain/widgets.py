@@ -11,6 +11,7 @@ import time
 from backend.domain import alerts
 from backend.domain import battery
 from backend.core import db
+from backend.core import l2cache
 from backend.domain import rules
 
 # ---------------------------------------------------------------- 结果缓存
@@ -76,12 +77,32 @@ _INFLIGHT_WAIT = 120.0
 _COMPUTE_GATE = threading.BoundedSemaphore(4)
 
 
-def _store_cache(key, value):
+#: L1 条目对应的数据版本（与 _CACHE 平行维护，保持 _CACHE 二元组结构兼容测试）。
+_CACHE_VERSIONS = {}
+
+
+def _store_cache_at(key, ts, value, persist=True, version=None):
     with _CACHE_LOCK:
         if len(_CACHE) >= _CACHE_MAX and key not in _CACHE:
             oldest = min(_CACHE.items(), key=lambda kv: kv[1][0])[0]
             _CACHE.pop(oldest, None)
-        _CACHE[key] = (time.time(), value)
+            _CACHE_VERSIONS.pop(oldest, None)
+        _CACHE[key] = (float(ts), value)
+        _CACHE_VERSIONS[key] = str(version) if version is not None else None
+    if persist:
+        # 同步写 L2 持久化缓存：跨 Worker 共享、服务重启后仍能命中热结果。
+        l2cache.put(key, value, _CACHE_STALE_MAX, version or "")
+
+
+def _store_cache(key, value):
+    _store_cache_at(key, time.time(), value)
+
+
+def _data_version_of(conn):
+    try:
+        return str(db.get_version(conn)) if conn is not None else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _db_file_of(conn):
@@ -142,7 +163,7 @@ def _log_bg_error(exc):
         pass
 
 
-def _background_refresh(key, compute, event):
+def _background_refresh(key, compute, event, persist=True, version=None):
     acquired = False
     try:
         # 后台刷新只利用空闲算力：拿不到闸门就放弃本次刷新，保留旧值。
@@ -151,7 +172,7 @@ def _background_refresh(key, compute, event):
         if not acquired:
             return
         value = compute()
-        _store_cache(key, value)
+        _store_cache_at(key, time.time(), value, persist=persist, version=version)
     except Exception as exc:  # noqa: BLE001 - 后台刷新失败保留旧值并限频记日志
         _log_bg_error(exc)
     finally:
@@ -162,11 +183,36 @@ def _background_refresh(key, compute, event):
         event.set()
 
 
-def _cache_compute(key, compute, bg_compute=None):
+def _spawn_bg_refresh(key, bg_compute, persist=True, version=None):
+    with _CACHE_LOCK:
+        if key in _INFLIGHT:
+            return
+        event = threading.Event()
+        _INFLIGHT[key] = event
+    worker = threading.Thread(
+        target=_background_refresh,
+        args=(key, bg_compute, event, persist, version),
+        name="widget-refresh",
+        daemon=True,
+    )
+    worker.start()
+
+
+def _cache_compute(key, compute, bg_compute=None, use_l2=False, version=None):
+    reader = getattr(db, "SERVER_ROLE", "primary") == "reader"
+    version_text = str(version) if version is not None else None
     for _ in range(2):
         now = time.time()
         with _CACHE_LOCK:
             item = _CACHE.get(key)
+            if item is not None:
+                # 只读副进程：L1 命中前按全局 data_version 校验新鲜度（主进程写入即失效）
+                if reader and version_text is not None:
+                    cached_ver = _CACHE_VERSIONS.get(key)
+                    if cached_ver is not None and cached_ver != version_text:
+                        _CACHE.pop(key, None)
+                        _CACHE_VERSIONS.pop(key, None)
+                        item = None
             if item is not None:
                 age = now - item[0]
                 if age <= _CACHE_TTL:
@@ -179,13 +225,32 @@ def _cache_compute(key, compute, bg_compute=None):
                         _INFLIGHT[key] = event
                         worker = threading.Thread(
                             target=_background_refresh,
-                            args=(key, bg_compute, event),
+                            args=(key, bg_compute, event, use_l2, version_text),
                             name="widget-refresh",
                             daemon=True,
                         )
                         worker.start()
                     return dict(item[1])
                 _CACHE.pop(key, None)
+                _CACHE_VERSIONS.pop(key, None)
+        if use_l2:
+            # L1 未命中时查 L2 持久化缓存（多 Worker 共享 + 重启不冷启动）。
+            hit = l2cache.get(key)
+            if hit is not None:
+                created_at, value, l2_version = hit
+                # 版本不一致说明主进程已写入新数据：忽略旧汇总，重新计算。
+                if version_text is not None and l2_version and l2_version != version_text:
+                    hit = None
+                else:
+                    age = time.time() - created_at
+                    if age <= _CACHE_TTL:
+                        _store_cache_at(key, created_at, value, persist=False, version=version_text)
+                        return dict(value)
+                    if age <= _CACHE_STALE_MAX and bg_compute is not None:
+                        _store_cache_at(key, created_at, value, persist=False, version=version_text)
+                        _spawn_bg_refresh(key, bg_compute, persist=use_l2, version=version_text)
+                        return dict(value)
+        with _CACHE_LOCK:
             event = _INFLIGHT.get(key)
             if event is None:
                 event = threading.Event()
@@ -203,7 +268,7 @@ def _cache_compute(key, compute, bg_compute=None):
         try:
             with _COMPUTE_GATE:
                 value = compute()
-            _store_cache(key, value)
+            _store_cache_at(key, time.time(), value, persist=use_l2, version=version_text)
             return dict(value)
         finally:
             with _CACHE_LOCK:
@@ -1048,6 +1113,16 @@ def _aggregate_sql(conn, biz_date, user_id, spec, with_amount):
     if not metrics:
         metrics = ["rows"]
     dataset = spec["dataset"]
+    if dataset == "lines":
+        # 快路径：维度/筛选/指标都在发运日汇总立方覆盖范围内时直接查汇总桶。
+        from backend.domain import rollup
+
+        fast = rollup.ship_line_query(
+            conn, biz_date, spec["dimension"], spec["filter"], metrics,
+            sort_by=spec["sort"]["by"], sort_dir=spec["sort"]["dir"], limit=spec["limit"],
+        )
+        if fast is not None:
+            return fast
     dim_map = LINE_DIM if dataset == "lines" else GROUP_DIM
     make = _line_metric_sql if dataset == "lines" else _group_metric_sql
     if dataset == "lines":
@@ -1706,7 +1781,11 @@ def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=
         (lambda: _run_in_bg_conn(db_file, scope, user_id, _exec))
         if db_file else None
     )
-    return _cache_compute(key, lambda: _exec(conn), bg_compute=bg_compute)
+    use_l2 = bool(db_file) and scope is not None and not archive
+    return _cache_compute(
+        key, lambda: _exec(conn), bg_compute=bg_compute, use_l2=use_l2,
+        version=_data_version_of(conn),
+    )
 
 
 #: 本地拦截分析图表共用的整页聚合：3 张图同源，按「库版本 + 数据日 + 采集时间」缓存，
@@ -1876,10 +1955,13 @@ def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False,
         ))
         if db_file else None
     )
+    use_l2 = bool(db_file) and scope is not None and not archive
     return _cache_compute(
         key,
         lambda: _single_value_uncached(conn, biz_date, user_id, spec, with_amount, archive, context),
         bg_compute=bg_compute,
+        use_l2=use_l2,
+        version=_data_version_of(conn),
     )
 
 
@@ -1970,6 +2052,14 @@ def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, arch
         return {"value": total, "metric": metric, "label": METRIC_META[metric]["label"], "unit": METRIC_META[metric].get("unit", "")}
 
     if dataset == "lines":
+        if not archive:
+            from backend.domain import rollup
+
+            fast_value = rollup.ship_line_total(conn, biz_date, metric, spec["filter"])
+            if fast_value is not None:
+                return {"value": _format_value(metric, fast_value), "metric": metric,
+                        "label": METRIC_META[metric]["label"],
+                        "unit": METRIC_META[metric].get("unit", "")}
         base, params = rules.lines_sql(conn, biz_date, user_id, spec["filter"])
         expr = _line_metric_sql(metric)
     else:

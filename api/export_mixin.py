@@ -5,6 +5,7 @@ from backend.domain import battery
 from backend.archives import battery_archive
 from backend.core import db
 from backend import exporting
+from backend import export_jobs
 import os
 from backend.archives import outbound_archive, outbound_ship
 import re
@@ -42,9 +43,42 @@ class ExportMixin:
         except (TypeError, ValueError):
             return exporting.DEFAULT_XLSX_MAX_ROWS
 
+    def _export_async_rows(self):
+        try:
+            return int(CONFIG.get("export_async_rows") or 5000)
+        except (TypeError, ValueError):
+            return 5000
+
     def _table_export(self, name, sheet, header, rows, preamble=()):
-        """优先 XLSX；超过行数上限时回退 CSV。name 为不含扩展名的文件名。"""
-        if self._xlsx_max_rows() > 0 and len(rows) > self._xlsx_max_rows():
+        """优先 XLSX；超过行数上限时回退 CSV。name 为不含扩展名的文件名。
+
+        行数超过 export_async_rows（默认 5000）时改为后台任务构建，立即返回
+        {job_id}，前端轮询 /api/export/jobs/<id> 完成后再下载文件，避免大导出
+        长时间占住请求线程。
+        """
+        use_csv = self._xlsx_max_rows() > 0 and len(rows) > self._xlsx_max_rows()
+        if self._export_async_rows() > 0 and len(rows) > self._export_async_rows():
+            snapshot = (list(preamble), list(header), list(rows))
+            if use_csv:
+                filename = name + ".csv"
+                content_type = "text/csv; charset=utf-8"
+                builder = lambda: exporting.csv_bytes(  # noqa: E731
+                    snapshot[0] + [snapshot[1]] + snapshot[2]
+                )
+            else:
+                filename = name + ".xlsx"
+                content_type = exporting.XLSX_CT
+                builder = lambda: exporting.xlsx_bytes(  # noqa: E731
+                    sheet, snapshot[2], header=snapshot[1], preamble=snapshot[0]
+                )
+            job_id = export_jobs.submit(
+                builder, filename, content_type, user_id=self.user["id"] if self.user else None
+            )
+            self.json_out(
+                {"job_id": job_id, "status": "queued", "filename": filename}, status=202
+            )
+            return
+        if use_csv:
             body = exporting.csv_bytes(list(preamble) + [header] + rows)
             filename = name + ".csv"
             self._send(
@@ -56,6 +90,28 @@ class ExportMixin:
         filename = name + ".xlsx"
         self._send(
             200, body, exporting.XLSX_CT,
+            {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
+        )
+
+    def api_export_job_status(self, match, _query):
+        self.require("action.export")
+        job = export_jobs.status(match.group(1), self.user["id"])
+        if not job:
+            raise ApiError(404, "导出任务不存在或已过期")
+        self.json_out(job)
+
+    def api_export_job_file(self, match, _query):
+        self.require("action.export")
+        job = export_jobs.fetch(match.group(1), self.user["id"])
+        if not job:
+            raise ApiError(404, "导出任务不存在或已过期")
+        if job["status"] == "failed":
+            raise ApiError(500, "导出失败：%s" % (job.get("error") or "未知错误"))
+        if job["status"] != "done" or job.get("body") is None:
+            raise ApiError(409, "导出尚未完成，请稍后重试")
+        filename = job["filename"]
+        self._send(
+            200, job["body"], job["content_type"],
             {"Content-Disposition": "attachment; filename*=UTF-8''%s" % urllib.parse.quote(filename)},
         )
 

@@ -222,8 +222,41 @@ def text(value):
 
 
 # ---------------------------------------------------------------- 文件读取
+def _calamine_workbook(path):
+    """尝试加载 python-calamine（Rust 解析器，5 万行约 <1s）；未安装返回 None。"""
+    try:
+        from python_calamine import CalamineWorkbook
+    except Exception:  # noqa: BLE001 - 可选依赖缺失/导入失败走 openpyxl
+        return None
+    try:
+        return CalamineWorkbook.from_path(path)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _calamine_sheet_rows(sheet):
+    try:
+        rows = sheet.to_python(skip_empty_area=False)
+    except TypeError:
+        rows = sheet.to_python()
+    return rows or []
+
+
 def _read_xlsx(path):
-    """返回 [(sheetname, rows)]，rows 为二维列表。"""
+    """返回 [(sheetname, rows)]，rows 为二维列表。
+
+    优先 python-calamine（快 10×–30×）；未安装或解析异常时回退 openpyxl。
+    """
+    wb_cal = _calamine_workbook(path)
+    if wb_cal is not None:
+        try:
+            out = []
+            for name in wb_cal.sheet_names:
+                rows = _calamine_sheet_rows(wb_cal.get_sheet_by_name(name))
+                out.append((name, [list(row) for row in rows[:200000]]))
+            return out
+        except Exception:  # noqa: BLE001 - 特殊文件回退 openpyxl，保证兼容
+            pass
     try:
         from openpyxl import load_workbook
     except ImportError as exc:  # 依赖没装：给可执行的修复命令，别只报 No module
@@ -1149,8 +1182,42 @@ def iter_part_master(path):
     """流式产出 {"sku","part_name","price"}（只保留当前行）。
 
     主数据文件 60MB / 6 个 sheet / 约 28 万 SKU，且 <dimension> 声明错误，
-    整表 materialize 会吃掉几个 GB 内存，必须逐行读。
+    整表 materialize 会吃掉几个 GB 内存，必须逐行读。优先 python-calamine
+    （逐 sheet 转 Python 行后立即产出，内存峰值远低于 openpyxl）。
     """
+    def _emit_sheet(row_iter):
+        mapping = None
+        scanned = 0
+        for row in row_iter:
+            if mapping is None:
+                scanned += 1
+                if scanned > 15:
+                    break
+                mapping = _part_header_mapping(row)
+                if "sku" not in mapping or "price" not in mapping:
+                    mapping = None
+                continue
+            values = list(row)
+            sku = text(values[mapping["sku"]]) if mapping["sku"] < len(values) else None
+            if not sku:
+                continue
+            price = num(values[mapping["price"]]) if mapping["price"] < len(values) else None
+            name = (
+                text(values[mapping["part_name"]])
+                if "part_name" in mapping and mapping["part_name"] < len(values)
+                else None
+            )
+            yield {"sku": sku, "part_name": name, "price": price}
+
+    wb_cal = _calamine_workbook(path)
+    if wb_cal is not None:
+        try:
+            for sheet_name in wb_cal.sheet_names:
+                rows = _calamine_sheet_rows(wb_cal.get_sheet_by_name(sheet_name))
+                yield from _emit_sheet(rows)
+            return
+        except Exception:  # noqa: BLE001 - 回退 openpyxl
+            pass
     try:
         from openpyxl import load_workbook
     except ImportError as exc:
@@ -1166,28 +1233,7 @@ def iter_part_master(path):
                 ws.reset_dimensions()
             except AttributeError:
                 pass
-            mapping = None
-            scanned = 0
-            for row in ws.iter_rows(values_only=True):
-                if mapping is None:
-                    scanned += 1
-                    if scanned > 15:
-                        break
-                    mapping = _part_header_mapping(row)
-                    if "sku" not in mapping or "price" not in mapping:
-                        mapping = None
-                    continue
-                values = list(row)
-                sku = text(values[mapping["sku"]]) if mapping["sku"] < len(values) else None
-                if not sku:
-                    continue
-                price = num(values[mapping["price"]]) if mapping["price"] < len(values) else None
-                name = (
-                    text(values[mapping["part_name"]])
-                    if "part_name" in mapping and mapping["part_name"] < len(values)
-                    else None
-                )
-                yield {"sku": sku, "part_name": name, "price": price}
+            yield from _emit_sheet(ws.iter_rows(values_only=True))
     finally:
         try:
             wb.close()

@@ -588,8 +588,9 @@ def write_dm_plan(conn, plan):
     """M1 两阶段落账的第 2 阶段：在调用方的写事务里分批执行写入计划。
 
     插入按表 executemany（500 行/批）；更新按“表 + 变更列集合 + 守卫类型”分组
-    executemany；用连接级 total_changes 核对受影响行数，任何一行守卫不匹配
-    （期间被其他写入改了 authority/updated_at/line_key）都抛错让整批回滚。
+    executemany；用 cursor.rowcount 核对受影响行数（只算本语句直接更新的行，
+    不包含汇总立方体触发器的附带写入），任何一行守卫不匹配（期间被其他写入改了
+    authority/updated_at/line_key）都抛错让整批回滚。
     """
     counts = plan["counts"]
     if plan.get("dry_run"):
@@ -618,9 +619,8 @@ def write_dm_plan(conn, plan):
         params = [tuple(values) + (rid, authority, guard) for values, rid, guard in batch]
         for start in range(0, len(params), 500):
             part = params[start:start + 500]
-            before = conn.total_changes
-            conn.executemany(sql, part)
-            if (conn.total_changes - before) != len(part):
+            cur = conn.executemany(sql, part)
+            if cur.rowcount != len(part):
                 raise LedgerError("落账期间行被并发修改（%s），本次整批回滚，请重试" % table)
     return counts
 

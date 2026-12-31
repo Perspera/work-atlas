@@ -4,6 +4,7 @@
 启动：python server.py            （读取 config.json）
       python server.py --port 9000
 """
+import gzip
 import hashlib
 import json
 import os
@@ -15,6 +16,11 @@ import time
 import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:  # 可选加速：有 orjson 时大响应序列化快 5×–10×，缺失自动退回标准库
+    import orjson as _orjson
+except Exception:  # noqa: BLE001
+    _orjson = None
 
 from backend.domain import alerts
 from backend.core import auth
@@ -79,11 +85,60 @@ from api.startup import (
 
 # ---------------------------------------------------------------- 模板与初始化
 
+#: 进程角色：primary = 唯一主进程（写接口/SSE/后台线程/迁移）；reader = 只读副进程。
+SERVER_ROLE = "primary"
+#: 只读节点允许放行的只读 POST 路径（其余 POST/PUT/DELETE 一律 503 防御拒绝）。
+READ_ONLY_POST_PATHS = ("/api/widget", "/api/widgets/batch")
 #: 慢请求日志阈值（毫秒）：超过就写一行 data/server.log，方便定位回到哪一层慢。
 SLOW_REQUEST_MS = float(CONFIG.get("slow_request_ms", 300))
 #: TCP listen backlog。socketserver 默认只有 5：并发一上来 accept 队列就溢出，
 #: 内核丢 SYN，客户端按 1s/3s 重试，表现为"所有请求都慢半拍"。
 LISTEN_BACKLOG = int(CONFIG.get("listen_backlog", 512))
+#: 小于该字节数的响应不做压缩（压缩头本身有成本，小 JSON 反而变大）。
+GZIP_MIN_BYTES = 1024
+GZIP_LEVEL = 4
+_COMPRESSIBLE_PREFIXES = (
+    "application/json", "application/javascript", "text/", "image/svg+xml",
+)
+
+
+def json_bytes(obj):
+    """JSON 序列化：优先 orjson，缺失或遇到不支持的键类型时退回标准库。"""
+    if _orjson is not None:
+        try:
+            return _orjson.dumps(obj, default=str)
+        except Exception:  # noqa: BLE001 - 非字符串键等 orjson 限制，回退
+            pass
+    return json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+
+
+#: 静态资源内存缓存（含预压缩 gzip 版本），避免每次请求读盘 + 实时压缩。
+_STATIC_CACHE = {}
+_STATIC_CACHE_LOCK = threading.Lock()
+_STATIC_CACHE_MAX = 256
+
+
+def _load_static(full):
+    st = os.stat(full)
+    sig = (st.st_mtime_ns, st.st_size)
+    with _STATIC_CACHE_LOCK:
+        hit = _STATIC_CACHE.get(full)
+        if hit is not None and hit["sig"] == sig:
+            return hit
+    with open(full, "rb") as fh:
+        data = fh.read()
+    gz = gzip.compress(data, GZIP_LEVEL) if len(data) >= GZIP_MIN_BYTES else None
+    entry = {
+        "sig": sig,
+        "raw": data,
+        "gz": gz,
+        "etag": '"%s"' % hashlib.md5(data).hexdigest()[:16],
+    }
+    with _STATIC_CACHE_LOCK:
+        if len(_STATIC_CACHE) >= _STATIC_CACHE_MAX and full not in _STATIC_CACHE:
+            _STATIC_CACHE.clear()
+        _STATIC_CACHE[full] = entry
+    return entry
 
 
 
@@ -143,8 +198,26 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             return forwarded.split(",")[0].strip()
         return self.client_address[0] if self.client_address else ""
 
+    def _accepts_gzip(self):
+        return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
     def _send(self, status, body=b"", content_type="application/json; charset=utf-8", headers=None,
-              cache_control="no-store"):
+              cache_control="no-store", compress=True):
+        extra = dict(headers or {})
+        encoding = extra.get("Content-Encoding")
+        compressible = content_type.lower().startswith(_COMPRESSIBLE_PREFIXES)
+        if (
+            compress
+            and not encoding
+            and status == 200
+            and len(body) >= GZIP_MIN_BYTES
+            and compressible
+            and self._accepts_gzip()
+        ):
+            body = gzip.compress(body, GZIP_LEVEL)
+            extra["Content-Encoding"] = "gzip"
+        if compressible:
+            extra.setdefault("Vary", "Accept-Encoding")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -157,7 +230,7 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             "default-src 'self'; img-src 'self' data:; "
             "style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'",
         )
-        for key, value in (headers or {}).items():
+        for key, value in extra.items():
             self.send_header(key, value)
         self.end_headers()
         if body:
@@ -167,7 +240,7 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
                 pass
 
     def json_out(self, obj, status=200, headers=None):
-        body = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+        body = json_bytes(obj)
         self._send(status, body, headers=headers)
 
     def error_out(self, status, message):
@@ -240,9 +313,12 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             except Exception:
                 pass
         finally:
-            # 连接是线程本地、可被 keepalive 复用：请求结束必须清掉用户范围 TEMP VIEW，
-            # 否则后续机器落账/归档写入会落到视图上（cannot modify ... because it is a view）。
-            if self.conn is not None:
+            # 连接是线程本地、可被 keepalive 复用：只读请求保留范围 TEMP VIEW，
+            # 同范围的下一次请求零 DDL 直接复用（避免每请求重建视图导致 schema_cookie
+            # 抖动、SQL 执行计划全部失效）；写请求结束必须清掉，否则后续机器落账/
+            # 归档写入会落到视图上（cannot modify ... because it is a view）。
+            read_only_request = method == "GET" or path in ("/api/widget", "/api/widgets/batch")
+            if self.conn is not None and not read_only_request:
                 try:
                     warehouses.clear_session_scope(self.conn, warehouses.READ_SCOPE_TABLES)
                 except Exception:
@@ -286,21 +362,26 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             ".map": "application/json; charset=utf-8",
             ".txt": "text/plain; charset=utf-8",
         }
-        with open(full, "rb") as fh:
-            data = fh.read()
+        entry = _load_static(full)
         # 入口页每次校验；构建产物（文件名带 hash）长期缓存；其余缓存一天，用 ETag 支持 304
         is_entry = name == "index.html"
         is_hashed = name.startswith("assets/") and "-" in os.path.basename(name)
         cache_control = "no-cache" if is_entry else (
             "public, max-age=31536000, immutable" if is_hashed else "public, max-age=86400"
         )
-        etag = '"%s"' % hashlib.md5(data).hexdigest()[:16]
+        etag = entry["etag"]
+        content_type = content_types.get(ext, "application/octet-stream")
         if not is_entry and self.headers.get("If-None-Match") == etag:
-            self._send(304, b"", content_types.get(ext, "application/octet-stream"),
-                       {"ETag": etag}, cache_control=cache_control)
+            self._send(304, b"", content_type, {"ETag": etag},
+                       cache_control=cache_control, compress=False)
             return
-        self._send(200, data, content_types.get(ext, "application/octet-stream"),
-                   {"ETag": etag}, cache_control=cache_control)
+        headers = {"ETag": etag}
+        body = entry["raw"]
+        if entry["gz"] is not None and self._accepts_gzip():
+            body = entry["gz"]
+            headers["Content-Encoding"] = "gzip"
+        self._send(200, body, content_type, headers,
+                   cache_control=cache_control, compress=False)
 
     # ---------- 鉴权
     def authenticated(self):
@@ -340,6 +421,11 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
     # ---------- API 分发
     def dispatch_api(self, method, path, query):
+        if SERVER_ROLE == "reader":
+            if path == "/api/events":
+                raise ApiError(503, "只读节点不提供 SSE 实时推送，请访问主节点")
+            if method not in ("GET", "HEAD") and path not in READ_ONLY_POST_PATHS:
+                raise ApiError(503, "当前为只读节点，写请求请访问主节点")
         setup_mode = not auth.has_users(self.conn)
 
         # 公开接口
@@ -348,6 +434,9 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             return
         if path == "/api/me":
             self.json_out(self.me_payload(setup_mode))
+            return
+        if path == "/api/bootstrap":
+            self.handle_bootstrap(query)
             return
         if path == "/api/setup" and method == "POST":
             self.handle_setup()
@@ -449,6 +538,46 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
             "is_admin": auth.is_admin(self.conn, uid),
             "unread_alerts": alerts.unread_count(self.conn, uid),
         }
+
+    def handle_bootstrap(self, query):
+        """首屏聚合：一次往返返回 me + meta + 当前页布局（+ unread 已在 me 中）。
+
+        未登录/未初始化/需改密时只返回 me，其余字段为 null，行为与单独调 /api/me 一致。
+        """
+        setup_mode = not auth.has_users(self.conn)
+        payload = {"me": self.me_payload(setup_mode), "meta": None, "page": None}
+        if setup_mode or not self.user:
+            self.json_out(payload)
+            return
+        self.perms = auth.effective_permissions(self.conn, self.user["id"])
+        if self.user["pwd_is_default"] or self.user["must_change_pwd"]:
+            self.json_out(payload)
+            return
+        selected_wh = str(self.headers.get("X-Warehouse-Code") or "").strip()
+        if selected_wh:
+            allowed = warehouses.effective_warehouse_codes(self.conn, self.user)
+            if selected_wh in allowed:
+                self.user = dict(self.user)
+                self.user["selected_warehouse"] = selected_wh
+        try:
+            warehouses.install_session_scope(
+                self.conn, self.user, tables=warehouses.READ_SCOPE_TABLES
+            )
+        except Exception as exc:  # noqa: BLE001
+            log_line("bootstrap 安装仓库范围视图失败：%s" % exc)
+        try:
+            payload["meta"] = self._meta_payload()
+        except ApiError as exc:
+            log_line("bootstrap meta 跳过：%s" % exc.message)
+            payload["meta"] = None
+        page_key = str((query.get("page") or ["overview"])[0] or "").strip()
+        if page_key:
+            try:
+                payload["page"] = self._page_payload(page_key)
+            except ApiError as exc:
+                log_line("bootstrap page 跳过（%s）：%s" % (page_key, exc.message))
+                payload["page"] = None
+        self.json_out(payload)
 
     def set_session_cookie(self, token):
         hours = int(CONFIG.get("session_hours", 12))
@@ -810,17 +939,18 @@ def check_dependencies():
         return False
 
 
-def main(argv):
-    global CONFIG
-    port = CONFIG.get("port", 8787)
-    bind = CONFIG.get("bind", "0.0.0.0")
-    if "--port" in argv:
-        port = int(argv[argv.index("--port") + 1])
-    if "--bind" in argv:
-        bind = argv[argv.index("--bind") + 1]
+def _parse_arg(argv, name, default=None):
+    flag = "--" + name
+    for index, item in enumerate(argv):
+        if item == flag and index + 1 < len(argv):
+            return argv[index + 1]
+        if item.startswith(flag + "="):
+            return item.split("=", 1)[1]
+    return default
 
-    check_dependencies()
 
+def _primary_startup():
+    """主进程初始化：迁移、种子、后台线程；reader 角色跳过全部。"""
     db.init_db()
     conn = db.connect()
     # 把日志注入 backend（backend 不反向依赖 api 层），并收敛异常膨胀的 WAL：
@@ -894,8 +1024,7 @@ def main(argv):
         log_line("分仓调拨计划模块初始化失败\n%s" % traceback.format_exc())
     db.set_meta(conn, "last_boot_at", db.now_str())
 
-    thread = threading.Thread(target=scanner_loop, name="scanner", daemon=True)
-    thread.start()
+    threading.Thread(target=scanner_loop, name="scanner", daemon=True).start()
     threading.Thread(target=wal_keeper_loop, name="wal-keeper", daemon=True).start()
     threading.Thread(target=warmup_caches_once, name="cache-warmup", daemon=True).start()
     try:
@@ -905,10 +1034,38 @@ def main(argv):
     except Exception:  # noqa: BLE001
         log_line("夜间结算线程启动失败\n%s" % traceback.format_exc())
 
+
+def main(argv):
+    global CONFIG, SERVER_ROLE
+    port = CONFIG.get("port", 8787)
+    bind = CONFIG.get("bind", "0.0.0.0")
+    if "--port" in argv:
+        port = int(argv[argv.index("--port") + 1])
+    if "--bind" in argv:
+        bind = argv[argv.index("--bind") + 1]
+    role = str(_parse_arg(argv, "role", CONFIG.get("role") or "primary")).strip().lower()
+    if role not in ("primary", "reader"):
+        role = "primary"
+    SERVER_ROLE = role
+    db.SERVER_ROLE = role
+
+    check_dependencies()
+
+    if role == "primary":
+        _primary_startup()
+    else:
+        # 只读副进程：不迁移、不跑扫描/日结/WAL 回收，只预热本进程缓存并承接只读查询。
+        db.set_log_hook(log_line)
+        if not os.path.isfile(os.path.abspath(db.DB_PATH)):
+            log_line("只读节点启动失败：数据库文件不存在 %s" % db.DB_PATH)
+            return 1
+        threading.Thread(target=warmup_caches_once, name="cache-warmup", daemon=True).start()
+
     server = DashboardHTTPServer((bind, port), Handler)
     server.daemon_threads = True
-    log_line("看板服务已启动 http://%s:%d  （数据源：%s）" % (bind, port, ", ".join(ingest.resolve_dirs(CONFIG)) or "无"))
-    print("看板服务已启动： http://127.0.0.1:%d" % port)
+    log_line("看板服务已启动 http://%s:%d  role=%s（数据源：%s）"
+             % (bind, port, role, ", ".join(ingest.resolve_dirs(CONFIG)) or "无"))
+    print("看板服务已启动： http://127.0.0.1:%d  role=%s" % (port, role))
     for d in ingest.resolve_dirs(CONFIG):
         print("  数据源： %s %s" % ("OK" if os.path.isdir(d) else "不可达", d))
     try:

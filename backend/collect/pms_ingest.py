@@ -607,6 +607,10 @@ def _migrate_pms_warehouse_scope(conn):
     conn.execute("UPDATE pms_line SET warehouse_code='WMWHSE1' WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_pms_line_wh_submit ON pms_line(warehouse_code, submit_date)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_pms_line_wh_export ON pms_line(warehouse_code, export_date)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_pms_line_wh_export_cover "
+        "ON pms_line(warehouse_code, export_date, dealer_code, satisfy_mode, qty, satisfy_qty)"
+    )
     daily_info = list(conn.execute("PRAGMA table_info(pms_metric_daily)"))
     if daily_info:
         pk_cols = [r[1] for r in sorted([x for x in daily_info if x[5] > 0], key=lambda x: x[5])]
