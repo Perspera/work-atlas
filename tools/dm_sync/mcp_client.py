@@ -15,6 +15,7 @@ from .config import (
     DEFAULT_MCP_TOKEN_ENV,
     DEFAULT_MCP_URL,
 )
+from .logging_util import redact_text
 from .resilience import FatalRemoteError, TransientRemoteError, classify_remote_error
 
 
@@ -101,7 +102,7 @@ class StreamableHttpMcpClient:
             body = exc.read().decode("utf-8", "replace")
         except Exception:  # noqa: BLE001
             body = ""
-        text = "HTTP %s calling MCP %s: %s" % (exc.code, method, body[:1500])
+        text = redact_text("HTTP %s calling MCP %s: %s" % (exc.code, method, body[:1500]), (self.token,))
         if exc.code in (401, 403, 404, 405, 406, 422):
             raise FatalRemoteError(text) from None
         if exc.code == 429 or 500 <= exc.code <= 599:
@@ -117,7 +118,9 @@ class StreamableHttpMcpClient:
         except urllib.error.HTTPError as exc:
             self._raise_for_http_error(exc, method)
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
-            raise TransientRemoteError("MCP 连接失败（%s）：%s" % (method, exc)) from None
+            raise TransientRemoteError(
+                redact_text("MCP 连接失败（%s）：%s" % (method, exc), (self.token,))
+            ) from None
         with response:
             sid = response.headers.get("Mcp-Session-Id")
             if sid:
@@ -179,7 +182,9 @@ class StreamableHttpMcpClient:
             },
         })
         if "error" in response:
-            message = "MCP initialize 失败：" + _rpc_error_text(response.get("error"))
+            message = redact_text(
+                "MCP initialize 失败：" + _rpc_error_text(response.get("error")), (self.token,)
+            )
             raise classify_remote_error(message)(message)
         result = response.get("result") or {}
         self.server_info = result.get("serverInfo") or {}
@@ -201,7 +206,10 @@ class StreamableHttpMcpClient:
             "params": {"name": name, "arguments": arguments},
         }, timeout=timeout)
         if "error" in response:
-            message = "tools/call %s 失败：%s" % (name, _rpc_error_text(response.get("error"))[:1500])
+            message = redact_text(
+                "tools/call %s 失败：%s" % (name, _rpc_error_text(response.get("error"))[:1500]),
+                (self.token,),
+            )
             raise classify_remote_error(message)(message)
         result = response.get("result") or {}
         text_parts = []
@@ -210,7 +218,7 @@ class StreamableHttpMcpClient:
                 text_parts.append(item.get("text") or "")
         text = "".join(text_parts)
         if result.get("isError"):
-            message = "工具 %s 返回错误：%s" % (name, text[:2000])
+            message = redact_text("工具 %s 返回错误：%s" % (name, text[:2000]), (self.token,))
             raise classify_remote_error(message)(message)
         if result.get("structuredContent") is not None:
             return result["structuredContent"]

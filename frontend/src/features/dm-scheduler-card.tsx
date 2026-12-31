@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Badge, Panel } from "../components/ui";
 import { api, ApiError } from "../lib/api";
@@ -7,10 +7,11 @@ import { useApp } from "../lib/store";
 export interface SchedulerConfig {
   version: number;
   enabled: boolean;
-  warehouse: string;
-  active_start: string;
-  active_end: string;
-  rolling_days: {
+  warehouse?: string;
+  active_start?: string;
+  active_end?: string;
+  /** v1 字段；v2 配置由各仓 ship/receipt.window_days 代替，服务端不返回该字段。 */
+  rolling_days?: {
     ship_tracking: number;
     receipt_putaway: number;
   };
@@ -37,6 +38,12 @@ export interface SchedulerEnvelope {
   updated_at: string | null;
   updated_by: string | null;
   config: SchedulerConfig | null;
+  executor?: SchedulerExecutor;
+}
+
+export interface SchedulerExecutor {
+  mode: "auto" | "manual";
+  node_id: string | null;
 }
 
 interface WarehouseOption {
@@ -67,18 +74,26 @@ function initialConfig(envelope: SchedulerEnvelope, warehouses: WarehouseOption[
 }
 
 function fingerprint(config: SchedulerConfig): string {
+  if (config.version === 2) {
+    return JSON.stringify([
+      config.version,
+      config.enabled,
+      config.schedule_utc_offset,
+      config.workers,
+      config.phase_count,
+      config.warehouses || [],
+    ]);
+  }
   return JSON.stringify([
     config.version,
     config.enabled,
     config.warehouse,
     config.active_start,
     config.active_end,
-    config.rolling_days.ship_tracking,
-    config.rolling_days.receipt_putaway,
+    config.rolling_days?.ship_tracking ?? null,
+    config.rolling_days?.receipt_putaway ?? null,
     config.workers,
     config.schedule_utc_offset,
-    config.version === 2 ? (config.warehouses || []) : null,
-    config.version === 2 ? config.phase_count : null,
   ]);
 }
 
@@ -103,7 +118,7 @@ function nextRunText(config: SchedulerConfig, serverNow: string): string {
     Number(config.schedule_utc_offset.slice(0, 1) + config.schedule_utc_offset.slice(4, 6));
   const shift = Number.isFinite(offset) ? offset : 480;
   const inTz = (ms: number) => new Date(ms + shift * 60000);
-  const mins = (value: string, fallback: number) => {
+  const mins = (value: string | undefined, fallback: number) => {
     const match = /^(\d{2}):(\d{2})$/.exec(value || "");
     return match ? Number(match[1]) * 60 + Number(match[2]) : fallback;
   };
@@ -144,18 +159,30 @@ export function DmSchedulerCard({
 }) {
   const toast = useApp((state) => state.toast);
   const [config, setConfig] = useState<SchedulerConfig>(() => initialConfig(envelope, warehouses));
+  const [baseConfig, setBaseConfig] = useState<SchedulerConfig>(() => envelope.config ?? initialConfig(envelope, warehouses));
   const [baseRevision, setBaseRevision] = useState(envelope.revision);
+  const envelopeRevisionRef = useRef(envelope.revision);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const options = warehouses.filter((item) => item.enabled || item.code === config.warehouse);
   const isV2 = config.version === 2;
   const v2Rows = config.warehouses || [];
+  const rollingDays = config.rolling_days ?? { ship_tracking: 3, receipt_putaway: 5 };
   const enabledWarehouses = warehouses.filter((item) => item.enabled);
   const shipMax = queries.find((item) => item.code === "ship_tracking")?.max_window_days ?? 10;
   const recvMax = queries.find((item) => item.code === "receipt_putaway")?.max_window_days ?? 10;
-  const savedConfig = envelope.config ?? initialConfig(envelope, warehouses);
-  const dirty = fingerprint(config) !== fingerprint(savedConfig);
+  const dirty = fingerprint(config) !== fingerprint(baseConfig);
+  useEffect(() => {
+    if (envelope.revision === envelopeRevisionRef.current) return;
+    envelopeRevisionRef.current = envelope.revision;
+    if (fingerprint(config) !== fingerprint(baseConfig)) return;
+    const incoming = envelope.config ?? initialConfig(envelope, warehouses);
+    setConfig(incoming);
+    setBaseConfig(incoming);
+    setBaseRevision(envelope.revision);
+    setConflict(false);
+  }, [envelope, config, baseConfig, warehouses]);
   const badge = dirty
     ? { kind: "warn", text: "有未保存修改" }
     : envelope.configured
@@ -186,11 +213,16 @@ export function DmSchedulerCard({
       toast("请先选择启用中的仓库，再切换多仓配置", "err");
       return;
     }
+    const code = config.warehouse;
     setError("");
     setConfig((prev) => ({
-      ...prev, version: 2, phase_count: 8,
+      version: 2,
+      enabled: prev.enabled,
+      schedule_utc_offset: prev.schedule_utc_offset,
+      workers: prev.workers,
+      phase_count: 8,
       warehouses: [{
-        code: prev.warehouse, enabled: true, phase: 0,
+        code, enabled: true, phase: 0,
         active_start: prev.active_start || "08:05", active_end: prev.active_end || "20:55",
         ship: { interval_min: 5, window_days: prev.rolling_days?.ship_tracking ?? 3 },
         receipt: { interval_min: 20, offset_ticks: 1, window_days: prev.rolling_days?.receipt_putaway ?? 5 },
@@ -228,7 +260,9 @@ export function DmSchedulerCard({
     })));
   };
   const resetDraft = () => {
-    setConfig(envelope.config ?? initialConfig(envelope, warehouses));
+    const saved = envelope.config ?? initialConfig(envelope, warehouses);
+    setConfig(saved);
+    setBaseConfig(saved);
     setBaseRevision(envelope.revision);
     setError("");
     setConflict(false);
@@ -248,11 +282,16 @@ export function DmSchedulerCard({
     setError("");
     setConflict(false);
     try {
-      await api("/api/dm-sync/scheduler-config", {
+      const result = await api<{ ok: boolean; scheduler: SchedulerEnvelope }>("/api/dm-sync/scheduler-config", {
         method: "PUT",
         body: { revision: baseRevision, config },
       });
-      toast(config.enabled ? "定时同步配置已保存并启用" : "定时同步配置已保存（当前停用）", "ok");
+      const saved = result.scheduler;
+      const savedCfg = saved.config ?? config;
+      setConfig(savedCfg);
+      setBaseConfig(savedCfg);
+      setBaseRevision(saved.revision);
+      toast(savedCfg.enabled ? "定时同步配置已保存并启用" : "定时同步配置已保存（当前停用）", "ok");
       onSaved();
     } catch (err) {
       const message = (err as Error).message;
@@ -300,7 +339,9 @@ export function DmSchedulerCard({
             <button
               className="btn btn-sm"
               onClick={() => {
-                setConfig(envelope.config ?? initialConfig(envelope, warehouses));
+                const incoming = envelope.config ?? initialConfig(envelope, warehouses);
+                setConfig(incoming);
+                setBaseConfig(incoming);
                 setBaseRevision(envelope.revision);
                 setConflict(false);
               }}
@@ -310,6 +351,7 @@ export function DmSchedulerCard({
             <button
               className="btn btn-sm btn-primary"
               onClick={() => {
+                setBaseConfig(envelope.config ?? initialConfig(envelope, warehouses));
                 setBaseRevision(envelope.revision);
                 setConflict(false);
               }}
@@ -334,7 +376,7 @@ export function DmSchedulerCard({
         <label>同步仓库
           <select
             className="select"
-            value={config.warehouse}
+            value={config.warehouse || ""}
             onChange={(event) => set("warehouse", event.target.value)}
           >
             <option value="">请选择启用中的仓库</option>
@@ -349,7 +391,7 @@ export function DmSchedulerCard({
           <input
             className="input"
             type="time"
-            value={config.active_start}
+            value={config.active_start || ""}
             onChange={(event) => set("active_start", event.target.value)}
           />
         </label>
@@ -357,7 +399,7 @@ export function DmSchedulerCard({
           <input
             className="input"
             type="time"
-            value={config.active_end}
+            value={config.active_end || ""}
             onChange={(event) => set("active_end", event.target.value)}
           />
         </label>
@@ -386,9 +428,9 @@ export function DmSchedulerCard({
             type="number"
             min={1}
             max={shipMax}
-            value={config.rolling_days.ship_tracking}
+            value={rollingDays.ship_tracking}
             onChange={(event) =>
-              set("rolling_days", { ...config.rolling_days, ship_tracking: Number(event.target.value) })
+              set("rolling_days", { ...rollingDays, ship_tracking: Number(event.target.value) })
             }
           />
         </label>
@@ -398,9 +440,9 @@ export function DmSchedulerCard({
             type="number"
             min={1}
             max={recvMax}
-            value={config.rolling_days.receipt_putaway}
+            value={rollingDays.receipt_putaway}
             onChange={(event) =>
-              set("rolling_days", { ...config.rolling_days, receipt_putaway: Number(event.target.value) })
+              set("rolling_days", { ...rollingDays, receipt_putaway: Number(event.target.value) })
             }
           />
         </label>

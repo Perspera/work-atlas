@@ -35,6 +35,18 @@ def _warehouse_map(conn):
     return {item["code"]: item for item in wh.list_warehouses(conn)}
 
 
+def _normalize_executor(raw):
+    """执行节点配置：旧配置无此字段时默认自动主备。"""
+    if not isinstance(raw, dict):
+        return {"mode": "auto", "node_id": None}
+    mode = raw.get("mode")
+    if mode == "manual":
+        node_id = raw.get("node_id")
+        if isinstance(node_id, str) and node_id.strip():
+            return {"mode": "manual", "node_id": node_id.strip()}
+    return {"mode": "auto", "node_id": None}
+
+
 def get_config(conn):
     """返回配置信封；未配置时 configured=False、revision=0、config=None。"""
     raw = db.get_meta(conn, META_KEY)
@@ -45,6 +57,7 @@ def get_config(conn):
             "updated_at": None,
             "updated_by": None,
             "config": None,
+            "executor": {"mode": "auto", "node_id": None},
         }
     try:
         doc = json.loads(raw)
@@ -61,6 +74,7 @@ def get_config(conn):
         "updated_at": doc.get("updated_at"),
         "updated_by": doc.get("updated_by"),
         "config": doc["config"],
+        "executor": _normalize_executor(doc.get("executor")),
     }
 
 
@@ -68,7 +82,7 @@ def save_config(conn, body, user, client_ip=""):
     """按 revision 乐观锁保存配置并写审计；不负责 commit/广播。"""
     if not isinstance(body, dict):
         raise SchedulerConfigError("请求体必须是 JSON 对象")
-    unknown = sorted(set(body) - {"revision", "config"})
+    unknown = sorted(set(body) - {"revision", "config", "executor"})
     if unknown:
         raise SchedulerConfigError("请求含未知字段：%s" % ", ".join(unknown))
     if "revision" not in body or "config" not in body:
@@ -102,6 +116,33 @@ def save_config(conn, body, user, client_ip=""):
         if not target.get("enabled"):
             raise SchedulerConfigError("所选仓库已停用，不能作为定时同步仓库")
 
+    if "executor" in body:
+        raw_executor = body.get("executor")
+        if not isinstance(raw_executor, dict):
+            raise SchedulerConfigError("executor 必须是 JSON 对象")
+        unknown_executor = sorted(set(raw_executor) - {"mode", "node_id"})
+        if unknown_executor:
+            raise SchedulerConfigError("executor 含未知字段：%s" % ", ".join(unknown_executor))
+        mode = raw_executor.get("mode")
+        if mode not in ("auto", "manual"):
+            raise SchedulerConfigError("执行模式必须是 auto 或 manual")
+        if mode == "manual":
+            node_id = str(raw_executor.get("node_id") or "").strip()
+            if not node_id:
+                raise SchedulerConfigError("手动模式必须指定一个执行节点")
+            node = conn.execute(
+                "SELECT node_id, enabled FROM dm_sync_nodes WHERE node_id=?", (node_id,)
+            ).fetchone()
+            if node is None:
+                raise SchedulerConfigError("指定执行节点不存在，请刷新节点列表后重试")
+            if not node["enabled"]:
+                raise SchedulerConfigError("指定执行节点已停用")
+            executor = {"mode": "manual", "node_id": node_id}
+        else:
+            executor = {"mode": "auto", "node_id": None}
+    else:
+        executor = current["executor"]
+
     now = db.now_str()
     actor_info = dict(user) if user is not None else {}
     actor = str(actor_info.get("display_name") or actor_info.get("username") or "system")
@@ -110,12 +151,22 @@ def save_config(conn, body, user, client_ip=""):
         "updated_at": now,
         "updated_by": actor,
         "config": cfg,
+        "executor": executor,
     }
-    db.set_meta(conn, META_KEY, json.dumps(doc, ensure_ascii=False, sort_keys=True))
-    db.audit(
-        conn, user, client_ip, "dm_sync.scheduler.update", "DM定时同步",
-        json.dumps({"before": current["config"], "after": cfg}, ensure_ascii=False, sort_keys=True),
-    )
+    with db.transaction(conn):
+        db.set_meta(conn, META_KEY, json.dumps(doc, ensure_ascii=False, sort_keys=True))
+        # 新 revision 立即生效：旧租约随配置保存失效，旧节点下一次续租/写入会被拒绝
+        conn.execute("DELETE FROM dm_sync_lease WHERE id=1")
+        db.audit(
+            conn, user, client_ip, "dm_sync.scheduler.update", "DM定时同步",
+            json.dumps(
+                {
+                    "before": current["config"], "after": cfg,
+                    "before_executor": current["executor"], "after_executor": executor,
+                },
+                ensure_ascii=False, sort_keys=True,
+            ),
+        )
     return {"configured": True, **doc}
 
 
@@ -166,6 +217,7 @@ def runtime_config(conn):
         "updated_at": current["updated_at"],
         "updated_by": current["updated_by"],
         "config": cfg,
+        "executor": current["executor"],
         "warehouse": validated[0],
     }
     if cfg.get("version") == 2:

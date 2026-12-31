@@ -413,6 +413,10 @@ WMS 的 SSO 登录页在**内网**（`10.8.255.70:18080`），阿里云服务器
   - **根因**：调度器拿服务器本地墙钟（生产为 +08）与配置里的 +09 运行窗口直接比较，同时把窗口边界当 +09 本地时间发给 DM；切到北京时间后窗口开始等于当前时间而被跳过。配置页“同步仓库”只回显数据库归属，本机执行器实际仍只读 `tools/dm_sync/warehouses.json`。发运 SQL 原先按 `td.status` 分组，同一 WMS 单行在 TASKDETAIL 同时存在 0/3 等多任务状态时输出同业务键多行，被正确的重复保护拒绝。
   - **修复**：调度配置迁移为 `schedule_utc_offset`（+08:00 北京时间，兼容历史 +09:00）；本机调度器每次从云端拉取已保存配置、将窗口边界从所选时区换算到服务器墙钟，并从云端配置接口取得所选仓库定义。管理页增加时区、运行窗口、并发、自动同步开关与滚动天数；仓库页支持编辑业务字段并保护删除/改码/停用。发运 SQL 改为按外部单号+外部行号聚合成一行，`max(td.status)` 取最大任务状态（9 优先，3 优先于 0），拣货人按最高状态取对应登录人姓名；重复拒绝保护保持不变。
   - **验证与发布**：DM 同步相关 9 个脚本回归全过（含 `test_dm_stable_fetch.py` 15/0、`test_dm_scheduler.py`、`test_dm_remote_scheduler.py`、`test_dm_incremental.py` 92/0），WMS 范围/身份/侧栏/用户权限回归全过。线上北京时间首个完整周期（14:35:01–14:39:38，配置 revision 8、offset +08:00）：收货 6,409 行、applied；发运 12,329 行 / 62 片、applied（inserted 367 / updated 4,687 / frozen_dm 2,993）、0 冲突，`scheduler.done status=ok`。修复版随后部署为 `20261226-144010`（前版 `20261226-142648`），服务 active、健康 ok；14:40、14:45、14:50 三个后续窗口周期均 `status=ok`，收货与发运每轮均 applied 并写入 `dm_ledger_applies`，offset 均为 `+08:00`。
+- **DM 本机接管与员工档案（2026-12-28）**：
+  - 云端员工 API Key 配置方案已回退；员工档案元数据保存在同步机 `%USERPROFILE%\.dsh\datadrive_profiles.json`，员工 API Key 保存在本机 `%USERPROFILE%\.dsh\.credentials.yaml` 的员工独立引用中，由 `切换DM同步员工.bat` / `python -m tools.dm_sync.menu` 管理，界面不回显明文。同步机以 `--legacy` 兼容旧云端全局令牌接口，待移交本机定时同步。
+  - 执行节点/租约保护（`dm_sync_nodes`、`dm_sync_lease`、执行节点管理卡）只保留在本地未发布代码中，当前生产仍运行原单机版本。
+  - 配置、验收记录、恢复步骤与日常检查见 [DM 同步本地接管与日常运维 SOP](docs/运维/DM同步本地接管与日常运维SOP_2026-12-28.md)；同步工具说明见 [tools/dm_sync/README.md](tools/dm_sync/README.md) §14。
 
 ---
 

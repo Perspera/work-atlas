@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import config
 from .cloud_client import CloudClient
+from .datadrive_profiles import ProfileError, resolve_datadrive_profile
 from .logging_util import get_logger, log_event
 from .mcp_client import StreamableHttpMcpClient
 from .normalize import normalize_rows
@@ -31,6 +32,9 @@ from .resilience import (
 
 class RunnerError(Exception):
     """运行参数/配置/批次状态问题。"""
+
+
+_PROFILE_UNSET = object()
 
 
 def now_str():
@@ -172,8 +176,14 @@ def _short_error(exc, limit=1000):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _default_client_factory(timeout):
-    return StreamableHttpMcpClient(timeout=timeout)
+def _default_client_factory(timeout, datadrive_profile=None):
+    if datadrive_profile is None:
+        return StreamableHttpMcpClient(timeout=timeout)
+    return StreamableHttpMcpClient(
+        url=datadrive_profile.mcp_url,
+        token=datadrive_profile.token,
+        timeout=timeout,
+    )
 
 
 def _format_window(value):
@@ -604,7 +614,8 @@ def run_sync(queries_dir=None, warehouses_file=None, query_codes=None, warehouse
              window_start=None, window_end=None, chunk_size=None, dry_run=False,
              run_id_salt="", cloud=None, dm_client_factory=None, dm_policy=None,
              cloud_policy=None, dm_breaker=None, cloud_breaker=None, logger=None, now=None,
-             workers=None, apply=False, warehouse_definitions=None, schedule_utc_offset=None):
+             workers=None, apply=False, warehouse_definitions=None, schedule_utc_offset=None,
+             datadrive_profile=_PROFILE_UNSET):
     """执行一组查询×仓库；返回可直接 JSON 化的结果字典。"""
     if chunk_size is None:
         chunk_size = config.DEFAULT_CHUNK_SIZE
@@ -618,6 +629,11 @@ def run_sync(queries_dir=None, warehouses_file=None, query_codes=None, warehouse
         raise RunnerError("dry-run 不能同时使用 --apply；请先 dry-run 核对，再单独 run --apply")
     if not isinstance(run_id_salt, str) or len(run_id_salt) > 64:
         raise RunnerError("run_id_salt 必须是不超过 64 字符的字符串")
+    if datadrive_profile is _PROFILE_UNSET:
+        try:
+            datadrive_profile = resolve_datadrive_profile()
+        except ProfileError as exc:
+            raise RunnerError(str(exc)) from None
     try:
         all_queries = discover_queries(queries_dir)
         if warehouse_definitions is None:
@@ -671,6 +687,12 @@ def run_sync(queries_dir=None, warehouses_file=None, query_codes=None, warehouse
     )
     if not dry_run and cloud is None:
         cloud = CloudClient()
+    if dm_client_factory is None:
+        if datadrive_profile is not None:
+            def dm_client_factory(timeout, _profile=datadrive_profile):
+                return _default_client_factory(timeout, _profile)
+        else:
+            dm_client_factory = _default_client_factory
 
     def _run_one(task):
         query, warehouse, wstart, wend = task
@@ -693,6 +715,11 @@ def run_sync(queries_dir=None, warehouses_file=None, query_codes=None, warehouse
     return {
         "generated_at": now_str(),
         "mode": "dry-run" if dry_run else "run",
+        "datadrive_profile": (
+            datadrive_profile.observable()
+            if datadrive_profile is not None
+            else {"id": None, "mode": "legacy"}
+        ),
         "summary": {
             "tasks": len(results),
             "ok": len(results) - failed,
