@@ -322,6 +322,33 @@ def install_session_scope(conn, user, tables=SCOPE_TABLES):
     return {"unrestricted": False, "warehouse_codes": codes}
 
 
+def install_codes_scope(conn, codes, tables=READ_SCOPE_TABLES):
+    """按给定仓库编码列表在当前连接上安装范围 TEMP VIEW（供后台只读刷新线程复用）。"""
+    for table in READ_SCOPE_TABLES:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
+        conn.execute("DROP VIEW IF EXISTS temp.%s" % table)
+    for table in tables:
+        if not re.match(r"^[a-z_][a-z0-9_]*$", table):
+            raise WarehouseError("非法的范围视图表名")
+    clean = [str(c).strip() for c in (codes or []) if str(c or "").strip()]
+    if clean:
+        in_list = ",".join(_sql_literal(code) for code in clean)
+        where = "warehouse_code IN (%s)" % in_list
+    else:
+        where = "0"
+    for table in tables:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            continue
+        conn.execute(
+            "CREATE TEMP VIEW %s AS SELECT * FROM main.%s WHERE %s" % (table, table, where)
+        )
+    return {"unrestricted": False, "warehouse_codes": clean}
+
+
 def clear_session_scope(conn, tables=READ_SCOPE_TABLES):
     for table in tables:
         if not re.match(r"^[a-z_][a-z0-9_]*$", table):

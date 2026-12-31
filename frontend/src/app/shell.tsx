@@ -249,7 +249,8 @@ export function Shell() {
   const unread = useQuery({
     queryKey: ["alerts", "unread"],
     queryFn: () => api<{ rows: AlertRow[]; unread?: number }>("/api/alerts", { query: { unread: 1, limit: 1 } }),
-    refetchInterval: 60_000,
+    staleTime: 60_000,
+    refetchInterval: 120_000,
   });
 
   const logout = async () => {

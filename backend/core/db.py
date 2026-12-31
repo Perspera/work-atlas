@@ -1263,8 +1263,12 @@ def init_db():
         # M2：多仓读路径组合索引（按仓 + 日期/状态），幂等；老库首次启动补建
         conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_biz ON ship_lines(warehouse_code, biz_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_status ON ship_lines(warehouse_code, status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_order_date ON ship_lines(warehouse_code, order_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_biz_wave ON ship_lines(warehouse_code, biz_date, wave_no)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_biz ON inbound_lines(warehouse_code, biz_date)")
         conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_status ON inbound_lines(warehouse_code, erp_status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_recv ON inbound_lines(warehouse_code, recv_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_put ON inbound_lines(warehouse_code, put_date)")
     except Exception as exc:  # noqa: BLE001 - 索引补建失败不阻断启动
         _log("组合索引补建失败（继续启动）：%s" % exc)
     try:

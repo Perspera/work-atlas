@@ -50,7 +50,8 @@ export function startEventStream(): () => void {
   let timer = 0;
   let reconnect = 0;
   let closed = false;
-  let lastRefresh = 0;
+  // 页面刚打开本身就是最新拉取，以建连时刻作为节流起点，避免首屏 800ms 被 SSE 触发二次整屏重拉。
+  let lastRefresh = Date.now();
   const { setOnline, touch } = useApp.getState();
 
   const connect = () => {
@@ -75,13 +76,14 @@ export function startEventStream(): () => void {
       // 每次事件到达时从 store 读取最新选中的仓，避免闭包拿到切换前的旧值。
       if (!isScopeRelevant(scope, useApp.getState().warehouse)) return;
       if (timer) return;
-      const wait = lastRefresh === 0 ? 800 : Math.max(800, 180_000 - (Date.now() - lastRefresh));
+      const wait = Math.max(800, 180_000 - (Date.now() - lastRefresh));
       timer = window.setTimeout(() => {
         timer = 0;
         lastRefresh = Date.now();
-        // /api/me 只随登录/权限变化，不随后台增量落账变化；跳过它可少一轮无谓请求。
+        // /api/me 只随登录/权限变化；正在请求中的查询也不打断叠加，避免首屏重发整批 batch。
         queryClient.invalidateQueries({
-          predicate: (query) => query.queryKey[0] !== "me",
+          predicate: (query) =>
+            query.queryKey[0] !== "me" && query.state.fetchStatus !== "fetching",
         });
       }, wait);
     });

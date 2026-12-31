@@ -7,6 +7,7 @@ from backend.core import db
 from backend.core import warehouses
 import json
 import re
+import time
 from backend.domain import rules
 from backend.core import templates
 from backend.domain import screen_config
@@ -572,7 +573,7 @@ class DashboardMixin:
         except Exception:  # noqa: BLE001 - 范围指纹失败不能影响取数本身
             return None
 
-    def _widget_calc(self, body):
+    def _widget_calc(self, body, memo=None):
         """计算单个组件数据（POST /api/widget 与 /api/widgets/batch 共用）。"""
         widget_type = body.get("widget_type") or "bar"
         if widget_type == "inbound":
@@ -628,9 +629,21 @@ class DashboardMixin:
                         data["prev_date"] = "上期同期"
                 else:
                     if dataset in ("labor", "labor_hour"):
-                        prev_date = rules.previous_labor_date(self.conn, date)
+                        mkey = ("prev_labor", date)
+                        if memo is not None and mkey in memo:
+                            prev_date = memo[mkey]
+                        else:
+                            prev_date = rules.previous_labor_date(self.conn, date)
+                            if memo is not None:
+                                memo[mkey] = prev_date
                     else:
-                        prev_date = rules.previous_biz_date(self.conn, date)
+                        mkey = ("prev_biz", date)
+                        if memo is not None and mkey in memo:
+                            prev_date = memo[mkey]
+                        else:
+                            prev_date = rules.previous_biz_date(self.conn, date)
+                            if memo is not None:
+                                memo[mkey] = prev_date
                     if prev_date:
                         prev = widgets.single_value(
                             self.conn, prev_date, self.user["id"], spec, self.with_amount(),
@@ -644,7 +657,14 @@ class DashboardMixin:
                     data["delta"] = (current - before) / before
             return {"kind": "value", **data, "spec": widgets.normalize_spec(spec)}
         if widget_type in ("funnel",):
-            overview = rules.overview(self.conn, date, self.user["id"], self.with_amount())
+            wa = self.with_amount()
+            mkey = ("overview", date, wa)
+            if memo is not None and mkey in memo:
+                overview = memo[mkey]
+            else:
+                overview = rules.overview(self.conn, date, self.user["id"], wa)
+                if memo is not None:
+                    memo[mkey] = overview
             return {"kind": "funnel", "items": overview["funnel"], "biz_date": date}
         data = widgets.run(
             self.conn, date, self.user["id"], spec, self.with_amount(),
@@ -657,7 +677,8 @@ class DashboardMixin:
         self.json_out(self._widget_calc(self.read_json()))
 
     def api_widgets_batch(self, _match, _query):
-        """一屏组件批量取数：按提交顺序返回，单个失败只标记该项，不影响其他组件。"""
+        """一屏组件批量取数：按提交顺序返回，批内共享上一日/overview 备忘并记录慢组件。"""
+        started = time.perf_counter()
         body = self.read_json()
         items = body.get("items")
         if not isinstance(items, list) or not items:
@@ -665,17 +686,41 @@ class DashboardMixin:
         if len(items) > 40:
             raise ApiError(400, "单次最多 40 个组件")
         out = []
+        memo = {}
+        timings = []
         for index, item in enumerate(items):
             if not isinstance(item, dict):
                 out.append({"index": index, "error": "组件参数必须是对象"})
                 continue
+            t0 = time.perf_counter()
             try:
-                data = self._widget_calc(item)
+                data = self._widget_calc(item, memo=memo)
                 out.append({"index": index, "data": data})
             except ApiError as exc:
                 out.append({"index": index, "error": exc.message})
             except Exception:  # noqa: BLE001 - 单组件异常不影响整屏
                 out.append({"index": index, "error": "组件计算失败"})
+            finally:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                spec = item.get("spec") if isinstance(item.get("spec"), dict) else {}
+                timings.append((
+                    elapsed_ms,
+                    index,
+                    item.get("widget_type") or "",
+                    spec.get("dataset") or "",
+                    spec.get("dimension") or "",
+                    ",".join(spec.get("metrics") or []) if isinstance(spec.get("metrics"), list) else "",
+                    bool(spec.get("compare")),
+                ))
+        total_ms = (time.perf_counter() - started) * 1000.0
+        if total_ms >= 1000.0 and timings:
+            timings.sort(key=lambda x: -x[0])
+            top = ", ".join(
+                "#%d %s/%s(%s:%s%s)=%.0fms"
+                % (idx, wt, ds, dim, met, "+cmp" if cmp_ else "", ms)
+                for ms, idx, wt, ds, dim, met, cmp_ in timings[:5]
+            )
+            log_line("慢批处理 widgets/batch (%d项 %.0fms) Top5: %s" % (len(items), total_ms, top))
         self.json_out({"items": out})
 
     def api_pending_detail(self, _match, query):

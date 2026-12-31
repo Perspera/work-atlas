@@ -730,6 +730,23 @@ def warmup_caches_once(db_path=None):
                 metrics.summary(conn)
         except Exception:
             pass
+        # 预热默认首页（overview）布局组件，避免重启后首位访问者硬吃整屏冷算
+        try:
+            from backend.domain import widgets as widgets_domain
+            row = conn.execute(
+                "SELECT layout_json FROM dashboards WHERE page_key='overview' AND owner_user_id IS NULL"
+            ).fetchone()
+            if row and row["layout_json"]:
+                layout = json.loads(row["layout_json"])
+                for w in (layout.get("widgets") or [])[:40]:
+                    wtype = (w or {}).get("type")
+                    spec = (w or {}).get("spec") or {}
+                    if wtype in ("kpi", "progress"):
+                        widgets_domain.single_value(conn, today, 0, spec, True, scope="all")
+                    elif wtype in ("bar", "line", "pie", "table", "detail", "alert", "cards"):
+                        widgets_domain.run(conn, today, 0, spec, True, scope="all")
+        except Exception:
+            pass
         log_line("启动缓存预热完成（biz_date=%s）" % today)
     except Exception:
         pass

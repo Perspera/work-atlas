@@ -23,14 +23,15 @@ from backend.domain import rules
 # 单飞刷新，最长 600 秒兜底，避免每次轮询都重新压库。
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
-_CACHE_TTL = 90.0
+_CACHE_TTL = 180.0
 #: 过期后仍可先返回旧值、同时在后台单飞重算的最长时间。
 #: 这样浏览器刷新拿到的是“立即可用的上一版”，不会卡在整屏 40 个组件的重算上；
 #: 超过该时间才同步重算，避免长期不用的键无限期返回旧数据。
-_CACHE_STALE_MAX = 600.0
+_CACHE_STALE_MAX = 900.0
 #: 键里带范围指纹 / context（周期等），多仓多屏的变体会远多于 512；
 #: 上限太小会互相淘汰，导致每次刷新都重新冷算。2048 足以容纳多仓多屏的变体。
 _CACHE_MAX = 2048
+_BG_ERR_LAST_LOG = [0.0]
 
 
 def _cache_key(kind, biz_date, user_id, spec, with_amount, archive, version, context=None, scope=None):
@@ -72,7 +73,7 @@ def _cache_put(key, value):
 _INFLIGHT = {}
 _INFLIGHT_WAIT = 120.0
 # 进程内组件重取数并发上限，避免多个不同屏幕同时打满 CPU 与数据库。
-_COMPUTE_GATE = threading.BoundedSemaphore(2)
+_COMPUTE_GATE = threading.BoundedSemaphore(4)
 
 
 def _store_cache(key, value):
@@ -81,6 +82,64 @@ def _store_cache(key, value):
             oldest = min(_CACHE.items(), key=lambda kv: kv[1][0])[0]
             _CACHE.pop(oldest, None)
         _CACHE[key] = (time.time(), value)
+
+
+def _db_file_of(conn):
+    """返回当前 SQLite 连接对应的磁盘路径；内存库返回空串。"""
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for row in rows:
+            if row["name"] == "main":
+                return str(row["file"] or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+def _run_in_bg_conn(db_file, scope, user_id, fn):
+    """在后台刷新线程内打开独立连接并按 scope 恢复分仓 TEMP VIEW。"""
+    import sqlite3
+    from backend.core import warehouses
+
+    bg_conn = sqlite3.connect(db_file, timeout=10, isolation_level=None)
+    bg_conn.row_factory = sqlite3.Row
+    bg_conn.execute("PRAGMA busy_timeout=10000")
+    bg_conn.execute("PRAGMA temp_store=MEMORY")
+    try:
+        if scope == "all":
+            warehouses.clear_session_scope(bg_conn, warehouses.READ_SCOPE_TABLES)
+        elif isinstance(scope, str) and scope.startswith("codes:"):
+            codes = [c for c in scope[6:].split(",") if c]
+            warehouses.install_codes_scope(bg_conn, codes, tables=warehouses.READ_SCOPE_TABLES)
+        elif user_id is not None:
+            try:
+                u = bg_conn.execute("SELECT * FROM users WHERE id=?", (int(user_id),)).fetchone()
+                if u is not None:
+                    warehouses.install_session_scope(bg_conn, dict(u), tables=warehouses.READ_SCOPE_TABLES)
+            except Exception:  # noqa: BLE001
+                pass
+        return fn(bg_conn)
+    finally:
+        try:
+            warehouses.clear_session_scope(bg_conn, warehouses.READ_SCOPE_TABLES)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            bg_conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _log_bg_error(exc):
+    now = time.time()
+    if now - _BG_ERR_LAST_LOG[0] < 60.0:
+        return
+    _BG_ERR_LAST_LOG[0] = now
+    try:
+        from api.runtime import log_line
+        log_line("widget 后台 SWR 刷新失败（已保留旧值）：%s: %s" % (type(exc).__name__, exc))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _background_refresh(key, compute, event):
@@ -93,8 +152,8 @@ def _background_refresh(key, compute, event):
             return
         value = compute()
         _store_cache(key, value)
-    except Exception:  # noqa: BLE001 - 后台刷新失败保留旧值，下次请求再试
-        pass
+    except Exception as exc:  # noqa: BLE001 - 后台刷新失败保留旧值并限频记日志
+        _log_bg_error(exc)
     finally:
         if acquired:
             _COMPUTE_GATE.release()
@@ -103,7 +162,7 @@ def _background_refresh(key, compute, event):
         event.set()
 
 
-def _cache_compute(key, compute):
+def _cache_compute(key, compute, bg_compute=None):
     for _ in range(2):
         now = time.time()
         with _CACHE_LOCK:
@@ -112,15 +171,15 @@ def _cache_compute(key, compute):
                 age = now - item[0]
                 if age <= _CACHE_TTL:
                     return dict(item[1])
-                if age <= _CACHE_STALE_MAX:
+                if age <= _CACHE_STALE_MAX and bg_compute is not None:
                     # stale-while-revalidate：命中过期但未超上限的旧值先返回；
-                    # 同一个 key 只启动一个后台刷新线程，其余请求继续吃旧值。
+                    # 后台线程必须使用独立的 bg_compute（独立 SQLite 连接与分仓视图）。
                     if key not in _INFLIGHT:
                         event = threading.Event()
                         _INFLIGHT[key] = event
                         worker = threading.Thread(
                             target=_background_refresh,
-                            args=(key, compute, event),
+                            args=(key, bg_compute, event),
                             name="widget-refresh",
                             daemon=True,
                         )
@@ -1636,13 +1695,18 @@ def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=
     key = _cache_key("run", biz_date, user_id, spec, with_amount, archive,
                      None, context, scope=scope)
 
-    def compute():
-        data = _run_uncached(conn, biz_date, user_id, spec, with_amount, archive, context)
+    def _exec(c):
+        data = _run_uncached(c, biz_date, user_id, spec, with_amount, archive, context)
         if data.get("kind") == "rows":
             data["columns"] = _visible_columns(data.get("columns"), spec)
         return data
 
-    return _cache_compute(key, compute)
+    db_file = _db_file_of(conn)
+    bg_compute = (
+        (lambda: _run_in_bg_conn(db_file, scope, user_id, _exec))
+        if db_file else None
+    )
+    return _cache_compute(key, lambda: _exec(conn), bg_compute=bg_compute)
 
 
 #: 本地拦截分析图表共用的整页聚合：3 张图同源，按「库版本 + 数据日 + 采集时间」缓存，
@@ -1654,8 +1718,8 @@ def _metrics_escape_data(conn):
     from backend.collect import pms_ingest
     from backend.domain import metrics as metrics_domain
 
+    # 去掉全局 db.get_version(conn)：DM 增量推进版本与 PMS 无关，避免误杀本地拦截缓存。
     key = (
-        db.get_version(conn),
         metrics_domain.data_date(conn),
         pms_ingest.meta(conn, "loaded_at"),
     )
@@ -1804,9 +1868,18 @@ def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False,
     spec = normalize_spec(spec)
     key = _cache_key("kpi", biz_date, user_id, spec, with_amount, archive,
                      None, context, scope=scope)
+    db_file = _db_file_of(conn)
+    bg_compute = (
+        (lambda: _run_in_bg_conn(
+            db_file, scope, user_id,
+            lambda c: _single_value_uncached(c, biz_date, user_id, spec, with_amount, archive, context),
+        ))
+        if db_file else None
+    )
     return _cache_compute(
         key,
         lambda: _single_value_uncached(conn, biz_date, user_id, spec, with_amount, archive, context),
+        bg_compute=bg_compute,
     )
 
 

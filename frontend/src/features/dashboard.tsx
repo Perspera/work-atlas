@@ -510,46 +510,84 @@ export interface WidgetContext {
   offset?: number;
 }
 
-// ---- 组件取数批处理（M2 P1-2）：同一时刻渲染的多个 WidgetCard 合并为一次 POST /api/widgets/batch ----
+// ---- 组件取数批处理（M2 P1-2 / P1 快慢拆组）：KPI 快卡片先行渲染，避免被重图表/明细表队头阻塞 ----
 type WidgetBatchResponse = {
   items?: Array<{ index: number; data?: WidgetData; error?: string }>;
 };
-let widgetQueue: Array<{
+type WidgetQueueItem = {
   payload: Record<string, unknown>;
   resolve: (value: WidgetData) => void;
   reject: (reason: Error) => void;
-}> = [];
+};
+const FAST_WIDGET_TYPES = new Set(["kpi", "progress", "text", "alert"]);
+const HEAVY_BATCH_SIZE = 12;
+const HEAVY_CONCURRENCY = 2;
+
+let fastWidgetQueue: WidgetQueueItem[] = [];
+let heavyWidgetQueue: WidgetQueueItem[] = [];
 let widgetTimer = 0;
 
 export function enqueueWidgetFetch(payload: Record<string, unknown>): Promise<WidgetData> {
   return new Promise<WidgetData>((resolve, reject) => {
-    widgetQueue.push({ payload, resolve, reject });
+    const wtype = String(payload.widget_type || "");
+    if (FAST_WIDGET_TYPES.has(wtype)) {
+      fastWidgetQueue.push({ payload, resolve, reject });
+    } else {
+      heavyWidgetQueue.push({ payload, resolve, reject });
+    }
     if (!widgetTimer) widgetTimer = window.setTimeout(flushWidgetBatch, 16);
   });
 }
 
-async function flushWidgetBatch() {
-  const batch = widgetQueue;
-  widgetQueue = [];
-  widgetTimer = 0;
-  for (let start = 0; start < batch.length; start += 40) {
-    const part = batch.slice(start, start + 40);
-    try {
-      const res = await api<WidgetBatchResponse>("/api/widgets/batch", {
-        method: "POST",
-        body: { items: part.map((item) => item.payload) },
-      });
-      const byIndex = new Map((res.items || []).map((item) => [item.index, item]));
-      part.forEach((item, index) => {
-        const hit = byIndex.get(index);
-        if (hit && !hit.error && hit.data !== undefined) item.resolve(hit.data);
-        else item.reject(new Error(hit?.error || "组件取数失败"));
-      });
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      part.forEach((item) => item.reject(error));
-    }
+async function sendWidgetChunk(part: WidgetQueueItem[]) {
+  try {
+    const res = await api<WidgetBatchResponse>("/api/widgets/batch", {
+      method: "POST",
+      body: { items: part.map((item) => item.payload) },
+    });
+    const byIndex = new Map((res.items || []).map((item) => [item.index, item]));
+    part.forEach((item, index) => {
+      const hit = byIndex.get(index);
+      if (hit && !hit.error && hit.data !== undefined) item.resolve(hit.data);
+      else item.reject(new Error(hit?.error || "组件取数失败"));
+    });
+  } catch (err) {
+    const error = err instanceof Error ? err : new Error(String(err));
+    part.forEach((item) => item.reject(error));
   }
+}
+
+async function flushWidgetBatch() {
+  const fastBatch = fastWidgetQueue;
+  const heavyBatch = heavyWidgetQueue;
+  fastWidgetQueue = [];
+  heavyWidgetQueue = [];
+  widgetTimer = 0;
+
+  const fastChunks: WidgetQueueItem[][] = [];
+  for (let start = 0; start < fastBatch.length; start += 40) {
+    fastChunks.push(fastBatch.slice(start, start + 40));
+  }
+  const heavyChunks: WidgetQueueItem[][] = [];
+  for (let start = 0; start < heavyBatch.length; start += HEAVY_BATCH_SIZE) {
+    heavyChunks.push(heavyBatch.slice(start, start + HEAVY_BATCH_SIZE));
+  }
+
+  const runHeavy = async () => {
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(HEAVY_CONCURRENCY, heavyChunks.length) }, async () => {
+      while (cursor < heavyChunks.length) {
+        const chunk = heavyChunks[cursor++];
+        await sendWidgetChunk(chunk);
+      }
+    });
+    await Promise.all(workers);
+  };
+
+  await Promise.all([
+    ...fastChunks.map((chunk) => sendWidgetChunk(chunk)),
+    runHeavy(),
+  ]);
 }
 
 function GenericWidgetCard({
