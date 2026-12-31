@@ -42,7 +42,7 @@ SELECT s.id AS line_id,
        s.zone, s.doc_type, s.freight_free, s.part_code, s.part_name,
        s.qty, s.amount, s.status,
        s.wave_time, s.pick_time, s.check_time, s.out_time, s.pick_qty, s.out_qty,
-       s.pick_person, s.check_person, s.wave_person, s.warehouse,
+       s.pick_person, s.check_person, s.wave_person, s.warehouse, s.warehouse_code,
        s.erp_required, s.erp_status, s.erp_message, s.erp_time,
        t.status AS tms_status, t.carrier AS tms_carrier,
        wr.note AS wave_note, wr.id AS wave_reg_id
@@ -223,10 +223,15 @@ def _scope_conds(conn, user_id, filters, params, include_excluded=False):
     return conds
 
 
-def lines_sql(conn, biz_date, user_id=None, filters=None, include_excluded=False):
+def lines_sql(conn, biz_date, user_id=None, filters=None, include_excluded=False,
+              warehouse_code=None):
     """返回（已注入数据范围与筛选的）行级事实 SELECT（已登记波次口径）。"""
     params = [biz_date, biz_date, biz_date]
     conds = _scope_conds(conn, user_id, filters, params, include_excluded)
+    # 归档等显式指定仓的调用：在 SQL 上直接限定仓库，不依赖请求时的 TEMP VIEW。
+    if warehouse_code is not None:
+        conds.append("f.warehouse_code = ?")
+        params.append(warehouse_code)
     # 已登记口径：只要波次在所选业务日登记，波次内的行都算（不按订单日期过滤）
     sql = "SELECT f.* FROM (%s) f" % BASE_LINES
     if conds:
@@ -253,16 +258,19 @@ def day_lines_sql(conn, biz_date, user_id=None, filters=None, include_excluded=T
     return sql, params
 
 
-def groups_sql(conn, biz_date, user_id=None, filters=None, include_excluded=False):
+def groups_sql(conn, biz_date, user_id=None, filters=None, include_excluded=False,
+               warehouse_code=None):
     """订单组级事实。
 
     未编号（订单组号为空）的行仍保留在行级数据中，但不形成订单组；
     订单组登记、订单组数、已登记行数/金额都只看有最终订单组号的行。
     """
-    line_sql, params = lines_sql(conn, biz_date, user_id, filters, include_excluded)
+    line_sql, params = lines_sql(conn, biz_date, user_id, filters, include_excluded,
+                                 warehouse_code=warehouse_code)
     line_sql = "SELECT f.* FROM (%s) f WHERE COALESCE(TRIM(f.group_no_raw), '') <> ''" % line_sql
     sql = """
 SELECT group_no,
+       MAX(warehouse_code) AS warehouse_code,
        MAX(wave_no) AS wave_no,
        MAX(dealer_short) AS dealer_short,
        MAX(dealer_full) AS dealer_full,
@@ -746,14 +754,18 @@ def labor_gap_minutes(conn):
         return 30
 
 
-def inbound_day_stats(conn, biz_date):
+def inbound_day_stats(conn, biz_date, warehouse_code=None):
     """当天收货/上架作业：{kind: {person: {"rows", "times", "amount"}}}。
 
     行数按报表行数照算（虚拟库拆行也算）；同一人同一作业可有多行。
     金额 = 数量 × 备件主数据调拨价（part_master 缺失时按 0 计），单位元。
     收货上架报表没有线路/组号，因此不受数据范围过滤。
+    warehouse_code 传 None 时保持旧行为（不按仓过滤）；传仓编码时只统计该仓。
     """
     out = {"receive": {}, "putaway": {}}
+    extra = ""
+    if warehouse_code is not None:
+        extra = " AND l.warehouse_code = ?"
     for kind, person_col, time_col, date_col, qty_col in (
         ("receive", "recv_person", "recv_time", "recv_date", "qty_recv"),
         ("putaway", "put_person", "put_time", "put_date", "qty_put"),
@@ -762,10 +774,13 @@ def inbound_day_stats(conn, biz_date):
             "SELECT TRIM(l.%s) AS person, l.%s AS t, "
             "COALESCE(l.%s, 0) * COALESCE(p.price, 0) AS amount "
             "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.%s=? AND l.%s IS NOT NULL AND TRIM(l.%s)<>'' ORDER BY person, t"
-            % (person_col, time_col, qty_col, date_col, person_col, person_col)
+            "WHERE l.%s=? AND l.%s IS NOT NULL AND TRIM(l.%s)<>''%s ORDER BY person, t"
+            % (person_col, time_col, qty_col, date_col, person_col, person_col, extra)
         )
-        for row in conn.execute(sql, (biz_date,)):
+        params = [biz_date]
+        if warehouse_code is not None:
+            params.append(warehouse_code)
+        for row in conn.execute(sql, params):
             person = str(row["person"] or "").strip()
             if not person:
                 continue
@@ -2430,7 +2445,7 @@ def _wave_filter(wave, column="g.wave_no"):
 
 def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
                  wave="", route="", region="", q="", included="all",
-                 sort="reg", page=1, size=100, erp=None):
+                 sort="reg", page=1, size=100, erp=None, warehouse_code=None):
     """订单组台账：字段与现行《单据登记表》一致，默认按波次登记顺序。"""
     try:
         size = int(size or 100)
@@ -2449,7 +2464,8 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
             sort, page, size, offset,
         )
 
-    gsql, gp = groups_sql(conn, biz_date, user_id, include_excluded=True)
+    gsql, gp = groups_sql(conn, biz_date, user_id, include_excluded=True,
+                          warehouse_code=warehouse_code)
     # 表格筛选与 KPI 筛选分开：KPI 始终按「已登记口径」统计，不受 included 视图筛选影响。
     filter_conds, filter_params = [], []
     wave_cond, wave_params = _wave_filter(wave, "g.wave_no")
@@ -2715,13 +2731,34 @@ def trend(conn, days=30):
     }
 
 
-def rebuild_snapshots(conn):
-    """为所有已登记业务日刷新每日快照。"""
+REBUILD_WINDOW_DAYS = 45
+
+
+def _settled_snapshot_dates(conn):
+    """已日结（finalized）的业务日：原始行可能已冷归档清理，快照不得再重算。"""
+    try:
+        rows = conn.execute(
+            "SELECT DISTINCT biz_date FROM settle_state WHERE status='finalized'"
+        ).fetchall()
+    except Exception:  # noqa: BLE001 - 结算表尚未建立（M4）时全部视为未日结
+        return set()
+    return {r["biz_date"] for r in rows if r["biz_date"]}
+
+
+def rebuild_snapshots(conn, window_days=None):
+    """只刷新热窗口内、尚未日结的业务日快照（M2：避免 DELETE 旧原始行后被重算成 0/残值）。"""
+    try:
+        days = int(window_days or REBUILD_WINDOW_DAYS)
+    except (TypeError, ValueError):
+        days = REBUILD_WINDOW_DAYS
+    cutoff = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
+    settled = _settled_snapshot_dates(conn)
     dates = [
         r["biz_date"]
         for r in conn.execute(
             "SELECT DISTINCT biz_date FROM wave_registry WHERE deleted_at IS NULL ORDER BY biz_date"
         )
+        if r["biz_date"] and r["biz_date"] >= cutoff and r["biz_date"] not in settled
     ]
     for biz_date in dates:
         k = kpi(conn, biz_date, None, True)

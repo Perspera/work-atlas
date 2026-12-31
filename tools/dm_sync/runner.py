@@ -262,6 +262,23 @@ def _fetch_stable_raw(client, query, warehouse, manifest, window_start, window_e
     return _fetch_chunk(client, query, warehouse, manifest, start, end)
 
 
+def _fetch_snapshot_raw(client, query, warehouse, manifest, window_start, window_end):
+    """snapshot_only：单次逻辑查询取整仓当前状态，再在客户端内按固定排序分页。
+
+    query_direct 在 max_rows > 5000 时会用 ORDER BY + OFFSET/FETCH 顺序翻页；
+    SQL 自带稳定排序，避免把“当前状态”查询当时间序列切片重复抓取。
+    """
+    sql = render_sql(manifest, query["sql_template"], warehouse, window_start, window_end)
+    raw = client.query_direct(sql, manifest["ds_id"], manifest["max_rows"],
+                              timeout=manifest["timeout_seconds"])
+    if not isinstance(raw, list):
+        raise RunnerError("DataDrive 返回的行集不是列表")
+    if len(raw) > manifest["max_rows"]:
+        raise RunnerError("DataDrive 返回 %s 行，超过 manifest.max_rows=%s"
+                          % (len(raw), manifest["max_rows"]))
+    return raw, False
+
+
 def _merge_slice_rows(rows, key_fields, mode):
     """合并分片产生的跨片重复键；默认拒绝，只有显式声明 last 才后读覆盖。"""
     if mode != "last":
@@ -289,13 +306,21 @@ def fetch_rows(query, warehouse, window_start, window_end, client_factory=None,
     def attempt():
         client = factory(manifest["timeout_seconds"])
         client.initialize()
-        raw_rows, sliced = _fetch_stable_raw(
-            client, query, warehouse, manifest, window_start, window_end,
-        )
+        if manifest["mode"] == "snapshot_only":
+            raw_rows, sliced = _fetch_snapshot_raw(
+                client, query, warehouse, manifest, window_start, window_end,
+            )
+        else:
+            raw_rows, sliced = _fetch_stable_raw(
+                client, query, warehouse, manifest, window_start, window_end,
+            )
         rows = normalize_rows(raw_rows, manifest)
+        # snapshot_only 也可能返回同键多行：箱号被重复装载、或源端重复行。
+        # 只有 manifest 显式声明 last 时才按 SQL 排序保留最后一行，否则仍拒绝。
         rows, merged = _merge_slice_rows(
             rows, manifest["key_fields"],
-            manifest.get("slice_dedupe", "reject") if sliced else "reject",
+            manifest.get("slice_dedupe", "reject")
+            if (sliced or manifest["mode"] == "snapshot_only") else "reject",
         )
         stats = duplicate_stats(rows, manifest["key_fields"])
         if reject_duplicate_keys and stats["duplicate_key_groups"]:
@@ -449,6 +474,7 @@ def run_task(query, warehouse, window_start, window_end, chunk_size, run_id_salt
         return result
 
     # staging（首次创建或同 run_id 重试恢复）：逐片上传；服务端按分片哈希幂等。
+    finalize_attempted = False
     try:
         for index in range(total_chunks):
             row_start = index * chunk_size
@@ -461,6 +487,7 @@ def run_task(query, warehouse, window_start, window_end, chunk_size, run_id_salt
                 lambda payload=chunk_payload: cloud.add_chunk(run_id, payload),
                 cloud_policy, cloud_breaker,
             )
+        finalize_attempted = True
         finalized = call_with_retry(
             lambda: cloud.finalize(run_id, {
                 "row_count": len(rows),
@@ -470,6 +497,17 @@ def run_task(query, warehouse, window_start, window_end, chunk_size, run_id_salt
             cloud_policy, cloud_breaker,
         )
     except Exception as exc:  # noqa: BLE001
+        # finalize 超时/断连时服务端可能已经提交成功（只是响应没回来）。
+        # 落账端点只接受 committed 批次：探测性 apply 成功即证明已提交，
+        # 避免把已提交批次误记为失败并遗留 committed 批次无人落账。
+        if finalize_attempted and apply:
+            recovered = _recover_after_finalize_error(
+                cloud, run_id,
+                dict(base, status="committed", stored_rows=len(rows)),
+                logger, started,
+            )
+            if recovered is not None:
+                return recovered
         message = "云端分片写入/提交失败：" + _short_error(exc)
         _best_effort_failure(cloud, cloud_policy, cloud_breaker, query_code, wh_code,
                              run_id, message, logger)
@@ -490,6 +528,39 @@ def run_task(query, warehouse, window_start, window_end, chunk_size, run_id_salt
               run_id=run_id, rows=result.get("stored_rows"), chunks=total_chunks)
     if apply:
         return _apply_committed(cloud, run_id, result, cloud_policy, cloud_breaker, logger, started)
+    return result
+
+
+def _recover_after_finalize_error(cloud, run_id, context, logger, started):
+    """finalize 客户端拿到异常后，探测性地直接 apply 该批次。
+
+    只在云端确认批次已 committed 并成功落账（status=applied）时返回结果；
+    未提交、已被别处落账之外的其他失败一律返回 None，由调用方保留原始
+    finalize 失败结果。这里不捕获 KeyboardInterrupt/SystemExit。
+    """
+    query_code = context.get("query_code")
+    wh_code = context.get("warehouse_code")
+    try:
+        applied = cloud.apply_batch(run_id)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(applied, dict) or applied.get("status") != "applied":
+        return None
+    counts = applied.get("counts") or {}
+    result = dict(
+        context, status="applied",
+        duplicate_apply=bool(applied.get("duplicate")),
+        applied_at=applied.get("applied_at"),
+        applied_by=applied.get("applied_by"),
+        apply_counts=counts,
+        ledger_apply=applied,
+        finalize_recovered=True,
+        duration_ms=int((time.monotonic() - started) * 1000),
+    )
+    log_event(logger, logging.WARNING, "task.applied_recovered",
+              query=query_code, warehouse=wh_code, run_id=run_id,
+              duplicate=result["duplicate_apply"],
+              inserted=counts.get("inserted"), updated=counts.get("updated"))
     return result
 
 
@@ -570,6 +641,10 @@ def run_sync(queries_dir=None, warehouses_file=None, query_codes=None, warehouse
         else:
             all_warehouses = validate_warehouses(warehouse_definitions)
         queries = select_queries(all_queries, query_codes)
+        if query_codes is None:
+            # 手工 run_sync 默认只跑时间窗增量查询（发运/收货）；整仓快照
+            # 由调度器的 SNAPSHOT_TASKS 到点触发，或在显式指定 query_codes 时执行。
+            queries = [q for q in queries if q["manifest"].get("mode") != "snapshot_only"]
         warehouses = select_warehouses(all_warehouses, warehouse_codes)
     except RegistryError as exc:
         raise RunnerError(str(exc)) from None

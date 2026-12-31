@@ -243,8 +243,10 @@ class DmSyncMixin:
             # 已打开的页面（含侧栏“出库数据更新”时间）会立即重取最新数据。
             # 重复 apply 没有新写入，不重复广播。
             if not result.get("duplicate"):
-                db.bump_version(self.conn)
-                HUB.broadcast(db.get_version(self.conn))
+                wh_code = result.get("warehouse_code") or ""
+                scope = db.warehouse_scope(wh_code) if wh_code else "global"
+                db.bump_version(self.conn, [scope] if wh_code else None)
+                HUB.broadcast(db.get_version(self.conn), scope)
             counts = result.get("counts") or {}
             self._dm_audit(
                 ctx, "dm_sync.batch.apply", result.get("run_id"),

@@ -16,6 +16,19 @@ export interface SchedulerConfig {
   };
   workers: number;
   schedule_utc_offset: string;
+  /** v2（多仓）字段；v1 配置不存在。 */
+  phase_count?: number;
+  warehouses?: SchedulerWarehouseConfig[];
+}
+
+export interface SchedulerWarehouseConfig {
+  code: string;
+  enabled: boolean;
+  phase: number;
+  active_start: string;
+  active_end: string;
+  ship: { interval_min: number; window_days: number };
+  receipt: { interval_min: number; offset_ticks: number; window_days: number };
 }
 
 export interface SchedulerEnvelope {
@@ -70,6 +83,8 @@ function fingerprint(config: SchedulerConfig): string {
     config.rolling_days.receipt_putaway,
     config.workers,
     config.schedule_utc_offset,
+    config.version === 2 ? (config.warehouses || []) : null,
+    config.version === 2 ? config.phase_count : null,
   ]);
 }
 
@@ -86,6 +101,7 @@ export interface DmSyncStateRow {
 
 function nextRunText(config: SchedulerConfig, serverNow: string): string {
   if (!config.enabled) return "未启用";
+  if (config.version === 2) return "各仓按自己的时段/间隔执行（相位错峰，每 5 分钟检查一次）";
   if (!config.warehouse) return "未选择仓库";
   const base = Date.parse(serverNow.replace(" ", "T") + "+08:00");
   if (Number.isNaN(base)) return "每 5 分钟由下载机拉取";
@@ -139,6 +155,9 @@ export function DmSchedulerCard({
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const options = warehouses.filter((item) => item.enabled || item.code === config.warehouse);
+  const isV2 = config.version === 2;
+  const v2Rows = config.warehouses || [];
+  const enabledWarehouses = warehouses.filter((item) => item.enabled);
   const shipMax = queries.find((item) => item.code === "ship_tracking")?.max_window_days ?? 10;
   const recvMax = queries.find((item) => item.code === "receipt_putaway")?.max_window_days ?? 10;
   const savedConfig = envelope.config ?? initialConfig(envelope, warehouses);
@@ -152,6 +171,68 @@ export function DmSchedulerCard({
     setError("");
     setConfig((prev) => ({ ...prev, [key]: value }));
   };
+  const updateRow = (code: string, patch: Partial<SchedulerWarehouseConfig>) => {
+    set("warehouses", v2Rows.map((row) => (row.code === code ? { ...row, ...patch } : row)));
+  };
+  const toggleRow = (code: string, checked: boolean) => {
+    if (!checked) {
+      set("warehouses", v2Rows.filter((row) => row.code !== code));
+      return;
+    }
+    if (v2Rows.some((row) => row.code === code)) return;
+    const phases = Math.max(1, config.phase_count || 8);
+    set("warehouses", [...v2Rows, {
+      code, enabled: true, phase: v2Rows.length % phases, active_start: "08:05", active_end: "20:55",
+      ship: { interval_min: 5, window_days: 3 },
+      receipt: { interval_min: 20, offset_ticks: 1, window_days: 5 },
+    }]);
+  };
+  const switchToV2 = () => {
+    if (!config.warehouse) {
+      toast("请先选择启用中的仓库，再切换多仓配置", "err");
+      return;
+    }
+    setError("");
+    setConfig((prev) => ({
+      ...prev, version: 2, phase_count: 8,
+      warehouses: [{
+        code: prev.warehouse, enabled: true, phase: 0,
+        active_start: prev.active_start || "08:05", active_end: prev.active_end || "20:55",
+        ship: { interval_min: 5, window_days: prev.rolling_days?.ship_tracking ?? 3 },
+        receipt: { interval_min: 20, offset_ticks: 1, window_days: prev.rolling_days?.receipt_putaway ?? 5 },
+      }],
+    }));
+  };
+  const switchToV1 = () => {
+    const first = v2Rows[0];
+    if (!first) {
+      toast("请至少勾选一个参与调度的仓库", "err");
+      return;
+    }
+    setError("");
+    setConfig((prev) => {
+      const { warehouses: _w, phase_count: _p, ...rest } = prev;
+      return {
+        ...rest, version: 1, warehouse: first.code,
+        active_start: first.active_start, active_end: first.active_end,
+        rolling_days: { ship_tracking: first.ship.window_days, receipt_putaway: first.receipt.window_days },
+      };
+    });
+  };
+  const bulkSetShip = (minutes: number) => {
+    set("warehouses", v2Rows.map((row) => ({ ...row, ship: { ...row.ship, interval_min: minutes } })));
+  };
+  const bulkSetReceipt = (minutes: number) => {
+    const maxOffset = Math.max(0, minutes / 5 - 1);
+    set("warehouses", v2Rows.map((row) => ({
+      ...row,
+      receipt: {
+        ...row.receipt,
+        interval_min: minutes,
+        offset_ticks: Math.min(row.receipt.offset_ticks, maxOffset),
+      },
+    })));
+  };
   const resetDraft = () => {
     setConfig(envelope.config ?? initialConfig(envelope, warehouses));
     setBaseRevision(envelope.revision);
@@ -159,7 +240,9 @@ export function DmSchedulerCard({
     setConflict(false);
   };
   const selectedStates = dmState
-    .filter((item) => !config.warehouse || item.warehouse_code === config.warehouse)
+    .filter((item) => (isV2
+      ? v2Rows.some((row) => row.code === item.warehouse_code)
+      : (!config.warehouse || item.warehouse_code === config.warehouse)))
     .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
   const latestAttempt = selectedStates.map((item) => item.last_attempt_at).filter(Boolean).sort().pop() || "";
   const latestSuccess = selectedStates.map((item) => item.last_success_at).filter(Boolean).sort().pop() || "";
@@ -242,6 +325,7 @@ export function DmSchedulerCard({
           </div>
         </div>
       )}
+      {!isV2 && (
       <div className="form-grid">
         <label>总开关
           <select
@@ -327,8 +411,150 @@ export function DmSchedulerCard({
           />
         </label>
       </div>
+      )}
+      {!isV2 && (
+        <div style={{ marginTop: 8 }}>
+          <button className="btn btn-sm" disabled={saving} onClick={switchToV2}>开启多仓调度（v2）</button>
+        </div>
+      )}
+      {isV2 && (
+        <div>
+          <div className="form-grid">
+            <label>调度总开关
+              <select className="select" value={config.enabled ? "1" : "0"}
+                onChange={(event) => set("enabled", event.target.value === "1")}>
+                <option value="0">停用</option>
+                <option value="1">启用</option>
+              </select>
+            </label>
+            <label>运行时段时区
+              <select className="select" value={config.schedule_utc_offset}
+                onChange={(event) => set("schedule_utc_offset", event.target.value)}>
+                <option value="+09:00">+09:00（日本 JST）</option>
+                <option value="+08:00">+08:00（中国 CST）</option>
+              </select>
+            </label>
+            <label>同步并发
+              <select className="select" value={String(config.workers)}
+                onChange={(event) => set("workers", Number(event.target.value))}>
+                {[1, 2, 3, 4].map((value) => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+            <label>相位数量（错峰分组）
+              <select className="select" value={String(config.phase_count || 8)}
+                onChange={(event) => set("phase_count", Number(event.target.value))}>
+                {[1, 2, 4, 8, 16].map((value) => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="small muted" style={{ marginTop: 10 }}>
+            多仓调度：每 5 分钟检查一次，各仓按自己的时段/间隔执行；相位决定错峰先后（相位号越小越先跑），同一相位先发运后入库。
+            至少勾选一个仓库；保存前请确认各仓已启用且已绑定分公司。
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 }}>
+            <span className="small muted">批量设置发运间隔（对当前参与的 {v2Rows.length} 个仓）：</span>
+            {[5, 10, 15].map((minutes) => (
+              <button key={minutes} className="btn btn-sm" disabled={saving || v2Rows.length === 0}
+                onClick={() => bulkSetShip(minutes)}>
+                {minutes} 分钟
+              </button>
+            ))}
+            <span className="small muted" style={{ marginLeft: 8 }}>批量设置入库间隔：</span>
+            <button className="btn btn-sm" disabled={saving || v2Rows.length === 0}
+              onClick={() => bulkSetReceipt(20)}>
+              20 分钟
+            </button>
+          </div>
+          <div style={{ overflowX: "auto", marginTop: 8 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead>
+                <tr>
+                  {["参与", "仓库", "相位", "时段开始", "时段结束", "发运间隔(分)", "发运窗口(天)", "入库间隔(分)", "入库错位", "入库窗口(天)"].map((title) => (
+                    <th key={title} style={{ textAlign: "left", padding: "4px 6px", borderBottom: "1px solid var(--rule)", whiteSpace: "nowrap" }}>{title}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {enabledWarehouses.map((wh) => {
+                  const row = v2Rows.find((item) => item.code === wh.code);
+                  return (
+                    <tr key={wh.code}>
+                      <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                        <input type="checkbox" checked={Boolean(row)} disabled={saving}
+                          onChange={(event) => toggleRow(wh.code, event.target.checked)} />
+                      </td>
+                      <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)", whiteSpace: "nowrap" }}>
+                        {wh.code}<div className="small muted">{wh.name}</div>
+                      </td>
+                      {row ? (
+                        <>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <select className="select" style={{ width: 64 }} value={String(row.phase)}
+                              onChange={(event) => updateRow(wh.code, { phase: Number(event.target.value) })}>
+                              {Array.from({ length: Math.max(1, config.phase_count || 8) }, (_, i) => i).map((value) => (
+                                <option key={value} value={value}>{value}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <input className="input" style={{ width: 104 }} type="time" value={row.active_start}
+                              onChange={(event) => updateRow(wh.code, { active_start: event.target.value })} />
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <input className="input" style={{ width: 104 }} type="time" value={row.active_end}
+                              onChange={(event) => updateRow(wh.code, { active_end: event.target.value })} />
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <select className="select" style={{ width: 72 }} value={String(row.ship.interval_min)}
+                              onChange={(event) => updateRow(wh.code, { ship: { ...row.ship, interval_min: Number(event.target.value) } })}>
+                              {[5, 10, 15, 20, 30, 60].map((value) => <option key={value} value={value}>{value}</option>)}
+                            </select>
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <input className="input" style={{ width: 64 }} type="number" min={1} max={shipMax} value={row.ship.window_days}
+                              onChange={(event) => updateRow(wh.code, { ship: { ...row.ship, window_days: Number(event.target.value) } })} />
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <select className="select" style={{ width: 72 }} value={String(row.receipt.interval_min)}
+                              onChange={(event) => {
+                                const next = Number(event.target.value);
+                                const maxOffset = Math.max(0, next / 5 - 1);
+                                updateRow(wh.code, { receipt: { ...row.receipt, interval_min: next, offset_ticks: Math.min(row.receipt.offset_ticks, maxOffset) } });
+                              }}>
+                              {[5, 10, 15, 20, 30, 60].map((value) => <option key={value} value={value}>{value}</option>)}
+                            </select>
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <select className="select" style={{ width: 72 }} value={String(row.receipt.offset_ticks)}
+                              onChange={(event) => updateRow(wh.code, { receipt: { ...row.receipt, offset_ticks: Number(event.target.value) } })}>
+                              {Array.from({ length: Math.max(1, row.receipt.interval_min / 5) }, (_, i) => i).map((value) => (
+                                <option key={value} value={value}>{value}</option>
+                              ))}
+                            </select>
+                          </td>
+                          <td style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>
+                            <input className="input" style={{ width: 64 }} type="number" min={1} max={recvMax} value={row.receipt.window_days}
+                              onChange={(event) => updateRow(wh.code, { receipt: { ...row.receipt, window_days: Number(event.target.value) } })} />
+                          </td>
+                        </>
+                      ) : (
+                        <td colSpan={8} className="small muted" style={{ padding: "4px 6px", borderBottom: "1px solid var(--rule)" }}>未参与调度</td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ marginTop: 8 }}>
+            <button className="btn btn-sm" disabled={saving} onClick={switchToV1}>改回单仓配置</button>
+          </div>
+        </div>
+      )}
       <div className="small muted" style={{ marginTop: 10 }}>
-        运行时段含起止时刻；滚动窗口上限：发运跟踪 {shipMax} 天、收货上架 {recvMax} 天（由查询注册表约束）。修改仓库需先启用该仓库。
+        {isV2
+          ? `多仓调度：每个仓有自己的时段与间隔，相位决定错峰先后；保存前请确认各仓已启用并绑定分公司。滚动窗口上限：发运跟踪 ${shipMax} 天、收货上架 ${recvMax} 天。`
+          : `运行时段含起止时刻；滚动窗口上限：发运跟踪 ${shipMax} 天、收货上架 ${recvMax} 天（由查询注册表约束）。修改仓库需先启用该仓库。`}
       </div>
       <div className="small muted" style={{ marginTop: 6 }}>
         {envelope.configured
@@ -346,7 +572,9 @@ export function DmSchedulerCard({
         className="small"
       >
         <b>同步状态</b>
-        <span className="muted">（{config.warehouse || "未选择仓库"}）</span>
+        <span className="muted">（{isV2
+          ? (v2Rows.length > 0 ? `多仓：${v2Rows.map((row) => row.code).join("、")}` : "未选择仓库")
+          : (config.warehouse || "未选择仓库")}）</span>
         {" · "}上次运行：{latestAttempt || "暂无记录"}
         {" · "}上次成功：{latestSuccess || "—"}
         {" · "}下次触发约：{nextRunText(config, serverNow)}

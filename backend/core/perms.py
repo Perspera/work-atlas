@@ -20,6 +20,7 @@ PERMISSIONS = [
     ("page.screen", "页面", "大屏模式", "打开大屏轮播页面"),
     ("page.sources", "页面", "数据源", "查看数据源与导入状态"),
     ("page.outbound", "页面", "出库归档", "查看出库流程节点时间归档"),
+    ("page.inbound", "页面", "入库总览", "查看入库总览（收货/上架/人效）"),
     ("page.dashboard", "页面", "自定义看板", "查看/进入自定义看板"),
     ("page.users", "页面", "用户与权限", "用户、组、权限管理页"),
     ("page.audit", "页面", "审计日志", "查看操作审计"),
@@ -67,6 +68,7 @@ PERMISSIONS = [
     ("action.users.manage", "动作", "管理用户与权限", "建用户/组、分配权限"),
     ("action.users.resetpwd", "动作", "重置他人密码", "给用户重置为临时密码"),
     ("action.audit.view", "动作", "查看审计日志", "查询操作记录"),
+    ("action.settle.reopen", "动作", "重开已定稿仓日", "重开已定稿的结算仓日，必须填写原因并留审计"),
 
     # 字段与数据
     ("field.amount", "字段", "查看金额", "金额（元/万元）相关指标"),
@@ -85,6 +87,7 @@ PRESETS = {
         "action.users.manage",
         "action.users.resetpwd",
         "action.audit.view",
+        "action.settle.reopen",
         "action.dashboard.publish",
         "action.dealers.manage",
         "action.alerts.manage",
@@ -101,6 +104,7 @@ PRESETS = {
         "page.screen",
         "page.waves",
         "page.orders",
+        "page.inbound",
         "page.battery",
         "page.dashboard",
         "widget.kpi",

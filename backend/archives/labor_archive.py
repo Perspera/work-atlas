@@ -20,7 +20,8 @@ def snapshot(conn, biz_date, user=None, force=False):
         return {"ok": False, "reason": "exists", "count": existing}
     rows = collect(conn, biz_date)
     rows = [r for r in rows if (r["rows"] or 0) > 0]
-    if not rows and not existing:
+    # 不允许空结果覆盖已有存档
+    if not rows:
         return {"ok": False, "reason": "empty", "count": 0}
 
     now = db.now_str()

@@ -102,11 +102,19 @@ def save_config(conn, body, user, client_ip=""):
         )
     except local_scheduler.SchedulerError as exc:
         raise SchedulerConfigError(str(exc))
-    target = warehouses.get(cfg["warehouse"])
-    if target is None:
-        raise SchedulerConfigError("所选仓库不存在")
-    if not target.get("enabled"):
-        raise SchedulerConfigError("所选仓库已停用，不能作为定时同步仓库")
+    if cfg.get("version") == 2:
+        for item in cfg["warehouses"]:
+            target = warehouses.get(item["code"])
+            if target is None:
+                raise SchedulerConfigError("所选仓库不存在：%s" % item["code"])
+            if item.get("enabled") and not target.get("enabled"):
+                raise SchedulerConfigError("所选仓库已停用，不能作为定时同步仓库：%s" % item["code"])
+    else:
+        target = warehouses.get(cfg["warehouse"])
+        if target is None:
+            raise SchedulerConfigError("所选仓库不存在")
+        if not target.get("enabled"):
+            raise SchedulerConfigError("所选仓库已停用，不能作为定时同步仓库")
 
     if "executor" in body:
         raw_executor = body.get("executor")
@@ -174,35 +182,47 @@ def runtime_config(conn):
         )
     except local_scheduler.SchedulerError as exc:
         raise SchedulerConfigError("DM 定时同步配置非法：%s" % exc, 409)
-    target = warehouses.get(cfg["warehouse"])
-    if target is None:
-        raise SchedulerConfigError("DM 定时同步所选仓库不存在", 409)
-    if not target.get("enabled"):
-        raise SchedulerConfigError("DM 定时同步所选仓库已停用", 409)
-    spec = {
-        "code": target["code"],
-        "name": target["name"],
-        "schema": target["schema_name"],
-        "ds_id": target["ds_id"],
-    }
+    def _spec(target):
+        spec = {
+            "code": target["code"],
+            "name": target["name"],
+            "schema": target["schema_name"],
+            "ds_id": target["ds_id"],
+            "enabled": bool(target.get("enabled")),
+        }
+        try:
+            windows = json.loads(target.get("default_window_days") or "{}")
+        except (TypeError, ValueError):
+            windows = {}
+        if isinstance(windows, dict) and windows:
+            spec["default_window_days"] = windows
+        return spec
+
+    codes = ([item["code"] for item in cfg["warehouses"]]
+             if cfg.get("version") == 2 else [cfg["warehouse"]])
+    specs = []
+    for code in codes:
+        target = warehouses.get(code)
+        if target is None:
+            raise SchedulerConfigError("DM 定时同步所选仓库不存在：%s" % code, 409)
+        if not target.get("enabled"):
+            raise SchedulerConfigError("DM 定时同步所选仓库已停用：%s" % code, 409)
+        specs.append(_spec(target))
     try:
-        windows = json.loads(target.get("default_window_days") or "{}")
-    except (TypeError, ValueError):
-        windows = {}
-    if isinstance(windows, dict) and windows:
-        spec["default_window_days"] = windows
-    try:
-        warehouse = registry.validate_warehouses([spec])[0]
+        validated = registry.validate_warehouses(specs)
     except registry.RegistryError as exc:
         raise SchedulerConfigError("DM 定时同步仓库定义非法：%s" % exc, 409)
-    return {
+    payload = {
         "revision": current["revision"],
         "updated_at": current["updated_at"],
         "updated_by": current["updated_by"],
         "config": cfg,
         "executor": current["executor"],
-        "warehouse": warehouse,
+        "warehouse": validated[0],
     }
+    if cfg.get("version") == 2:
+        payload["warehouses"] = validated
+    return payload
 
 
 def references_warehouse(conn, code):
@@ -212,6 +232,10 @@ def references_warehouse(conn, code):
         return False
     try:
         doc = json.loads(raw)
-        return str((doc.get("config") or {}).get("warehouse") or "") == str(code)
+        cfg = doc.get("config") or {}
+        if cfg.get("version") == 2:
+            return any(str(item.get("code") or "") == str(code)
+                       for item in (cfg.get("warehouses") or []) if isinstance(item, dict))
+        return str(cfg.get("warehouse") or "") == str(code)
     except (TypeError, ValueError, AttributeError):
         return True

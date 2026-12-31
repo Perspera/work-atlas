@@ -19,18 +19,22 @@ from api.runtime import CONFIG, HUB, ApiError, log_line
 import time
 
 # shell 元信息（版本/日期/站点标题/区域名…）每次导航都拉一遍，且要跑十几条
-# 小查询。按「库版本 + 业务日 + 用户权限 + 仓库范围」缓存 10 秒：数据一变版本就变，
-# 跨零点时业务日变化也会自然失效。
+# 小查询。按「业务日 + 用户权限 + 仓库范围」缓存 30 秒：真实版本号每次仍从库里
+# 现取并覆盖返回，versions 也在缓存外现算；不再因后台落账推进全局版本就整体失效。
 _META_CACHE = {}  # type: dict
 # 元信息里的重查询部分（biz_dates / data_range 全表扫、outbound_updated_at 取
-# MAX(updated_at)、归档日期、区域名）按「库版本 + 业务日 + 仓库范围」另行缓存 30 秒，
+# MAX(updated_at)、归档日期、区域名）按「业务日 + 仓库范围」另行缓存 30 秒，
 # 同一分公司/总部的多个账号共享同一份，避免每个页面加载都重算。
 _META_DATA_CACHE = {}  # type: dict
 _META_DATA_TTL = 30.0
+_META_TTL = 30.0
 
 
 def _meta_scope_key(conn, user, perms_set):
     """元信息缓存用的仓库范围键：总部=("hq",)，普通账号=("branch", 可见仓编码元组)。"""
+    selected = str((user or {}).get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
+    if selected:
+        return ("warehouse", selected)
     if "action.users.manage" in perms_set:
         return ("hq",)
     try:
@@ -44,8 +48,9 @@ def _ship_applied_at(conn, scope_key):
     """最近一次发运批次落账时间（apply 时写 meta；无变化批次也推进），按仓库范围取最大。"""
     if scope_key[0] == "hq":
         return db.get_meta(conn, "ship_applied_at", "") or ""
+    codes = (scope_key[1],) if scope_key[0] == "warehouse" else scope_key[1]
     best = ""
-    for code in scope_key[1]:
+    for code in codes:
         value = db.get_meta(conn, "ship_applied_at:" + code, "") or ""
         if value > best:
             best = value
@@ -53,8 +58,8 @@ def _ship_applied_at(conn, scope_key):
 
 
 def _meta_data(conn, version, today, scope_key):
-    """按「库版本 + 业务日 + 仓库范围」缓存的元信息重查询部分。"""
-    key = (version, today, scope_key)
+    """按「业务日 + 仓库范围」缓存的元信息重查询部分（版本在响应层覆盖）。"""
+    key = (today, scope_key)
     cached = _META_DATA_CACHE.get(key)
     if cached and time.monotonic() - cached[0] < _META_DATA_TTL:
         return cached[1]
@@ -89,11 +94,35 @@ class CoreMixin:
         version = db.get_version(self.conn)
         today = db.today_str()
         scope_key = _meta_scope_key(self.conn, self.user, self.perms)
-        key = (version, today, tuple(sorted(self.perms)), scope_key)
+        key = (today, tuple(sorted(self.perms)), scope_key)
         cached = _META_CACHE.get(key)
-        if cached and time.monotonic() - cached[0] < 10:
+        if cached and time.monotonic() - cached[0] < _META_TTL:
             return self.json_out(cached[1])
         payload = dict(_meta_data(self.conn, version, today, scope_key))
+        payload["version"] = version
+        try:
+            if scope_key[0] == "hq":
+                codes = [row["code"] for row in warehouses.list_warehouses(self.conn)]
+            elif scope_key[0] == "warehouse":
+                # 选项仍要给出当前账号可见的全部启用仓，只是数据已收窄到所选仓。
+                base_user = {k: v for k, v in self.user.items() if k != "selected_warehouse"}
+                codes = warehouses.effective_warehouse_codes(self.conn, base_user)
+            else:
+                codes = list(scope_key[1])
+            payload["versions"] = db.warehouse_versions(self.conn, codes)
+        except Exception:  # noqa: BLE001 - 元信息不因版本表缺失而失败
+            payload["versions"] = {}
+        try:
+            # 前端"按仓库切换"的选项来源：只返回当前账号可见的仓（总部=全部；普通账号=所属分公司启用仓）
+            visible = set(codes)
+            payload["warehouses"] = [
+                {"code": item["code"], "name": item.get("name") or item["code"],
+                 "enabled": bool(item.get("enabled"))}
+                for item in warehouses.list_warehouses(self.conn)
+                if item["code"] in visible
+            ]
+        except Exception:  # noqa: BLE001 - 元信息不因仓库表缺失而失败
+            payload["warehouses"] = []
         payload.update({
             "site_title": CONFIG.get("site_title"),
             "cutoff": CONFIG.get("cutoff_time", "16:00"),

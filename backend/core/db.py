@@ -29,6 +29,13 @@ CREATE TABLE IF NOT EXISTS meta (
   value TEXT
 );
 
+-- 数据版本：global 兼容旧的 data_version；warehouse:CODE 只在该仓落账时 +1（M2）
+CREATE TABLE IF NOT EXISTS data_versions (
+  scope_key TEXT PRIMARY KEY,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT
+);
+
 -- 数据源文件台账
 -- 出库流程节点时间跟踪文件：单条逻辑归档，扫描变更时覆盖
 CREATE TABLE IF NOT EXISTS outbound_archive (
@@ -561,7 +568,11 @@ CREATE TABLE IF NOT EXISTS inbound_lines (
   erp_resp TEXT,                     -- erp响应信息
   erp_dt TEXT,                       -- 回传erp时间
   ship_no TEXT,                      -- 发运单号
-  invoice_no TEXT                    -- 发票号
+  invoice_no TEXT,                   -- 发票号
+  ext_no TEXT,                       -- 外部单号（DM 收货上架：ASN.EXTERNASNNO）
+  zone_code TEXT,                    -- 推荐库位所属库区编码（LOC×ZONE 权威映射）
+  zone_name TEXT,                    -- 推荐库位所属库区名称
+  updated_at TEXT                    -- M2：DM 落账实际写入时间（无变化行不刷新）
 );
 CREATE INDEX IF NOT EXISTS ix_inbound_recv ON inbound_lines(recv_date);
 CREATE INDEX IF NOT EXISTS ix_inbound_put ON inbound_lines(put_date);
@@ -773,6 +784,160 @@ CREATE TABLE IF NOT EXISTS wh_warehouse (
 );
 CREATE INDEX IF NOT EXISTS ix_wh_warehouse_branch ON wh_warehouse(branch_id);
 
+-- ===== M4：冷归档账本（原始行 jsonl.gz 导出 → 手工盘外确认 → 由结算门禁决定能否清理） =====
+CREATE TABLE IF NOT EXISTS cold_archive_manifest (
+  archive_id TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL,
+  table_name TEXT NOT NULL,
+  month TEXT NOT NULL,
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  file_name TEXT NOT NULL,
+  file_path TEXT NOT NULL,
+  row_count INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  sha256 TEXT NOT NULL,
+  schema_version INTEGER NOT NULL DEFAULT 1,
+  columns_json TEXT NOT NULL,
+  per_date_json TEXT NOT NULL,
+  numeric_sums_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  retention_until TEXT,
+  offsite_ack_at TEXT,
+  offsite_ack_by TEXT,
+  offsite_copied_to TEXT,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_cold_archive_wh ON cold_archive_manifest(warehouse_code, table_name, month);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_cold_archive_active
+  ON cold_archive_manifest(warehouse_code, table_name, month) WHERE deleted_at IS NULL;
+
+-- M5：按仓清理策略（默认关闭；只有显式启用且满足结算/盘外确认门禁的日期才可清理）
+CREATE TABLE IF NOT EXISTS cold_archive_policy (
+  warehouse_code TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  replay_floor_ship INTEGER NOT NULL DEFAULT 14,
+  replay_floor_inbound INTEGER NOT NULL DEFAULT 21,
+  terminal_tail_ship INTEGER NOT NULL DEFAULT 7,
+  terminal_tail_inbound INTEGER NOT NULL DEFAULT 10,
+  min_settled_age_ship INTEGER NOT NULL DEFAULT 3,
+  min_settled_age_inbound INTEGER NOT NULL DEFAULT 5,
+  require_final INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT,
+  updated_by TEXT
+);
+
+-- ===== M4：结算账本（每次结算一行 settle_run；每仓每日当前状态 settle_state） =====
+-- 说明：本阶段只建账本与状态机（begin/finish/finalize/reopen）；各 fact_* 日结 builder 由后续阶段接入。
+CREATE TABLE IF NOT EXISTS settle_run (
+  run_id TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  stage TEXT NOT NULL DEFAULT 'fact',
+  status TEXT NOT NULL CHECK (status IN ('running','done','failed','superseded')),
+  trigger TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  source_watermark TEXT,
+  source_counts TEXT,
+  checks TEXT,
+  operator TEXT,
+  note TEXT,
+  UNIQUE (warehouse_code, biz_date, revision)
+);
+CREATE INDEX IF NOT EXISTS ix_settle_run_wh_date ON settle_run(warehouse_code, biz_date, revision);
+CREATE TABLE IF NOT EXISTS settle_state (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  current_revision INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','settled','finalized','reopened')),
+  finalized_at TEXT,
+  finalized_by TEXT,
+  reopen_reason TEXT,
+  reopened_by TEXT,
+  reopened_at TEXT,
+  updated_at TEXT,
+  PRIMARY KEY (warehouse_code, biz_date)
+);
+
+-- ===== M4：收货上架日结事实（provisional revision；finalized 后不再自动重算） =====
+-- 口径对齐 backend/domain/rules.py:inbound_day_stats（按 recv_date / put_date 归日，
+-- 金额 = 数量 × part_master.price，主数据缺失按 0），并补上 16 仓所需的 warehouse_code 过滤。
+-- 发运主指标日结（K01–K16，口径 = rules.kpi 在单仓范围下的返回值；amount 单位元）。
+CREATE TABLE IF NOT EXISTS fact_order_day (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  groups INTEGER NOT NULL DEFAULT 0,
+  lines INTEGER NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0,
+  picked INTEGER NOT NULL DEFAULT 0,
+  checked INTEGER NOT NULL DEFAULT 0,
+  out_lines INTEGER NOT NULL DEFAULT 0,
+  out_rate REAL NOT NULL DEFAULT 0,
+  picked_rate REAL NOT NULL DEFAULT 0,
+  checked_rate REAL NOT NULL DEFAULT 0,
+  ship_groups INTEGER NOT NULL DEFAULT 0,
+  ship_rate REAL NOT NULL DEFAULT 0,
+  waves INTEGER NOT NULL DEFAULT 0,
+  pending_waves INTEGER NOT NULL DEFAULT 0,
+  tms_waves INTEGER NOT NULL DEFAULT 0,
+  tms_rate REAL NOT NULL DEFAULT 0,
+  pending INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'provisional' CHECK (status IN ('provisional','finalized')),
+  source_watermark TEXT,
+  payload TEXT,
+  computed_at TEXT NOT NULL,
+  settled_at TEXT,
+  PRIMARY KEY (warehouse_code, biz_date, revision)
+);
+CREATE INDEX IF NOT EXISTS ix_fact_order_day_date ON fact_order_day(biz_date);
+CREATE TABLE IF NOT EXISTS fact_inbound_day (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  receive_lines INTEGER NOT NULL DEFAULT 0,
+  receive_qty REAL NOT NULL DEFAULT 0,
+  receive_amount REAL NOT NULL DEFAULT 0,
+  putaway_lines INTEGER NOT NULL DEFAULT 0,
+  putaway_qty REAL NOT NULL DEFAULT 0,
+  putaway_amount REAL NOT NULL DEFAULT 0,
+  receive_orders INTEGER NOT NULL DEFAULT 0,
+  putaway_orders INTEGER NOT NULL DEFAULT 0,
+  suppliers INTEGER NOT NULL DEFAULT 0,
+  parts INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'provisional',
+  computed_at TEXT NOT NULL,
+  settled_at TEXT,
+  PRIMARY KEY (warehouse_code, biz_date, revision)
+);
+-- 收货/上架人日：rows/hours_auto/hours_used/amount（工时与现有 labor_summary 口径对齐由 builder 负责）
+CREATE TABLE IF NOT EXISTS fact_inbound_person_day (
+  warehouse_code TEXT NOT NULL,
+  biz_date TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  person TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('receive','putaway')),
+  rows INTEGER NOT NULL DEFAULT 0,
+  hours_auto REAL NOT NULL DEFAULT 0,
+  hours_used REAL NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0,
+  PRIMARY KEY (warehouse_code, biz_date, revision, person, role)
+);
+
+-- 入库总览：在途装载单的人工「预计到货时间」（设计图稿下拉：当日起 4 天 × 上午/下午；无源字段）
+CREATE TABLE IF NOT EXISTS inbound_load_eta (
+  warehouse_code TEXT NOT NULL,
+  load_id TEXT NOT NULL,
+  eta_date TEXT NOT NULL DEFAULT '',
+  eta_half TEXT NOT NULL DEFAULT '',
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (warehouse_code, load_id)
+);
+
 INSERT OR IGNORE INTO meta(key, value) VALUES ('data_version', '1');
 INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
 """
@@ -956,14 +1121,157 @@ def connect(timeout=20):
     return conn
 
 
+# ===== M1：DM 暂存正文独立库 =====
+# 暂存分片（含未压缩正文）与已提交批次的 rows 正文只用于落账/审计重放，放在独立
+# dm_staging.db：主库写入不再被几百 MB 的暂存正文拖慢，备份只带主库，落账后直接删正文。
+# 回退开关：环境变量 DM_STAGING_FILE 显式设为空串时回主库（旧的同库行为）。
+STAGING_SCHEMA = """
+CREATE TABLE IF NOT EXISTS dm_sync_chunks (
+  run_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  row_start INTEGER NOT NULL,
+  row_count INTEGER NOT NULL,
+  rows_sha256 TEXT NOT NULL,
+  rows_json TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS ix_dm_sync_chunks_run_start ON dm_sync_chunks(run_id, row_start);
+
+CREATE TABLE IF NOT EXISTS dm_sync_rows (
+  run_id TEXT NOT NULL,
+  row_index INTEGER NOT NULL,
+  row_json TEXT NOT NULL,
+  PRIMARY KEY (run_id, row_index)
+);
+"""
+
+
+def staging_db_path():
+    """暂存库路径；显式设置 DM_STAGING_FILE='' 表示回退到主库。"""
+    if "DM_STAGING_FILE" in os.environ:
+        value = str(os.environ.get("DM_STAGING_FILE") or "").strip()
+        return value or None
+    return os.path.join(os.path.dirname(os.path.abspath(DB_PATH)), "dm_staging.db")
+
+
+def staging_connect(timeout=20):
+    """当前线程的暂存库连接；路径随 DB_PATH 变化自动重开（测试隔离需要）。"""
+    path = staging_db_path()
+    if path is None:
+        return connect(timeout=timeout)
+    conn = getattr(_local, "staging_conn", None)
+    if conn is not None and getattr(_local, "staging_conn_path", None) == path:
+        return conn
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        _local.staging_conn = None
+        _local.staging_conn_path = None
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    conn = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))
+    try:
+        conn.execute("PRAGMA journal_size_limit=%d" % WAL_SIZE_LIMIT)
+    except sqlite3.Error:
+        pass
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.executescript(STAGING_SCHEMA)
+    _local.staging_conn = conn
+    _local.staging_conn_path = path
+    return conn
+
+
+def close_staging():
+    conn = getattr(_local, "staging_conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _local.staging_conn = None
+    _local.staging_conn_path = None
+
+
+def _migrate_legacy_staging(conn, stage):
+    """一次性把主库里尚未落账的 rows/chunks 搬到暂存库，并删掉主库里的旧暂存正文。
+
+    生产 2026-12-30 M0 清理后这两张表为空，这里是空操作；其他仍有旧数据的库首次
+    启动时自动迁移。已落账批次的残留正文不需要搬（启动清理会直接删掉旧表行）。
+    """
+    if stage is conn:
+        return
+    try:
+        n_rows = conn.execute("SELECT COUNT(*) AS c FROM dm_sync_rows").fetchone()["c"]
+        n_chunks = conn.execute("SELECT COUNT(*) AS c FROM dm_sync_chunks").fetchone()["c"]
+    except sqlite3.Error:
+        return
+    if not n_rows and not n_chunks:
+        return
+    applied = {r["run_id"] for r in conn.execute("SELECT run_id FROM dm_ledger_applies").fetchall()}
+    run_ids = set()
+    for table in ("dm_sync_rows", "dm_sync_chunks"):
+        for r in conn.execute("SELECT DISTINCT run_id FROM " + table).fetchall():
+            if r["run_id"] not in applied:
+                run_ids.add(r["run_id"])
+    for rid in run_ids:
+        rows = conn.execute(
+            "SELECT row_index, row_json FROM dm_sync_rows WHERE run_id=? ORDER BY row_index", (rid,)
+        ).fetchall()
+        if rows:
+            with transaction(stage):
+                stage.executemany(
+                    "INSERT OR IGNORE INTO dm_sync_rows(run_id,row_index,row_json) VALUES(?,?,?)",
+                    [(rid, r["row_index"], r["row_json"]) for r in rows],
+                )
+        chunks = conn.execute(
+            "SELECT chunk_index,row_start,row_count,rows_sha256,rows_json,received_at "
+            "FROM dm_sync_chunks WHERE run_id=?", (rid,)
+        ).fetchall()
+        if chunks:
+            with transaction(stage):
+                stage.executemany(
+                    "INSERT OR IGNORE INTO dm_sync_chunks"
+                    "(run_id,chunk_index,row_start,row_count,rows_sha256,rows_json,received_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    [(rid, c["chunk_index"], c["row_start"], c["row_count"], c["rows_sha256"],
+                      c["rows_json"], c["received_at"]) for c in chunks],
+                )
+    with transaction(conn):
+        conn.execute("DELETE FROM dm_sync_rows")
+        conn.execute("DELETE FROM dm_sync_chunks")
+    _log("DM 暂存正文已迁移到独立库：%d 个待处理批次（%d 行 / %d 分片）"
+         % (len(run_ids), n_rows, n_chunks))
+
+
 def init_db():
     conn = connect()
     conn.executescript(SCHEMA)
     _migrate(conn)
+    _ensure_column(conn, "inbound_lines", "updated_at", "TEXT")
+    try:
+        # M2：多仓读路径组合索引（按仓 + 日期/状态），幂等；老库首次启动补建
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_biz ON ship_lines(warehouse_code, biz_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_status ON ship_lines(warehouse_code, status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_biz ON inbound_lines(warehouse_code, biz_date)")
+        conn.execute("CREATE INDEX IF NOT EXISTS ix_inbound_wh_status ON inbound_lines(warehouse_code, erp_status)")
+    except Exception as exc:  # noqa: BLE001 - 索引补建失败不阻断启动
+        _log("组合索引补建失败（继续启动）：%s" % exc)
+    try:
+        _migrate_legacy_staging(conn, staging_connect())
+    except Exception as exc:  # noqa: BLE001
+        # 暂存库不可用不应阻断主库启动；DM 接口会在访问时再次报错。
+        _log("DM 暂存库初始化失败（主库继续启动）：%s" % exc)
     ensure_views(conn)
     from backend.core import warehouses
 
     warehouses.ensure_seeded(conn)
+    _ensure_data_versions(conn)
     return conn
 
 
@@ -1350,7 +1658,7 @@ def _migrate_ledger(conn):
     _ensure_column(conn, "inbound_lines", "biz_date", "TEXT")
     for col in (
         "recv_month", "suggest_loc", "supplier", "erp_resp", "erp_dt",
-        "ship_no", "invoice_no",
+        "ship_no", "invoice_no", "ext_no", "zone_code", "zone_name",
     ):
         _ensure_column(conn, "inbound_lines", col, "TEXT")
     _ensure_column(conn, "users", "branch_id", "INTEGER")
@@ -1493,7 +1801,7 @@ def _rebuild_inbound_lines_without_unique_line_key(conn):
         "recv_date", "put_person", "put_time", "put_date", "put_location", "pms_no",
         "erp_status", "line_key", "warehouse_code", "source", "authority", "fact_key",
         "biz_date", "recv_month", "suggest_loc", "supplier", "erp_resp", "erp_dt",
-        "ship_no", "invoice_no",
+        "ship_no", "invoice_no", "ext_no", "zone_code", "zone_name",
     ]
     col_sql = ", ".join(cols)
     conn.execute("BEGIN IMMEDIATE")
@@ -1515,7 +1823,7 @@ def _rebuild_inbound_lines_without_unique_line_key(conn):
               authority TEXT NOT NULL DEFAULT 'legacy',
               fact_key TEXT, biz_date TEXT, recv_month TEXT,
               suggest_loc TEXT, supplier TEXT, erp_resp TEXT, erp_dt TEXT,
-              ship_no TEXT, invoice_no TEXT
+              ship_no TEXT, invoice_no TEXT, ext_no TEXT, zone_code TEXT, zone_name TEXT
             )
             """
         )
@@ -1543,16 +1851,85 @@ def set_meta(conn, key, value):
     )
 
 
-def bump_version(conn):
-    """数据版本号 +1，用于前端判断是否需要刷新。"""
+def warehouse_scope(code):
+    return "warehouse:%s" % code
+
+
+def _ensure_data_versions(conn):
+    """幂等回填 global 与各仓（含停用仓）的版本行。"""
+    conn.execute(
+        "INSERT OR IGNORE INTO data_versions(scope_key, version, updated_at) VALUES('global', 1, ?)",
+        (now_str(),),
+    )
+    try:
+        rows = conn.execute("SELECT code FROM wh_warehouse").fetchall()
+    except Exception:  # noqa: BLE001 - 测试用的极简库可能还没建 warehouses 表
+        rows = []
+    for row in rows:
+        conn.execute(
+            "INSERT OR IGNORE INTO data_versions(scope_key, version, updated_at) VALUES(?, 1, ?)",
+            (warehouse_scope(row["code"]), now_str()),
+        )
+    conn.commit()
+
+
+def bump_version(conn, scopes=None):
+    """数据版本号 +1，用于前端判断是否需要刷新。
+
+    无参（旧行为）：全局 data_version +1 并推进 global 行；
+    传 scopes=["warehouse:CODE"]：全局 data_version 仍 +1（旧缓存键都带全局版本，保证
+    所有读缓存不串旧值），同时只推进这些仓的 data_versions 行，供 meta/SSE 做按仓判断。
+    """
     cur = int(get_meta(conn, "data_version", "1") or 1)
     cur += 1
     set_meta(conn, "data_version", cur)
+    now = now_str()
+    keys = list(scopes) if scopes else ["global"]
+    try:
+        for key in keys:
+            conn.execute(
+                "INSERT INTO data_versions(scope_key, version, updated_at) VALUES(?, 2, ?) "
+                "ON CONFLICT(scope_key) DO UPDATE SET version=version+1, updated_at=excluded.updated_at",
+                (str(key), now),
+            )
+    except sqlite3.OperationalError as exc:
+        # 极简测试库/未迁移的旧库还没有 data_versions：保留旧语义，只推进 meta 版本。
+        if "no such table: data_versions" not in str(exc).lower():
+            raise
     return cur
 
 
-def get_version(conn):
+def get_version(conn, scope=None):
+    if scope:
+        try:
+            row = conn.execute("SELECT version FROM data_versions WHERE scope_key=?", (str(scope),)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table: data_versions" not in str(exc).lower():
+                raise
+            return int(get_meta(conn, "data_version", "1") or 1)
+        return int(row["version"]) if row else 1
     return int(get_meta(conn, "data_version", "1") or 1)
+
+
+def warehouse_versions(conn, codes=None):
+    """返回 {仓编码: 该仓版本号}；缺行时按 1 并补行。"""
+    if codes is None:
+        try:
+            rows = conn.execute("SELECT code FROM wh_warehouse ORDER BY code").fetchall()
+            codes = [row["code"] for row in rows]
+        except Exception:  # noqa: BLE001 - 极简测试库没有 warehouses 表
+            codes = []
+    out = {}
+    for code in codes:
+        scope = warehouse_scope(code)
+        try:
+            row = conn.execute("SELECT version FROM data_versions WHERE scope_key=?", (scope,)).fetchone()
+        except sqlite3.OperationalError as exc:
+            if "no such table: data_versions" not in str(exc).lower():
+                raise
+            return {c: int(get_meta(conn, "data_version", "1") or 1) for c in codes}
+        out[code] = int(row["version"]) if row is not None else 1
+    return out
 
 
 def audit(conn, user, ip, action, target="", detail=""):

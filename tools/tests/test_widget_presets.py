@@ -13,7 +13,7 @@ sys.path.insert(0, BASE)
 from backend.domain import widgets  # noqa: E402
 
 FAILS = []
-TYPES = {"kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text"}
+TYPES = {"kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text", "cards"}
 
 # 本轮补齐的模板：默认页面里已经在用、但模板库此前没有。
 NEW_KEYS = {

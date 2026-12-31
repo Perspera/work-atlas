@@ -219,6 +219,16 @@ def main():
         check("收货月归档", in_mapped["recv_month"] == "2026-12" and in_mapped["biz_date"] == "2026-12-20")
         check("收货新增字段落列", in_mapped["suggest_loc"] == "A1" and in_mapped["supplier"] == "重庆长安")
         check("收货数量转数值", in_mapped["qty_recv"] == 2.0 and in_mapped["qty_put"] == 0.0)
+        zone_row = inbound_row(**{"外部单号": "EXT-9", "库区编码": "F", "库区": "散件区"})
+        zone_map = dm.normalized_to_db_row("receipt_putaway", zone_row)
+        check("收货外部单号与权威库区落列",
+              zone_map["ext_no"] == "EXT-9" and zone_map["zone_code"] == "F" and zone_map["zone_name"] == "散件区")
+        other_map = dm.normalized_to_db_row("receipt_putaway", inbound_row(
+            **{"外部单号": "EXT-10", "库区编码": "GK001", "库区": "Other"}))
+        check("OTHER 库区归一为空", other_map["zone_code"] is None and other_map["zone_name"] is None)
+        unk_loc_map = dm.normalized_to_db_row("receipt_putaway", inbound_row(
+            **{"外部单号": "EXT-11", "库区编码": "F", "库区": "散件区", "推荐库位": "UNKNOWN"}))
+        check("推荐库位 UNKNOWN 时库区归一为空", unk_loc_map["zone_code"] is None and unk_loc_map["zone_name"] is None)
         date_only_row = inbound_row(**{"收货日期": None, "收货日期按天": "2026-12-14", "上架时间": "2026-12-15 10:00:00"})
         dm_date_only = dm.normalized_to_db_row("receipt_putaway", date_only_row)
         check("收货只给按天时回退纯日期", dm_date_only["recv_time"] == "2026-12-14", dm_date_only["recv_time"])
@@ -393,6 +403,7 @@ def main():
         row_old = conn_l.execute("SELECT * FROM inbound_lines WHERE recv_no='R-OLD'").fetchone()
         check("旧库迁移保留旧行与主键", row_old is not None and row_old["id"] == 1 and row_old["part_name"] == "旧件")
         check("旧库迁移补新列默认值", row_old["warehouse_code"] == "WMWHSE1" and row_old["source"] == "wms_file" and row_old["authority"] == "legacy")
+        check("旧库迁移补外部单号与库区列为空", row_old["ext_no"] is None and row_old["zone_code"] is None and row_old["zone_name"] is None)
         check("旧库迁移补 legacy 事实键", row_old["fact_key"] == dm.legacy_inbound_fact_key("legacy-line-1") and row_old["recv_month"] == "2026-12" and row_old["biz_date"] == "2026-12-01")
         idx_l = {r["name"]: r["unique"] for r in conn_l.execute("PRAGMA index_list(inbound_lines)")}
         check("旧库迁移去全局 line_key 唯一", not any(n.startswith("sqlite_autoindex") for n in idx_l) and idx_l.get("ux_inbound_line") == 1, idx_l)

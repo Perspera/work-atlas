@@ -20,7 +20,7 @@ DEFAULTS = {
     "cutoff_time": "16:00",
     "session_hours": 12,
     "cookie_secure": "auto",
-    "backup_keep_days": 30,
+    "backup_keep_days": 3,
     "allow_setup": True,
     "site_title": "单量与作业进度看板",
     # 导出 XLSX 的行数上限；超过则回退 CSV（0 表示不设上限，始终 XLSX）

@@ -31,11 +31,21 @@ def main():
     print("== 注册表 / manifest ==")
     queries = registry.discover_queries()
     by_code = {q["manifest"]["code"]: q for q in queries}
-    check("发现两个注册查询", set(by_code) == {"ship_tracking", "receipt_putaway"}, str(sorted(by_code)))
+    check("发现五个注册查询（2 增量 + 3 快照）",
+          set(by_code) == {"ship_tracking", "receipt_putaway", "unreceived_balance", "box_status", "box_unshipped"},
+          str(sorted(by_code)))
+    _wh1 = registry.warehouse_by_code(registry.load_warehouses(), "WMWHSE1")
+    _literal_cmp = re.compile(r"'[^']*'\s*<=\s*'[^']*'")
+    for _code in ("unreceived_balance", "box_status", "box_unshipped"):
+        _sql = registry.render_sql(by_code[_code]["manifest"], by_code[_code]["sql_template"], _wh1,
+                                   "2026-12-16 14:05:00", "2026-12-30 14:05:00")
+        check("快照 SQL %s 可渲染且不含字符串常量大小比较" % _code,
+              not _literal_cmp.search(_sql))
     ship = by_code["ship_tracking"]
     inb = by_code["receipt_putaway"]
     check("发运 39 列", len(ship["manifest"]["columns"]) == 39 and ship["manifest"]["columns"][0] == "订单日期")
-    check("收货 25 列", len(inb["manifest"]["columns"]) == 25 and inb["manifest"]["columns"][-1] == "发票号")
+    check("收货 28 列（追加外部单号、库区编码、库区）",
+          len(inb["manifest"]["columns"]) == 28 and inb["manifest"]["columns"][-3:] == ["外部单号", "库区编码", "库区"])
     check("发运重命名 WMS单号→wms单号", ship["manifest"]["column_map"]["WMS单号"] == "wms单号")
     check("收货 key_fields 用规范名 lpn", "lpn" in inb["manifest"]["key_fields"])
     check("发运 key_fields 来自 columns", all(x in ship["manifest"]["columns"] for x in ship["manifest"]["key_fields"]))
@@ -234,6 +244,10 @@ def main():
             mismatches.append((qcode, wcode, task["window_start"], task["window_end"]))
     check("run_sync 默认窗口：WMWHSE1 发运/收货 10 天；其他仓发运 2 天、收货 5 天；end=now",
           not mismatches, mismatches[:5])
+    res_snap, snap_key = sync_tasks(now=fixed_now, query_codes=["box_status"], warehouse_codes=["WMWHSE1"])
+    check("run_sync 仅显式指定快照查询才生成快照任务",
+          res_snap["summary"] == {"tasks": 1, "ok": 1, "failed": 0}
+          and set(snap_key) == {("box_status", "WMWHSE1")}, res_snap["summary"])
 
     _, by_end = sync_tasks(now=fixed_now, query_codes=["ship_tracking", "receipt_putaway"],
                            warehouse_codes=["WMWHSE1", "WMWHSE2"], window_end="2026-12-11 12:00:00")

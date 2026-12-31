@@ -22,7 +22,7 @@ DEFAULT_CLOUD_TOKEN_ENV = "DM_SYNC_TOKEN"
 DEFAULT_CLOUD_BASE_URL = "http://127.0.0.1:8787"
 
 DEFAULT_WINDOW_DAYS = 10
-DEFAULT_CHUNK_SIZE = 200
+DEFAULT_CHUNK_SIZE = 2000
 MAX_CHUNK_ROWS = 5000
 DEFAULT_RETRY_ATTEMPTS = 3
 DEFAULT_RETRY_DELAY = 1.0
@@ -30,6 +30,10 @@ DEFAULT_MAX_DELAY = 8.0
 DEFAULT_CIRCUIT_THRESHOLD = 3
 DEFAULT_CIRCUIT_COOLDOWN = 60.0
 DEFAULT_CLOUD_TIMEOUT = 30.0
+# finalize/apply 在云端是同步长事务（大仓 18k+ 行落账可超过 10s）；启动配置里的
+# 短 timeout 只用于配置/控制面请求，不能截断这两个批量写接口，否则客户端提前
+# 断开而服务端继续提交，会留下 committed/staging 孤儿批次。
+DEFAULT_CLOUD_BATCH_TIMEOUT = 300.0
 DEFAULT_LOG_TAIL = 200
 # 2026-12-25 用户确认：新口径默认窗口下以 2 并发运行（实测 210.30 秒，32/32 结果与顺序一致）。
 # CLI --workers 仍可显式覆盖（1–4）；1 为顺序，便于保守场景/排查。

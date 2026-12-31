@@ -272,7 +272,7 @@ def create_batch(conn, body, worker_node_id=None, worker_lease_token=None):
             result = _batch_summary(existing)
             result["duplicate"] = True
             result["received_chunk_indices"] = (
-                _chunk_indices(conn, run_id) if existing["status"] == "staging" else []
+                _chunk_indices(db.staging_connect(), run_id) if existing["status"] == "staging" else []
             )
             return result
 
@@ -367,52 +367,75 @@ def add_chunk(conn, run_id, body, worker_node_id=None, worker_lease_token=None):
     rows_json = canonical_json(clean)
     digest = sha256_text(rows_json)
 
-    with db.transaction(conn):
-        sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
-        # 进写事务后复核批次状态，避免与 finalize / 失败标记并发时写进已关闭的批次。
-        batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
-        _need(batch is not None, "批次不存在", 404)
-        _need(batch["status"] == "staging", "批次状态为 %s，不能继续写分片" % batch["status"], 409)
-
-        old = conn.execute(
+    # 暂存正文写入独立暂存库（主库只留 batches/审计，避免 14MB/批的正文拖慢主库备份）。
+    # 两个库无法共用一个原子事务，所以顺序固定为：
+    #   1) 暂存库事务内做幂等/重叠判定并写分片（BEGIN IMMEDIATE 串行化并发分片写入）；
+    #   2) 主库事务内复核批次仍是 staging 并更新 received_chunks/stored_rows；
+    #   3) 第 2 步失败（批次已 finalize/failed 等）时补偿删除刚写的分片并抛出原错误。
+    stage = db.staging_connect()
+    duplicate = False
+    with db.transaction(stage):
+        old = stage.execute(
             "SELECT * FROM dm_sync_chunks WHERE run_id=? AND chunk_index=?", (run_id, chunk_index)
         ).fetchone()
         if old is not None:
             if (old["row_start"] == row_start and old["row_count"] == row_count
                     and old["rows_sha256"] == digest):
-                return {
-                    "ok": True, "run_id": run_id, "chunk_index": chunk_index, "row_start": row_start,
-                    "row_count": row_count, "rows_sha256": digest,
-                    "received_chunks": batch["received_chunks"], "stored_rows": batch["stored_rows"],
-                    "duplicate": True,
-                }
-            raise LedgerError(409, "分片 %d 已存在且内容不同" % chunk_index)
-
-        overlap = conn.execute(
-            "SELECT chunk_index FROM dm_sync_chunks WHERE run_id=? AND row_start < ? AND row_start + row_count > ? "
-            "LIMIT 1",
-            (run_id, row_start + row_count, row_start),
-        ).fetchone()
-        _need(overlap is None, "分片行范围与已收分片 %s 重叠" % (overlap["chunk_index"] if overlap else ""), 409)
-
-        conn.execute(
-            "INSERT INTO dm_sync_chunks (run_id, chunk_index, row_start, row_count, rows_sha256, rows_json, received_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (run_id, chunk_index, row_start, row_count, digest, rows_json, now),
-        )
-        stats = conn.execute(
+                duplicate = True
+            else:
+                raise LedgerError(409, "分片 %d 已存在且内容不同" % chunk_index)
+        else:
+            overlap = stage.execute(
+                "SELECT chunk_index FROM dm_sync_chunks WHERE run_id=? AND row_start < ? "
+                "AND row_start + row_count > ? LIMIT 1",
+                (run_id, row_start + row_count, row_start),
+            ).fetchone()
+            _need(overlap is None, "分片行范围与已收分片 %s 重叠" % (overlap["chunk_index"] if overlap else ""), 409)
+            stage.execute(
+                "INSERT INTO dm_sync_chunks (run_id, chunk_index, row_start, row_count, rows_sha256, rows_json, received_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (run_id, chunk_index, row_start, row_count, digest, rows_json, now),
+            )
+        stats = stage.execute(
             "SELECT COUNT(*) AS chunks, COALESCE(SUM(row_count), 0) AS rows FROM dm_sync_chunks WHERE run_id=?",
             (run_id,),
         ).fetchone()
-        conn.execute(
-            "UPDATE dm_sync_batches SET received_chunks=?, stored_rows=?, updated_at=? WHERE run_id=?",
-            (stats["chunks"], stats["rows"], now, run_id),
-        )
-        return {
-            "ok": True, "run_id": run_id, "chunk_index": chunk_index, "row_start": row_start,
-            "row_count": row_count, "rows_sha256": digest,
-            "received_chunks": stats["chunks"], "stored_rows": stats["rows"], "duplicate": False,
-        }
+    try:
+        with db.transaction(conn):
+            sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
+            # 进主库写事务后复核批次状态，避免与 finalize / 失败标记并发时写进已关闭的批次。
+            batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
+            _need(batch is not None, "批次不存在", 404)
+            _need(batch["status"] == "staging", "批次状态为 %s，不能继续写分片" % batch["status"], 409)
+            conn.execute(
+                "UPDATE dm_sync_batches SET received_chunks=?, stored_rows=?, updated_at=? WHERE run_id=?",
+                (stats["chunks"], stats["rows"], now, run_id),
+            )
+    except Exception:
+        if not duplicate:
+            try:
+                with db.transaction(stage):
+                    stage.execute(
+                        "DELETE FROM dm_sync_chunks WHERE run_id=? AND chunk_index=?", (run_id, chunk_index)
+                    )
+            except Exception:
+                pass
+        raise
+    return {
+        "ok": True, "run_id": run_id, "chunk_index": chunk_index, "row_start": row_start,
+        "row_count": row_count, "rows_sha256": digest,
+        "received_chunks": stats["chunks"], "stored_rows": stats["rows"], "duplicate": duplicate,
+    }
+
+
+def _drop_staging_run(stage, run_id):
+    """尽力删除暂存库里某批次的 rows/chunks（失败批次/已落账批次的正文不再需要）。"""
+    try:
+        with db.transaction(stage):
+            stage.execute("DELETE FROM dm_sync_rows WHERE run_id=?", (run_id,))
+            stage.execute("DELETE FROM dm_sync_chunks WHERE run_id=?", (run_id,))
+    except Exception:
+        pass
 
 
 def _fail_staging(conn, batch, message, now):
@@ -465,7 +488,8 @@ def finalize_batch(conn, run_id, body, worker_node_id=None, worker_lease_token=N
     if failure is None and "rows_sha256" in body and body.get("rows_sha256") != batch["rows_sha256"]:
         failure = "finalize rows_sha256 与 create 不一致"
 
-    chunks = conn.execute(
+    stage = db.staging_connect()
+    chunks = stage.execute(
         "SELECT chunk_index, row_start, row_count, rows_sha256, rows_json FROM dm_sync_chunks "
         "WHERE run_id=? ORDER BY chunk_index",
         (run_id,),
@@ -513,8 +537,20 @@ def finalize_batch(conn, run_id, body, worker_node_id=None, worker_lease_token=N
             if early is not None:
                 return early
             _fail_staging(conn, current, failure, now)
+        # 校验失败的批次正文不再需要，释放暂存空间（best-effort）。
+        _drop_staging_run(stage, run_id)
         # 走到这里说明 finalize 校验失败；事务已提交为 failed，再向机器人报 422。
         raise LedgerError(422, failure or "finalize 校验失败")
+
+    # 暂存库：先把规范化行正文写成 rows（不动 chunks 里的原文，主库提交失败时还可重试）。
+    row_params = [(run_id, i, canonical_json(row)) for i, row in enumerate(rows)]
+    with db.transaction(stage):
+        stage.execute("DELETE FROM dm_sync_rows WHERE run_id=?", (run_id,))
+        for start in range(0, len(row_params), 500):
+            stage.executemany(
+                "INSERT INTO dm_sync_rows (run_id, row_index, row_json) VALUES (?, ?, ?)",
+                row_params[start:start + 500],
+            )
 
     with db.transaction(conn):
         sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
@@ -524,17 +560,10 @@ def finalize_batch(conn, run_id, body, worker_node_id=None, worker_lease_token=N
         if early is not None:
             return early
         # 校验期间不应再有分片写入；数量变了说明和并发写入撞上，让机器人重试。
-        chunk_total = conn.execute(
+        chunk_total = stage.execute(
             "SELECT COUNT(*) AS c FROM dm_sync_chunks WHERE run_id=?", (run_id,)
         ).fetchone()["c"]
         _need(chunk_total == len(chunks), "分片在提交校验期间发生变化，请重试", 409)
-        conn.execute("DELETE FROM dm_sync_rows WHERE run_id=?", (run_id,))
-        conn.executemany(
-            "INSERT INTO dm_sync_rows (run_id, row_index, row_json) VALUES (?, ?, ?)",
-            [(run_id, i, canonical_json(row)) for i, row in enumerate(rows)],
-        )
-        # 提交后释放暂存分片中的行正文，元数据/哈希仍保留供审计。
-        conn.execute("UPDATE dm_sync_chunks SET rows_json='' WHERE run_id=?", (run_id,))
         conn.execute(
             "UPDATE dm_sync_batches SET status='committed', stored_rows=?, received_chunks=?, "
             "error='', updated_at=?, committed_at=? WHERE run_id=?",
@@ -558,10 +587,16 @@ def finalize_batch(conn, run_id, body, worker_node_id=None, worker_lease_token=N
                 current["query_code"], current["warehouse_code"], now, now, run_id, now,
             ),
         )
-        return {
-            "run_id": run_id, "status": "committed", "duplicate": False,
-            "stored_rows": len(rows), "rows_sha256": digest, "committed_at": now,
-        }
+    # 主库已提交为 committed：释放暂存分片中的行原文（元数据/哈希仍保留供审计）。
+    try:
+        with db.transaction(stage):
+            stage.execute("UPDATE dm_sync_chunks SET rows_json='' WHERE run_id=?", (run_id,))
+    except Exception:
+        pass
+    return {
+        "run_id": run_id, "status": "committed", "duplicate": False,
+        "stored_rows": len(rows), "rows_sha256": digest, "committed_at": now,
+    }
 
 
 def record_failure(conn, body, worker_node_id=None, worker_lease_token=None):
@@ -579,6 +614,8 @@ def record_failure(conn, body, worker_node_id=None, worker_lease_token=None):
     _need(bool(message), "error 不能为空")
     message = message[:1000]
     now = now_str()
+    drop_run = None
+    result = None
     with db.transaction(conn):
         sync_nodes.assert_write_allowed(conn, worker_node_id, worker_lease_token)
         if run_id:
@@ -588,18 +625,24 @@ def record_failure(conn, body, worker_node_id=None, worker_lease_token=None):
                       "failures 的 query_code/warehouse_code 与该批次不一致", 409)
                 if batch["status"] == "committed":
                     # 已提交的批次绝不因迟到的失败回报而回退。
-                    return {"ok": True, "run_id": run_id, "status": "committed", "ignored": True}
-                if batch["status"] == "staging":
+                    result = {"ok": True, "run_id": run_id, "status": "committed", "ignored": True}
+                elif batch["status"] == "staging":
                     conn.execute(
                         "UPDATE dm_sync_batches SET status='failed', error=?, updated_at=? WHERE run_id=?",
                         (message, now, run_id),
                     )
                     _state_failure(conn, query_code, warehouse_code, run_id, message, now)
-                    return {"ok": True, "run_id": run_id, "status": "failed"}
-                # 已是 failed：不重复累加失败次数。
-                return {"ok": True, "run_id": run_id, "status": "failed", "duplicate": True}
-        _state_failure(conn, query_code, warehouse_code, run_id, message, now)
-        return {"ok": True, "run_id": run_id, "status": "failed"}
+                    drop_run = run_id
+                    result = {"ok": True, "run_id": run_id, "status": "failed"}
+                else:
+                    # 已是 failed：不重复累加失败次数。
+                    result = {"ok": True, "run_id": run_id, "status": "failed", "duplicate": True}
+        if result is None:
+            _state_failure(conn, query_code, warehouse_code, run_id, message, now)
+            result = {"ok": True, "run_id": run_id, "status": "failed"}
+    if drop_run:
+        _drop_staging_run(db.staging_connect(), drop_run)
+    return result
 
 
 def list_catalog(conn):
@@ -636,7 +679,7 @@ def get_batch(conn, run_id):
     row = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (run_id,)).fetchone()
     _need(row is not None, "批次不存在", 404)
     out = _batch_detail(row)
-    chunks = conn.execute(
+    chunks = db.staging_connect().execute(
         "SELECT chunk_index, row_start, row_count, rows_sha256, received_at "
         "FROM dm_sync_chunks WHERE run_id=? ORDER BY chunk_index",
         (run_id,),
@@ -657,34 +700,114 @@ def list_state(conn):
     return [dict(r) for r in rows]
 
 
-def cleanup_applied_rows(conn, chunk=2000, sleep_s=0.0):
-    """删除已落账批次残留的 `dm_sync_rows` 正文（升级前积累的历史行）。
+def _staged_run_ids(stage):
+    ids = set()
+    for table in ("dm_sync_rows", "dm_sync_chunks"):
+        for r in stage.execute("SELECT DISTINCT run_id FROM " + table).fetchall():
+            ids.add(r["run_id"])
+    return ids
 
-    - 只删已有 `dm_ledger_applies` 审计的 run_id：已落账批次不再需要正文
-      （重复 apply 直接返回首次结果；审计看 `dm_sync_batches` 摘要与计数）；
+
+def _delete_staged_runs(stage, run_ids, chunk=2000, sleep_s=0.0):
+    """按 run_id 小块删除暂存库里的 rows + chunks，返回 (触及批次数, 删行数, 删分片数)。"""
+    touched = 0
+    rows_deleted = 0
+    chunks_deleted = 0
+    for rid in sorted(run_ids):
+        touched_this = False
+        for table, key in (("dm_sync_rows", "rows_deleted"), ("dm_sync_chunks", "chunks_deleted")):
+            while True:
+                with db.transaction(stage):
+                    cur = stage.execute(
+                        "DELETE FROM " + table + " WHERE rowid IN ("
+                        " SELECT rowid FROM " + table + " WHERE run_id=? LIMIT ?)",
+                        (rid, int(chunk)),
+                    )
+                    n = cur.rowcount or 0
+                if key == "rows_deleted":
+                    rows_deleted += n
+                else:
+                    chunks_deleted += n
+                if n:
+                    touched_this = True
+                if n < int(chunk):
+                    break
+                if sleep_s:
+                    time.sleep(sleep_s)
+        if touched_this:
+            touched += 1
+    return touched, rows_deleted, chunks_deleted
+
+
+def cleanup_applied_rows(conn, chunk=2000, sleep_s=0.0):
+    """删除已落账批次在暂存库里残留的 `dm_sync_rows` 正文与分片元数据。
+
+    - 只删已有 `dm_ledger_applies` 审计的 run_id：已落账批次不再需要正文；
     - committed 但尚未落账的批次保留正文，供同窗口重放；
     - 按小块事务删除（默认 2000 行），每块之间可选 sleep，避免长时间占写锁。
 
-    返回 {"run_ids": 涉及的批次数, "deleted": 删除行数}。
+    返回 {"run_ids": 涉及的批次数, "deleted": 删除行数}（另带 chunks_deleted）。
     """
-    rows = conn.execute(
-        "SELECT DISTINCT r.run_id AS run_id FROM dm_sync_rows r "
-        "JOIN dm_ledger_applies a ON a.run_id = r.run_id"
+    stage = db.staging_connect()
+    applied = {r["run_id"] for r in conn.execute("SELECT run_id FROM dm_ledger_applies").fetchall()}
+    targets = applied & _staged_run_ids(stage)
+    if not targets:
+        return {"run_ids": 0, "deleted": 0, "chunks_deleted": 0}
+    touched, rows_deleted, chunks_deleted = _delete_staged_runs(stage, targets, chunk, sleep_s)
+    return {"run_ids": touched, "deleted": rows_deleted, "chunks_deleted": chunks_deleted}
+
+
+def cleanup_staging(conn, chunk=2000, sleep_s=0.0, staging_ttl_hours=2.0, committed_ttl_days=7.0):
+    """统一清理暂存库正文（启动后台 + 夜间批处理共用；只动暂存正文，不删批次/账本摘要）。
+
+    规则（施工版 §5.2）：
+    - 已落账批次：rows + chunks 全删（apply 成功也会立即删一次，这里兜底）；
+    - failed 批次：正文全删；
+    - staging 超过 2 小时未提交：主库标记 failed 并清正文（设备离线留下的半批不会长期占盘）；
+    - committed 未落账超过 7 天且窗口已早于当前：清正文留摘要（不可再 apply，等机器人重新取数）；
+    返回统计字典，便于启动日志与对账。
+    """
+    stage = db.staging_connect()
+    now = now_str()
+    now_dt = _dt.datetime.now()
+    staging_cut = (now_dt - _dt.timedelta(hours=float(staging_ttl_hours))).strftime("%Y-%m-%d %H:%M:%S")
+    committed_cut = (now_dt - _dt.timedelta(days=float(committed_ttl_days))).strftime("%Y-%m-%d %H:%M:%S")
+
+    batches = conn.execute(
+        "SELECT run_id, status, created_at, committed_at, window_end FROM dm_sync_batches"
     ).fetchall()
-    deleted = 0
-    for row in rows:
-        rid = row["run_id"]
-        while True:
-            with db.transaction(conn):
-                cur = conn.execute(
-                    "DELETE FROM dm_sync_rows WHERE rowid IN ("
-                    " SELECT rowid FROM dm_sync_rows WHERE run_id=? LIMIT ?)",
-                    (rid, int(chunk)),
+    applied = {r["run_id"] for r in conn.execute("SELECT run_id FROM dm_ledger_applies").fetchall()}
+    failed_ids = set()
+    stale_staging_ids = set()
+    expired_committed_ids = set()
+    for b in batches:
+        rid = b["run_id"]
+        if rid in applied:
+            continue
+        if b["status"] == "failed":
+            failed_ids.add(rid)
+        elif b["status"] == "staging" and b["created_at"] and b["created_at"] < staging_cut:
+            stale_staging_ids.add(rid)
+        elif (b["status"] == "committed" and b["committed_at"] and b["committed_at"] < committed_cut
+              and b["window_end"] and b["window_end"] < now):
+            expired_committed_ids.add(rid)
+
+    if stale_staging_ids:
+        with db.transaction(conn):
+            for rid in stale_staging_ids:
+                conn.execute(
+                    "UPDATE dm_sync_batches SET status='failed', error=?, updated_at=? "
+                    "WHERE run_id=? AND status='staging'",
+                    ("暂存超过 %.1f 小时未提交，已按 TTL 清理正文" % float(staging_ttl_hours), now, rid),
                 )
-                n = cur.rowcount or 0
-            deleted += n
-            if n < int(chunk):
-                break
-            if sleep_s:
-                time.sleep(sleep_s)
-    return {"run_ids": len(rows), "deleted": deleted}
+
+    present = _staged_run_ids(stage)
+    targets = (applied | failed_ids | stale_staging_ids | expired_committed_ids) & present
+    touched, rows_deleted, chunks_deleted = _delete_staged_runs(stage, targets, chunk, sleep_s)
+    return {
+        "run_ids": touched, "deleted": rows_deleted, "chunks_deleted": chunks_deleted,
+        "applied_cleaned": len(applied & present),
+        "failed_cleaned": len(failed_ids & present),
+        "stale_staging_expired": len(stale_staging_ids),
+        "committed_expired": len(expired_committed_ids & present),
+    }

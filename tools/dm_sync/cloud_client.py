@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import (
+    DEFAULT_CLOUD_BATCH_TIMEOUT,
     DEFAULT_CLOUD_BASE_URL,
     DEFAULT_CLOUD_TIMEOUT,
     DEFAULT_CLOUD_TOKEN_ENV,
@@ -125,12 +126,14 @@ class CloudClient:
 
     def finalize(self, run_id, payload, timeout=None):
         run = urllib.parse.quote(str(run_id), safe="")
-        return self._request("POST", "/api/dm-sync/batches/%s/finalize" % run, payload, timeout=timeout)
+        effective = timeout if timeout is not None else max(self.timeout, DEFAULT_CLOUD_BATCH_TIMEOUT)
+        return self._request("POST", "/api/dm-sync/batches/%s/finalize" % run, payload, timeout=effective)
 
     def apply_batch(self, run_id, timeout=None):
         """把 committed 批次增量落账；服务端按 run_id 幂等。"""
         run = urllib.parse.quote(str(run_id), safe="")
-        return self._request("POST", "/api/dm-sync/batches/%s/apply" % run, None, timeout=timeout)
+        effective = timeout if timeout is not None else max(self.timeout, DEFAULT_CLOUD_BATCH_TIMEOUT)
+        return self._request("POST", "/api/dm-sync/batches/%s/apply" % run, None, timeout=effective)
 
     def report_failure(self, payload, timeout=None):
         return self._request("POST", "/api/dm-sync/failures", payload, timeout=timeout)

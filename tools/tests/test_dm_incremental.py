@@ -279,16 +279,17 @@ def main():
         # ---- 3. 提交后数据被篡改必须拒绝（整批摘要闸门） --------------------
         create_committed(conn, dm_ledger.QUERY_SHIP, [ship_row("TAMPER-001", "1")],
                          "inc-ship-tamper", window_end="2026-12-26 01:30:00")
-        tampered = conn.execute(
+        stage = db.staging_connect()
+        tampered = stage.execute(
             "SELECT row_json FROM dm_sync_rows WHERE run_id='inc-ship-tamper' AND row_index=0"
         ).fetchone()
         obj = json.loads(tampered["row_json"])
         obj["状态"] = "关闭"
-        conn.execute(
+        stage.execute(
             "UPDATE dm_sync_rows SET row_json=? WHERE run_id='inc-ship-tamper' AND row_index=0",
             (json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")),),
         )
-        conn.commit()
+        stage.commit()
         expect_rejected("落账前核对整批摘要，识别篡改",
                         lambda: dm_incremental.apply_committed_batch(conn, "inc-ship-tamper"),
                         "摘要")
@@ -551,6 +552,11 @@ def main():
                          schedule_utc_offset="+08:00")
         http = FakeMachineRequest(conn, token)
         events = HUB.register()
+        # Hub 生产语义是按 MIN_INTERVAL 合并且随机错峰；测试只验证一次 apply
+        # 广播了最新版本，因此关闭节流/错峰，保证断言不依赖定时器。
+        old_min_interval, old_spread = HUB.MIN_INTERVAL, HUB.SPREAD
+        HUB.MIN_INTERVAL = 0.0
+        HUB.SPREAD = 0.0
         version_before = db.get_version(conn)
         handled = http.handle_dm_sync_machine(
             "POST", "/api/dm-sync/batches/inc-ship-http/apply"
@@ -564,10 +570,16 @@ def main():
               conn.execute("SELECT COUNT(*) AS c FROM ship_lines WHERE wms_no='HTTP-001' AND authority='dm'").fetchone()["c"] == 1
               and dm_token.status(conn).get("last_used_at"), dm_token.status(conn))
         version_after = db.get_version(conn)
+        event = None if events.empty() else events.get_nowait()
         check("机器接口 apply 推进数据版本并 SSE 广播最新版本",
-              version_after == version_before + 1 and not events.empty()
-              and events.get_nowait() == version_after,
-              (version_before, version_after, events.qsize()))
+              version_after == version_before + 1 and event is not None
+              and event.get("version") == version_after
+              and event.get("scope") == "warehouse:" + result.get("warehouse_code", ""),
+              (version_before, version_after, event))
+        check("机器接口 apply 只推进该仓 scoped 版本",
+              db.get_version(conn, "warehouse:" + result.get("warehouse_code", "")) >= 2,
+              (result.get("warehouse_code"),
+               db.get_version(conn, "warehouse:" + result.get("warehouse_code", ""))))
 
         handled2 = http.handle_dm_sync_machine(
             "POST", "/api/dm-sync/batches/inc-ship-http/apply"
@@ -579,6 +591,7 @@ def main():
         check("重复 apply 不重复推进版本或广播",
               db.get_version(conn) == version_after and events.empty(),
               (version_after, db.get_version(conn)))
+        HUB.MIN_INTERVAL, HUB.SPREAD = old_min_interval, old_spread
         HUB.unregister(events)
 
         http.api_dm_sync_batch_detail(
@@ -601,6 +614,7 @@ def main():
         check("最终 dm_ledger_applies 数量为 13",
               conn.execute("SELECT COUNT(*) AS c FROM dm_ledger_applies").fetchone()["c"] == 13)
     finally:
+        db.close_staging()
         db.DB_PATH, db.DATA_DIR = old[0], old[1]
         try:
             if conn is not None:

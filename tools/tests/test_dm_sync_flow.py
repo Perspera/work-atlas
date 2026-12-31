@@ -87,6 +87,29 @@ class FakeLedgerCloud:
         return ledger.record_failure(self.conn, payload)
 
 
+class FinalizeTimeoutCloud(FakeLedgerCloud):
+    """finalize 在服务端已提交但响应超时；用于验证探测性 apply 恢复。"""
+
+    def __init__(self, conn, apply_mode="ok"):
+        super().__init__(conn)
+        self.apply_mode = apply_mode
+        self.apply_calls = []
+
+    def finalize(self, run_id, payload):
+        super().finalize(run_id, payload)
+        raise TransientRemoteError("timed out（已重试 1 次）")
+
+    def apply_batch(self, run_id):
+        self.apply_calls.append(run_id)
+        if self.apply_mode == "error":
+            raise FatalRemoteError("HTTP 409 批次尚未提交")
+        if self.apply_mode == "not_applied":
+            return {"status": "failed"}
+        return {"status": "applied", "duplicate": False,
+                "applied_at": "2026-12-30 09:40:00", "applied_by": "dm_sync",
+                "counts": {"inserted": 5, "updated": 0}}
+
+
 def ship_raw_rows(manifest, n=5):
     cmap = registry.raw_columns_for(manifest)
     rows = []
@@ -250,12 +273,13 @@ def main():
               cloud.created[0].get("schedule_utc_offset") == "+08:00"
               and batch.get("schedule_utc_offset") == "+08:00", batch.get("schedule_utc_offset"))
         check("明细不泄露 manifest_json 字段拼写", batch["manifest"]["code"] == "ship_tracking" and len(batch["chunks"]) == 3)
-        rows_db = conn.execute("SELECT row_json FROM dm_sync_rows WHERE run_id=? ORDER BY row_index", (run_id,)).fetchall()
+        stage = db.staging_connect()
+        rows_db = stage.execute("SELECT row_json FROM dm_sync_rows WHERE run_id=? ORDER BY row_index", (run_id,)).fetchall()
         parsed_db_rows = [json.loads(r["row_json"]) for r in rows_db]
         check("落地5行且字段齐全", len(rows_db) == 5
               and all(set(r.keys()) == set(ship["manifest"]["columns"]) for r in parsed_db_rows)
               and parsed_db_rows[0]["订单数量"] == "1" and parsed_db_rows[4]["订单数量"] == "5")
-        check("chunks 正文已清空", conn.execute("SELECT COUNT(*) AS n FROM dm_sync_chunks WHERE run_id=? AND rows_json<>''", (run_id,)).fetchone()["n"] == 0)
+        check("chunks 正文已清空", stage.execute("SELECT COUNT(*) AS n FROM dm_sync_chunks WHERE run_id=? AND rows_json<>''", (run_id,)).fetchone()["n"] == 0)
         st_rows = conn.execute("SELECT * FROM dm_sync_state WHERE query_code='ship_tracking' AND warehouse_code=?", (wh1["code"],)).fetchall()
         check("state 记录成功且清零失败", len(st_rows) == 1 and st_rows[0]["last_success_at"] and st_rows[0]["consecutive_failures"] == 0 and st_rows[0]["last_error"] == "")
         check("catalog 已登记查询", any(x["query_code"] == "ship_tracking" for x in ledger.list_catalog(conn)))
@@ -308,7 +332,7 @@ def main():
             check("缺少分片 finalize 拒绝且 422", exc.status == 422 and "分片数不完整" in exc.message, exc.message)
         failed_batch = conn.execute("SELECT * FROM dm_sync_batches WHERE run_id=?", (rid,)).fetchone()
         check("校验失败整批标记 failed", failed_batch["status"] == "failed" and "分片数不完整" in failed_batch["error"])
-        check("failed 批次不写正式行", conn.execute("SELECT COUNT(*) AS n FROM dm_sync_rows WHERE run_id=?", (rid,)).fetchone()["n"] == 0)
+        check("failed 批次不写正式行", stage.execute("SELECT COUNT(*) AS n FROM dm_sync_rows WHERE run_id=?", (rid,)).fetchone()["n"] == 0)
         st2 = conn.execute("SELECT * FROM dm_sync_state WHERE query_code='ship_tracking' AND warehouse_code=?", (wh2["code"],)).fetchone()
         check("state 记失败次数=1", st2["consecutive_failures"] == 1 and "分片数不完整" in st2["last_error"], dict(st2))
         try:
@@ -397,14 +421,57 @@ def main():
         check("云端创建失败 task failed", fct["status"] == "failed" and "云端创建批次失败" in fct["error"], fct)
         check("云端失败也尝试上报", fc.create_attempts >= 1 and fc.report_attempts >= 1 and any("云端创建批次失败" in x["error"] for x in fc.failures))
 
+        print("== finalize 响应超时：探测性 apply 恢复 ==")
+        rec_cloud = FinalizeTimeoutCloud(conn)
+        rec = runner.run_sync(
+            query_codes=["ship_tracking"], warehouse_codes=[wh2["code"]],
+            window_start=ws, window_end=we, chunk_size=2, dry_run=False, apply=True,
+            cloud=rec_cloud, cloud_policy=RetryPolicy(attempts=1, base_delay=0),
+            dm_client_factory=lambda timeout: FakeMcpClient(ship_raw_rows(ship["manifest"], 5)),
+            logger=logger, run_id_salt="finalize-timeout-recover",
+        )
+        rec_task = rec["tasks"][0]
+        rec_run = rec_task.get("run_id")
+        check("finalize 超时但批次已提交：探测 apply 成功记为 applied",
+              rec["summary"] == {"tasks": 1, "ok": 1, "failed": 0}
+              and rec_task["status"] == "applied" and rec_task.get("finalize_recovered") is True
+              and not rec_task.get("error"), rec_task)
+        check("恢复只探测一次且针对同一 run_id",
+              rec_cloud.apply_calls == [rec_run] and rec_run in [rid for rid, _p in rec_cloud.finalized],
+              (rec_cloud.apply_calls, rec_run))
+        check("恢复后批次仍为 committed 且未误报失败",
+              ledger.get_batch(conn, rec_run)["status"] == "committed"
+              and not any(x.get("run_id") == rec_run for x in rec_cloud.failures),
+              rec_cloud.failures)
+
+        neg_cloud = FinalizeTimeoutCloud(conn, apply_mode="error")
+        neg = runner.run_sync(
+            query_codes=["ship_tracking"], warehouse_codes=[wh3["code"]],
+            window_start=ws, window_end=we, chunk_size=2, dry_run=False, apply=True,
+            cloud=neg_cloud, cloud_policy=RetryPolicy(attempts=1, base_delay=0),
+            dm_client_factory=lambda timeout: FakeMcpClient(ship_raw_rows(ship["manifest"], 5)),
+            logger=logger, run_id_salt="finalize-timeout-fallback",
+        )
+        neg_task = neg["tasks"][0]
+        check("探测未确认提交时保留 finalize 失败",
+              neg["summary"] == {"tasks": 1, "ok": 0, "failed": 1}
+              and neg_task["status"] == "failed"
+              and "云端分片写入/提交失败" in (neg_task.get("error") or "")
+              and not neg_task.get("finalize_recovered"), neg_task)
+        check("探测失败后仍上报失败且只探测一次",
+              neg_cloud.apply_calls == [neg_task.get("run_id")]
+              and any(x.get("run_id") == neg_task.get("run_id") for x in neg_cloud.failures),
+              neg_cloud.failures)
+
         print("== CLI validate 离线结构校验 ==")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = cli.main(["validate"])
         payload = json.loads(out.getvalue())
         check("validate 全部查询成功", rc == 0 and payload.get("ok") is True, out.getvalue())
-        check("validate 两条查询均对全部仓库模板渲染",
-              {x["code"] for x in payload.get("queries", [])} == {"ship_tracking", "receipt_putaway"}
+        check("validate 全部查询均对全部仓库模板渲染",
+              {x["code"] for x in payload.get("queries", [])}
+              == {"ship_tracking", "receipt_putaway", "unreceived_balance", "box_status", "box_unshipped"}
               and all(x["rendered_warehouses"] == payload["warehouses"] and x["rendered_warehouses"] > 0
                       for x in payload["queries"]))
         err = io.StringIO()
@@ -420,6 +487,7 @@ def main():
                 pass
         db.DB_PATH, db.DATA_DIR = old_db
         db._local.conn = old_conn
+        db.close_staging()
         shutil.rmtree(tmp, ignore_errors=True)
 
     print("")

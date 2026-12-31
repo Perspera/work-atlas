@@ -188,15 +188,46 @@ def effective_warehouse_codes(conn, user):
         return []
     uid = int(user["id"])
     if is_hq_user(conn, uid):
-        return enabled_warehouse_codes(conn)
-    row = conn.execute("SELECT branch_id FROM users WHERE id=?", (uid,)).fetchone()
-    if row is None or row["branch_id"] is None:
-        return []
-    return [r["code"] for r in conn.execute(
-        "SELECT code FROM wh_warehouse WHERE enabled=1 AND branch_id=? "
-        "ORDER BY COALESCE(priority, 999999), code",
-        (row["branch_id"],),
-    )]
+        base = enabled_warehouse_codes(conn)
+    else:
+        row = conn.execute("SELECT branch_id FROM users WHERE id=?", (uid,)).fetchone()
+        if row is None or row["branch_id"] is None:
+            return []
+        base = [r["code"] for r in conn.execute(
+            "SELECT code FROM wh_warehouse WHERE enabled=1 AND branch_id=? "
+            "ORDER BY COALESCE(priority, 999999), code",
+            (row["branch_id"],),
+        )]
+    selected = str(user.get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
+    if selected:
+        return [code for code in base if code == selected]
+    return base
+
+
+def cache_scope_key(conn, user):
+    """返回只读组件结果缓存可用的仓库范围指纹。
+
+    组件取数实际通过请求连接上的 TEMP VIEW 按仓库过滤；同一范围的账号看到的数据
+    完全相同，可以共享一份缓存。总部未选仓时 TEMP VIEW 不设过滤（含停用仓历史行），
+    必须与“恰好拥有相同启用仓列表”的分公司账号区分开，因此单独记作 ``all``。
+    普通/已选仓账号按排序后的有效仓编码记作 ``codes:...``；切仓或换分公司自然隔离。
+    未登录用户不参与共享，返回 ``None``（调用方回退到按账号隔离）。
+    """
+    if not user:
+        return None
+    if not isinstance(user, dict):
+        try:
+            user = dict(user)
+        except Exception:  # noqa: BLE001 - 非映射对象不参与共享
+            return None
+    if user.get("id") is None:
+        return None
+    uid = int(user["id"])
+    selected = str(user.get("selected_warehouse") or "").strip()
+    if is_hq_user(conn, uid) and not selected:
+        return "all"
+    codes = effective_warehouse_codes(conn, user)
+    return "codes:" + ",".join(sorted(codes))
 
 
 def scope_clause(conn, user, column="warehouse_code", alias=""):
@@ -212,7 +243,8 @@ def scope_clause(conn, user, column="warehouse_code", alias=""):
         col = "%s.%s" % (alias, col)
     if not _IDENT_RE.match(col):
         raise WarehouseError("非法的仓库范围列名")
-    if is_hq_user(conn, int(user["id"]) if user else -1):
+    selected = str((user or {}).get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
+    if is_hq_user(conn, int(user["id"]) if user else -1) and not selected:
         return "", []
     codes = effective_warehouse_codes(conn, user)
     if not codes:
@@ -262,7 +294,8 @@ def install_session_scope(conn, user, tables=SCOPE_TABLES):
             raise WarehouseError("非法的范围视图表名")
     if user is None:
         return {"unrestricted": True, "warehouse_codes": []}
-    if is_hq_user(conn, int(user["id"])):
+    selected = str(user.get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
+    if is_hq_user(conn, int(user["id"])) and not selected:
         return {"unrestricted": True, "warehouse_codes": []}
     codes = effective_warehouse_codes(conn, user)
     if codes:

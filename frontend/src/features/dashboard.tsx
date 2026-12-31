@@ -509,6 +509,48 @@ export interface WidgetContext {
   offset?: number;
 }
 
+// ---- 组件取数批处理（M2 P1-2）：同一时刻渲染的多个 WidgetCard 合并为一次 POST /api/widgets/batch ----
+type WidgetBatchResponse = {
+  items?: Array<{ index: number; data?: WidgetData; error?: string }>;
+};
+let widgetQueue: Array<{
+  payload: Record<string, unknown>;
+  resolve: (value: WidgetData) => void;
+  reject: (reason: Error) => void;
+}> = [];
+let widgetTimer = 0;
+
+export function enqueueWidgetFetch(payload: Record<string, unknown>): Promise<WidgetData> {
+  return new Promise<WidgetData>((resolve, reject) => {
+    widgetQueue.push({ payload, resolve, reject });
+    if (!widgetTimer) widgetTimer = window.setTimeout(flushWidgetBatch, 16);
+  });
+}
+
+async function flushWidgetBatch() {
+  const batch = widgetQueue;
+  widgetQueue = [];
+  widgetTimer = 0;
+  for (let start = 0; start < batch.length; start += 40) {
+    const part = batch.slice(start, start + 40);
+    try {
+      const res = await api<WidgetBatchResponse>("/api/widgets/batch", {
+        method: "POST",
+        body: { items: part.map((item) => item.payload) },
+      });
+      const byIndex = new Map((res.items || []).map((item) => [item.index, item]));
+      part.forEach((item, index) => {
+        const hit = byIndex.get(index);
+        if (hit && !hit.error && hit.data !== undefined) item.resolve(hit.data);
+        else item.reject(new Error(hit?.error || "组件取数失败"));
+      });
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      part.forEach((item) => item.reject(error));
+    }
+  }
+}
+
 export function WidgetCard({
   widget,
   date,
@@ -535,17 +577,14 @@ export function WidgetCard({
   const { data, isLoading, error } = useQuery({
     queryKey: ["widget", widget.type, widget.id, date, mode, widget.spec, context],
     queryFn: () =>
-      api<WidgetData>("/api/widget", {
-        method: "POST",
-        body: {
-          widget_type: widget.type,
-          date,
-          spec: widget.spec,
-          text: widget.text,
-          mode,
-          ...(context?.period ? { period: context.period } : {}),
-          ...(typeof context?.offset === "number" ? { offset: context.offset } : {}),
-        },
+      enqueueWidgetFetch({
+        widget_type: widget.type,
+        date,
+        spec: widget.spec,
+        text: widget.text,
+        mode,
+        ...(context?.period ? { period: context.period } : {}),
+        ...(typeof context?.offset === "number" ? { offset: context.offset } : {}),
       }),
   });
   const appearance = sanitizeAppearance(widget.appearance);
