@@ -1888,6 +1888,10 @@ def _migrate(conn):
             """
         )
 
+    # 波次登记 / 候选备注 / 订单组覆盖补仓库维度（旧数据统一归属 WMWHSE1）。
+    # 必须先于其它重建表的迁移：新 SCHEMA 里的 agg 触发器引用 wr.warehouse_code，
+    # 旧库若尚未补该列，后续 ALTER TABLE RENAME 会因触发器校验失败而中断启动。
+    _migrate_wave_scope(conn)
     # 人效配置按仓库隔离（旧数据统一归属 WMWHSE1）。
     _migrate_labor_config_scope(conn)
 
@@ -1969,8 +1973,6 @@ def _migrate(conn):
     _migrate_alert_config_scope(conn)
     # 看板布局按仓库拆分（旧数据 WMWHSE1）。
     _migrate_dashboard_scope(conn)
-    # 波次登记 / 候选备注 / 订单组覆盖补仓库维度（旧数据统一归属 WMWHSE1）。
-    _migrate_wave_scope(conn)
     # M2 统一账本迁移（仓库维度 / 更新权 / 事实键 / 索引与触发器）。
     # 放在 _migrate 末尾，保证沿用旧测试脚手架（executescript(SCHEMA); _migrate）的库
     # 也具备完整的新唯一键，而不是只有 _migrate_ledger 单独调用时才升级。

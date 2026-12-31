@@ -637,9 +637,31 @@ def _migrate_pms_warehouse_scope(conn):
                 "ALTER TABLE pms_metric_daily_new RENAME TO pms_metric_daily;"
             )
     owner_info = list(conn.execute("PRAGMA table_info(pms_dealer_owner)"))
+    owner_new_exists = bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pms_dealer_owner_new'"
+    ).fetchone())
+    if owner_new_exists:
+        # 上次迁移中断遗留：旧视图 v_pms_calc 引用 pms_dealer_owner，重建表前必须先删视图，
+        # 否则 DROP/ALTER RENAME 会因视图校验失败；数据已转换到 _new，这里补回正式表。
+        conn.execute("DROP VIEW IF EXISTS v_pms_calc")
+        owner_pk = [r[1] for r in sorted([x for x in owner_info if x[5] > 0], key=lambda x: x[5])]
+        if owner_info and "warehouse_code" in owner_pk:
+            conn.execute(
+                "INSERT OR IGNORE INTO pms_dealer_owner "
+                "(warehouse_code, dealer_code, dealer_name, region_group, owner, updated_at) "
+                "SELECT warehouse_code, dealer_code, dealer_name, region_group, owner, updated_at "
+                "FROM pms_dealer_owner_new"
+            )
+            conn.execute("DROP TABLE pms_dealer_owner_new")
+        else:
+            if owner_info:
+                conn.execute("DROP TABLE pms_dealer_owner")
+            conn.execute("ALTER TABLE pms_dealer_owner_new RENAME TO pms_dealer_owner")
+            owner_info = list(conn.execute("PRAGMA table_info(pms_dealer_owner)"))
     if owner_info:
         pk_cols = [r[1] for r in sorted([x for x in owner_info if x[5] > 0], key=lambda x: x[5])]
         if "warehouse_code" not in pk_cols:
+            conn.execute("DROP VIEW IF EXISTS v_pms_calc")
             has_wh = any(r[1] == "warehouse_code" for r in owner_info)
             wh_expr = "COALESCE(NULLIF(TRIM(warehouse_code),''), 'WMWHSE1')" if has_wh else "'WMWHSE1'"
             conn.executescript(
