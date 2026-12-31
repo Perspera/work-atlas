@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { num, pct } from "../lib/format";
 import { hasPerm, useApp } from "../lib/store";
+import { useVirtualRows } from "../lib/virtual";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
 import { WidgetGrid, usePageLayout } from "../features/dashboard";
 
@@ -825,6 +826,7 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
   });
 
   const rows = list.data?.rows ?? [];
+  const virtual = useVirtualRows(rows.length);
   const regions = list.data?.regions ?? [];
   const pickedCodes = rows.filter((row) => picked[row.dealer_code]).map((row) => row.dealer_code);
   const allPicked = rows.length > 0 && pickedCodes.length === rows.length;
@@ -1140,7 +1142,11 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
       ) : !rows.length ? (
         <Empty text="没有匹配的经销商" />
       ) : (
-        <div className="table-wrap mapping-wrap" style={{ maxHeight: "calc(88vh - 330px)" }}>
+        <div
+          className="table-wrap mapping-wrap"
+          ref={virtual.ref}
+          style={{ maxHeight: "calc(88vh - 330px)" }}
+        >
           <datalist id="metrics-region-options">
             {regions
               .filter((item) => item.region_group !== "__blank__")
@@ -1183,7 +1189,12 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => {
+              {virtual.topPad > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={7} style={{ height: virtual.topPad, padding: 0, border: 0 }} />
+                </tr>
+              )}
+              {rows.slice(virtual.start, virtual.end).map((row) => {
                 const missing = !(row.owner || "").trim();
                 const dirty = rowDirty(row);
                 const rowSaving = Boolean(savingRows[row.dealer_code]);
@@ -1245,6 +1256,11 @@ function DealerMapping({ onClose }: { onClose: () => void }) {
                   </tr>
                 );
               })}
+              {virtual.bottomPad > 0 && (
+                <tr aria-hidden="true">
+                  <td colSpan={7} style={{ height: virtual.bottomPad, padding: 0, border: 0 }} />
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

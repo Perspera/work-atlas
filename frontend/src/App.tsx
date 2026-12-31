@@ -1,79 +1,42 @@
-import { useEffect } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Suspense, lazy, useEffect } from "react";
+import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { ChangePasswordPage, LoginPage, SetupPage } from "./app/auth";
 import { Guard, Placeholder } from "./app/guard";
 import { PAGES, type PageDef } from "./app/pages";
+import { PAGE_LOADERS } from "./app/pageLoaders";
 import { Shell } from "./app/shell";
 import { Loading, Toaster } from "./components/ui";
 import { AUTH_EVENT } from "./lib/api";
-import { useMe } from "./lib/hooks";
+import { useBootstrap, useBizDate } from "./lib/hooks";
 import { useApp } from "./lib/store";
-import AdminPage from "./pages/admin";
-import AlertsPage from "./pages/alerts";
-import AuditPage from "./pages/audit";
-import SummaryPrint from "./features/summary-print";
-import { useBizDate } from "./lib/hooks";
-import BatteryPage from "./pages/battery";
-import BoardPage from "./pages/board";
-import DashboardPage from "./pages/dashboard";
-import LaborPage from "./pages/labor";
-import InboundPage from "./pages/inbound";
-import MetricsPage from "./pages/metrics";
-import MetricsEscapePage from "./pages/metrics-escape";
-import OrdersPage from "./pages/orders";
-import OutboundPage from "./pages/outbound";
 import OverviewPage from "./pages/overview";
-import PlanModule from "./pages/plan";
-import ScreenPage from "./pages/screen";
-import SourcesPage from "./pages/sources";
-import VolumePage from "./pages/volume";
-import WavesPage from "./pages/waves";
-import WarehousesPage from "./pages/warehouses";
+
+const lazyPages = Object.fromEntries(
+  Object.entries(PAGE_LOADERS).map(([key, loader]) => [key, lazy(loader)]),
+) as Record<string, ReturnType<typeof lazy>>;
 
 function pageElement(page: PageDef) {
-  switch (page.key) {
-    case "overview":
-      return <OverviewPage />;
-    case "inbound":
-      return <InboundPage />;
-    case "volume":
-      return <VolumePage />;
-    case "labor":
-      return <LaborPage />;
-    case "orders":
-      return <OrdersPage />;
-    case "battery":
-      return <BatteryPage />;
-    case "waves":
-      return <WavesPage />;
-    case "alerts":
-      return <AlertsPage />;
-    case "dashboard":
-      return <DashboardPage />;
-    case "metrics":
-      return <MetricsPage />;
-    case "metrics_escape":
-      return <MetricsEscapePage />;
-    case "plan":
-      return <PlanModule />;
-    case "sources":
-      return <SourcesPage />;
-    case "outbound":
-      return <OutboundPage />;
-    case "warehouses":
-      return <WarehousesPage />;
-    case "admin":
-      return <AdminPage />;
-    case "audit":
-      return <AuditPage />;
-    default:
-      return <Placeholder title={page.title} />;
-  }
+  const LazyPage = lazyPages[page.key];
+  if (!LazyPage) return <Placeholder title={page.title} />;
+  return (
+    <Suspense fallback={<Loading />}>
+      <LazyPage />
+    </Suspense>
+  );
+}
+
+/** 当前路由对应的页面 key（用于首屏 bootstrap 预取布局）。 */
+function routePageKey(pathname: string) {
+  const first = pathname.replace(/^\/+/, "").split("/")[0];
+  if (!first) return "overview";
+  if (first === "board") return "dashboard";
+  return first;
 }
 
 export default function App() {
-  const { data: me, isLoading, error, refetch } = useMe();
+  const location = useLocation();
+  const { data: me, isLoading, error, refetch } = useBootstrap(routePageKey(location.pathname));
   const setMe = useApp((state) => state.setMe);
   const date = useBizDate();
 
@@ -81,7 +44,7 @@ export default function App() {
     if (me) setMe(me);
   }, [me, setMe]);
 
-  // 401（会话失效）与 428（默认口令）都通过重新拉取 /api/me 让界面回到正确分支
+  // 401（会话失效）与 428（默认口令）都通过重新拉取 /api/bootstrap 让界面回到正确分支
   useEffect(() => {
     const handler = () => {
       void refetch();
@@ -121,6 +84,11 @@ export default function App() {
     return <ChangePasswordPage forced siteTitle={me.site_title} onDone={() => void refetch()} />;
   }
 
+  const BoardPage = lazyPages.board;
+  const MetricsEscapePage = lazyPages.metrics_escape;
+  const ScreenPage = lazyPages.screen;
+  const SummaryPrint = lazyPages.print;
+
   return (
     <>
       <Routes>
@@ -130,18 +98,58 @@ export default function App() {
             <Route
               key={page.key}
               path={page.key === "plan" ? "plan/*" : page.key}
-              element={<Guard perm={page.perm}>{pageElement(page)}</Guard>}
+              element={
+                <Guard perm={page.perm}>
+                  {page.key === "overview" ? (
+                    <Suspense fallback={<Loading />}>
+                      <OverviewPage />
+                    </Suspense>
+                  ) : (
+                    pageElement(page)
+                  )}
+                </Guard>
+              }
             />
           ))}
           <Route
             path="board/:kind/:ref"
-            element={<Guard perm="page.dashboard"><BoardPage /></Guard>}
+            element={
+              <Guard perm="page.dashboard">
+                <Suspense fallback={<Loading />}>
+                  <BoardPage />
+                </Suspense>
+              </Guard>
+            }
           />
-          <Route path="metrics_escape" element={<Guard perm="page.metrics"><MetricsEscapePage /></Guard>} />
-          <Route path="screen" element={<Guard perm="page.screen"><ScreenPage /></Guard>} />
+          <Route
+            path="metrics_escape"
+            element={
+              <Guard perm="page.metrics">
+                <Suspense fallback={<Loading />}>
+                  <MetricsEscapePage />
+                </Suspense>
+              </Guard>
+            }
+          />
+          <Route
+            path="screen"
+            element={
+              <Guard perm="page.screen">
+                <Suspense fallback={<Loading />}>
+                  <ScreenPage />
+                </Suspense>
+              </Guard>
+            }
+          />
           <Route
             path="print"
-            element={<Guard perm="action.export"><SummaryPrint date={date} /></Guard>}
+            element={
+              <Guard perm="action.export">
+                <Suspense fallback={<Loading />}>
+                  <SummaryPrint date={date} />
+                </Suspense>
+              </Guard>
+            }
           />
           <Route path="*" element={<Placeholder title="页面不存在" />} />
         </Route>

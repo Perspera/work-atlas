@@ -9,6 +9,13 @@ import type { Me, Meta } from "./types";
 
 export const ME_KEY = ["me"] as const;
 export const META_KEY = ["meta"] as const;
+export const BOOTSTRAP_KEY = ["bootstrap"] as const;
+
+interface BootstrapPayload {
+  me: Me;
+  meta: Meta | null;
+  page: ({ key: string } & Record<string, unknown>) | null;
+}
 
 export function useMe() {
   return useQuery({
@@ -16,6 +23,39 @@ export function useMe() {
     queryFn: () => api<Me>("/api/me"),
     staleTime: 60_000,
   });
+}
+
+/**
+ * 首屏聚合握手：一次请求拿回 me + meta + 当前页布局，顺手写进对应查询缓存，
+ * 消除打开页面时 me → meta → page 的串行网络瀑布。
+ */
+export function useBootstrap(pageKey: string) {
+  const query = useQuery({
+    // 固定键：只在首屏/重新认证时请求一次；站内切页不再重跑 bootstrap（否则会闪整屏 Loading）。
+    queryKey: BOOTSTRAP_KEY,
+    queryFn: async () => {
+      const data = await api<BootstrapPayload>("/api/bootstrap", { query: { page: pageKey } });
+      queryClient.setQueryData(ME_KEY, data.me);
+      if (data.meta) {
+        queryClient.setQueryData(META_KEY, data.meta);
+      } else {
+        queryClient.removeQueries({ queryKey: META_KEY, exact: true });
+      }
+      if (data.page && data.page.key) {
+        queryClient.setQueryData(["page", data.page.key], data.page);
+      } else if (pageKey) {
+        queryClient.removeQueries({ queryKey: ["page", pageKey], exact: true });
+      }
+      return data;
+    },
+    staleTime: 60_000,
+  });
+  return {
+    data: query.data?.me,
+    isLoading: query.isLoading,
+    error: query.error,
+    refetch: query.refetch,
+  };
 }
 
 export function useMeta() {

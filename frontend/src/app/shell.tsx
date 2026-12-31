@@ -9,6 +9,7 @@ import { LABOR_TABS } from "../lib/labor-tabs";
 import { queryClient } from "../lib/query";
 import { Badge, Loading, Modal } from "../components/ui";
 import { navGroups, PAGES } from "./pages";
+import { preloadPage } from "./pageLoaders";
 import { NAV_LABOR_OPEN_KEY, NAV_METRICS_OPEN_KEY, NAV_PLAN_OPEN_KEY } from "./navKeys";
 
 interface AlertRow {
@@ -357,6 +358,7 @@ export function Shell() {
                         <Link
                           key={item.key}
                           to={laborHref(item.key)}
+                          onMouseEnter={() => preloadPage("labor")}
                           className={laborActive && laborTab === item.key ? "active" : ""}
                         >
                           {item.label}
@@ -379,6 +381,7 @@ export function Shell() {
                             key={child.key}
                             to={child.path}
                             end={child.end}
+                            onMouseEnter={() => preloadPage(page.key)}
                             className={({ isActive }) =>
                               isActive ||
                               (child.prefix ? location.pathname.startsWith(child.prefix) : false)
@@ -394,6 +397,7 @@ export function Shell() {
                     <NavLink
                       key={page.key}
                       to={page.path || `/${page.key}`}
+                      onMouseEnter={() => preloadPage(page.key)}
                       className={({ isActive }) => (isActive ? "active" : "")}
                     >
                       <span>{page.title}</span>

@@ -6,6 +6,7 @@ import { api, ApiError } from "../lib/api";
 import { num, pct } from "../lib/format";
 import { useBizDate } from "../lib/hooks";
 import { hasPerm, useApp } from "../lib/store";
+import { useVirtualRows } from "../lib/virtual";
 import { Badge, Empty, Kpi, KpiBand, Loading, Modal, PageHead, Panel } from "../components/ui";
 
 interface WaveRow {
@@ -75,6 +76,7 @@ export default function WavesPage() {
     queryFn: () => api<{ rows: CandidateRow[] }>("/api/waves/candidates", { query: { date } }),
     enabled: Boolean(date) && showCandidates,
   });
+  const virtual = useVirtualRows(waves.data?.rows.length ?? 0);
 
   const register = async (payload: string | string[], notes?: Record<string, string>) => {
     try {
@@ -316,7 +318,7 @@ export default function WavesPage() {
         {waves.isLoading && <Loading />}
         {waves.error && <Empty text={(waves.error as Error).message} />}
         {waves.data && (
-          <div className="table-wrap">
+          <div className="table-wrap" ref={virtual.ref}>
             <table className="tbl">
               <thead>
                 <tr>
@@ -335,7 +337,12 @@ export default function WavesPage() {
                     <td colSpan={7} className="empty-cell"><Empty text="当天还没有登记波次" /></td>
                   </tr>
                 )}
-                {waves.data.rows.map((row) => (
+                {virtual.topPad > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} style={{ height: virtual.topPad, padding: 0, border: 0 }} />
+                  </tr>
+                )}
+                {waves.data.rows.slice(virtual.start, virtual.end).map((row) => (
                   <tr key={row.id}>
                     <td>
                       {row.wave_no}
@@ -370,6 +377,11 @@ export default function WavesPage() {
                     </td>
                   </tr>
                 ))}
+                {virtual.bottomPad > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={7} style={{ height: virtual.bottomPad, padding: 0, border: 0 }} />
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
