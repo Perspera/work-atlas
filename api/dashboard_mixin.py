@@ -19,7 +19,7 @@ from api.boards_init import (
     ensure_page_dashboards,
     ensure_user_dashboards,
 )
-from api.runtime import CONFIG, HUB, ApiError
+from api.runtime import CONFIG, HUB, ApiError, log_line
 
 
 # ---------------------------------------------------------------- 布局 / 外观校验
