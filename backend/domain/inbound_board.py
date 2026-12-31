@@ -22,6 +22,7 @@ import time
 
 from backend.core import db
 from backend.core import snapshots
+from backend.domain import inbound_data
 from backend.domain.inbound_flow import (
     ALERT_DEFAULTS, _DEFAULTS, _parse_dt, _source_of_unreceived,
     _source_of_unshipped, _center_of, UNKNOWN_CENTER,
@@ -135,6 +136,79 @@ def _threshold_map(sconn, codes):
             else:
                 out[(wh, key)] = (default, False, False)
     return out, confirmed
+
+
+def _resolve_anchor_now(anchor, now):
+    """与 build_board 一致：缺省取当前业务日/当前时间；anchor 与 now 不同日按 anchor 23:59:59。"""
+    try:
+        anchor_day = datetime.datetime.strptime(str(anchor)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        anchor_day = datetime.date.today()
+    now_dt = _parse_dt(now) if now else _parse_dt(db.now_str())
+    if now_dt is None:
+        now_dt = datetime.datetime.combine(anchor_day, datetime.time(23, 59, 59))
+    if anchor_day != now_dt.date():
+        now_dt = datetime.datetime.combine(anchor_day, datetime.time(23, 59, 59))
+    return anchor_day, now_dt
+
+
+def is_eta_load_visible(conn, code, load_id, anchor=None, now=None, snapshot_path=None):
+    """（仓, 装载单）当前是否在入库看板可设 ETA 的位置：近 3 日在途或在途超期未确认。
+
+    轻量只读校验：只查该仓该 load_id 的 dm_box_status 行与生效阈值，不构建整个看板。
+    无快照/读取失败、单箱（无 load_id）、已到货、未启用/未确认超期阈值的车次返回 False。
+    """
+    code = str(code or "").strip()
+    load_id = str(load_id or "").strip()
+    if not code or not load_id:
+        return False
+    anchor_day, now_dt = _resolve_anchor_now(
+        anchor if anchor else db.today_str(), now)
+    path = snapshot_path or snapshots.snapshot_db_path()
+    if not path or not os.path.isfile(path):
+        return False
+    sconn = None
+    try:
+        sconn = snapshots.connect(readonly=True, path=path)
+        if sconn.execute(
+                "SELECT 1 FROM dm_snapshot_versions WHERE warehouse_code=? LIMIT 1",
+                (code,)).fetchone() is None:
+            return False
+        rows = sconn.execute(
+            "SELECT load_id, load_time, arrival_time FROM dm_box_status "
+            "WHERE warehouse_code=? AND TRIM(load_id)=?",
+            (code, load_id)).fetchall()
+        load_min = None
+        arr_min = None
+        for row in rows:
+            if not str(row[0] or "").strip():
+                continue
+            lt = _parse_dt(row[1])
+            if lt is not None and (load_min is None or lt < load_min):
+                load_min = lt
+            at = _parse_dt(row[2])
+            if at is not None and (arr_min is None or at < arr_min):
+                arr_min = at
+        if load_min is None or arr_min is not None:
+            return False
+        transit_start = anchor_day - datetime.timedelta(days=2)
+        if transit_start <= load_min.date() <= anchor_day:
+            return True
+        thr, _confirmed = _threshold_map(sconn, [code])
+        value, enabled, _c = thr.get(
+            (code, "transit_unconfirmed_overdue"),
+            (_DEFAULT_VALUES["transit_unconfirmed_overdue"], False, False))
+        if not enabled:
+            return False
+        return (now_dt - load_min) > datetime.timedelta(days=value)
+    except (sqlite3.Error, OSError, ValueError):
+        return False
+    finally:
+        if sconn is not None:
+            try:
+                sconn.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _fmt_distribution(counter, limit=3):
@@ -571,28 +645,25 @@ def _pending_overdue_rows(conn, codes, anchor, ref_now, thr):
     out = []
     if not codes:
         return out
+    from_sql, base_params = inbound_data.canonical_from(codes)
     sql = (
         "SELECT l.warehouse_code, l.recv_date, l.recv_no, l.part_code, l.part_name, l.suggest_loc, "
         "l.qty_recv, l.qty_put, COALESCE(p.price, 0) AS price, l.ext_no, l.zone_code, l.zone_name "
-        "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.warehouse_code IN (%s) AND l.authority = 'dm' "
-        "AND COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?"
-        % _in_clause(codes)
+        "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+        "WHERE COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?" % from_sql
     )
     try:
-        rows = conn.execute(sql, list(codes) + [anchor]).fetchall()
+        rows = conn.execute(sql, base_params + [anchor]).fetchall()
     except sqlite3.Error:
         # 极简测试库可能缺新列（ext_no / zone_code / zone_name）
         sql = (
             "SELECT l.warehouse_code, l.recv_date, l.recv_no, l.part_code, '' AS part_name, '' AS suggest_loc, "
             "l.qty_recv, l.qty_put, COALESCE(p.price, 0) AS price, '' AS ext_no, '' AS zone_code, '' AS zone_name "
-            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.warehouse_code IN (%s) AND l.authority = 'dm' "
-            "AND COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?"
-            % _in_clause(codes)
+            "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?" % from_sql
         )
         try:
-            rows = conn.execute(sql, list(codes) + [anchor]).fetchall()
+            rows = conn.execute(sql, base_params + [anchor]).fetchall()
         except sqlite3.Error:
             return out
     for row in rows:
@@ -641,22 +712,23 @@ def _daily_series(conn, codes, anchor):
     recv = {}
     put = {}
     if codes:
+        from_sql, base_params = inbound_data.canonical_from(codes)
         try:
             for row in conn.execute(
                     "SELECT l.recv_date AS d, COUNT(*) AS lines, "
                     "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
                     "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount "
-                    "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-                    "WHERE l.warehouse_code IN (%s) AND l.recv_date BETWEEN ? AND ? GROUP BY l.recv_date"
-                    % _in_clause(codes), list(codes) + [month_from, anchor]):
+                    "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+                    "WHERE l.recv_date BETWEEN ? AND ? GROUP BY l.recv_date" % from_sql,
+                    base_params + [month_from, anchor]):
                 recv[str(row[0] or "")] = (int(row[1] or 0), float(row[2] or 0.0), float(row[3] or 0.0))
             for row in conn.execute(
                     "SELECT l.put_date AS d, COUNT(*) AS lines, "
                     "COALESCE(SUM(COALESCE(l.qty_put, 0)), 0) AS qty, "
                     "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount "
-                    "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-                    "WHERE l.warehouse_code IN (%s) AND l.put_date BETWEEN ? AND ? GROUP BY l.put_date"
-                    % _in_clause(codes), list(codes) + [month_from, anchor]):
+                    "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+                    "WHERE l.put_date BETWEEN ? AND ? GROUP BY l.put_date" % from_sql,
+                    base_params + [month_from, anchor]):
                 put[str(row[0] or "")] = (int(row[1] or 0), float(row[2] or 0.0), float(row[3] or 0.0))
         except sqlite3.Error:
             pass
@@ -680,51 +752,49 @@ def _daily_series(conn, codes, anchor):
 
 
 def _received_by_source(conn, codes, anchor):
-    """本月至今已收 vs 已上架（按外部单号前缀推导来源库房；仅 DM 行有外部单号）。"""
+    """本月至今已收 vs 已上架（同一批 recv_date 当月收货行；按订单类型+外部单号映射来源）。"""
     month_from = anchor[:8] + "01"
-    recv = {}
-    put = {}
     if not codes:
         return []
-    marks = _in_clause(codes)
+    from_sql, base_params = inbound_data.canonical_from(codes)
     try:
-        for row in conn.execute(
-                "SELECT l.ext_no, COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0), "
-                "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) "
-                "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-                "WHERE l.warehouse_code IN (%s) AND l.authority = 'dm' "
-                "AND COALESCE(l.ext_no, '') <> '' AND l.recv_date BETWEEN ? AND ? GROUP BY l.ext_no"
-                % marks, list(codes) + [month_from, anchor]):
-            source = _source_of_unshipped(row[0])
-            item = recv.setdefault(source, {"qty": 0.0, "amount": 0.0})
-            item["qty"] += float(row[1] or 0.0)
-            item["amount"] += float(row[2] or 0.0)
-        for row in conn.execute(
-                "SELECT l.ext_no, COALESCE(SUM(COALESCE(l.qty_put, 0)), 0), "
-                "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) "
-                "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-                "WHERE l.warehouse_code IN (%s) AND l.authority = 'dm' "
-                "AND COALESCE(l.ext_no, '') <> '' AND l.put_date BETWEEN ? AND ? GROUP BY l.ext_no"
-                % marks, list(codes) + [month_from, anchor]):
-            source = _source_of_unshipped(row[0])
-            item = put.setdefault(source, {"qty": 0.0, "amount": 0.0})
-            item["qty"] += float(row[1] or 0.0)
-            item["amount"] += float(row[2] or 0.0)
+        rows = conn.execute(
+            "SELECT l.order_type, COALESCE(l.ext_no, '') AS ext_no, "
+            "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS recv_qty, "
+            "COALESCE(SUM(CASE WHEN COALESCE(l.qty_put, 0) > COALESCE(l.qty_recv, 0) "
+            "THEN COALESCE(l.qty_recv, 0) ELSE COALESCE(l.qty_put, 0) END), 0) AS put_qty, "
+            "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS recv_amount, "
+            "COALESCE(SUM(CASE WHEN COALESCE(l.qty_put, 0) > COALESCE(l.qty_recv, 0) "
+            "THEN COALESCE(l.qty_recv, 0) ELSE COALESCE(l.qty_put, 0) END * COALESCE(p.price, 0)), 0) "
+            "AS put_amount "
+            "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE l.recv_date BETWEEN ? AND ? "
+            "GROUP BY l.order_type, COALESCE(l.ext_no, '')" % from_sql,
+            base_params + [month_from, anchor],
+        ).fetchall()
     except sqlite3.Error:
         return []
+    acc = {}
+    for row in rows:
+        source = inbound_data.source_of_receipt(row[0], row[1])
+        item = acc.setdefault(source, {"recv_qty": 0.0, "put_qty": 0.0, "recv_amount": 0.0, "put_amount": 0.0})
+        item["recv_qty"] += float(row[2] or 0.0)
+        item["put_qty"] += float(row[3] or 0.0)
+        item["recv_amount"] += float(row[4] or 0.0)
+        item["put_amount"] += float(row[5] or 0.0)
     out = []
-    for source in sorted(set(recv) | set(put)):
-        r = recv.get(source) or {"qty": 0.0, "amount": 0.0}
-        p = put.get(source) or {"qty": 0.0, "amount": 0.0}
-        pending = max(0.0, r["qty"] - p["qty"])
+    for source, item in acc.items():
+        recv_qty = item["recv_qty"]
+        put_qty = min(item["put_qty"], recv_qty)
+        pending = max(0.0, recv_qty - put_qty)
         out.append({
             "source_name": source,
-            "recv_qty": _r(r["qty"], 4),
-            "put_qty": _r(p["qty"], 4),
+            "recv_qty": _r(recv_qty, 4),
+            "put_qty": _r(put_qty, 4),
             "pending_qty": _r(pending, 4),
-            "put_rate": _r(p["qty"] / r["qty"] * 100.0, 2) if r["qty"] > 0 else 0.0,
-            "recv_amount": _r(r["amount"]),
-            "put_amount": _r(p["amount"]),
+            "put_rate": _r(put_qty / recv_qty * 100.0, 2) if recv_qty > 0 else 0.0,
+            "recv_amount": _r(item["recv_amount"]),
+            "put_amount": _r(item["put_amount"]),
         })
     out.sort(key=lambda x: (-x["recv_qty"], x["source_name"]))
     return out
@@ -870,6 +940,7 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
             continue
         if (now_dt - x["load_dt"]) > datetime.timedelta(days=value):
             waited = max(0, int((now_dt - x["load_dt"]).total_seconds() // 86400))
+            eta = eta_map.get((x["wh"], x["load_id"]), ("", "")) if x["load_id"] else ("", "")
             transit_overdue_rows.append({
                 "warehouse_code": x["wh"],
                 "load_id": x["load_id"] or x["box_no"],
@@ -882,6 +953,8 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
                 "qty": x["qty"],
                 "amount": x["amount"],
                 "type": x["type"],
+                "eta_date": eta[0],
+                "eta_half": eta[1],
             })
     transit_overdue_rows.sort(key=lambda x: (x["load_time"], x["load_id"]))
 

@@ -9,6 +9,7 @@
 """
 import math
 import sqlite3
+from collections.abc import Mapping
 
 from backend.core import db
 from backend.core import snapshots
@@ -234,12 +235,25 @@ def save_draft(sconn, warehouse_code, items, now=None):
     return {"warehouse_code": code, "items": normalized, "updated_at": stamp}
 
 
+def _actor_of(user):
+    """把确认人统一成可按 key 读取的映射，兼容 dict、sqlite3.Row 等行对象。"""
+    if isinstance(user, Mapping):
+        return user
+    keys = getattr(user, "keys", None)
+    if callable(keys):
+        try:
+            return {key: user[key] for key in keys()}
+        except (IndexError, KeyError, TypeError):
+            return {}
+    return {}
+
+
 def confirm(sconn, warehouse_code, user, now=None):
     """把当前草稿完整复制为生效值并记录确认人；未保存过草稿时按默认值确认。"""
     code = str(warehouse_code or "").strip()
     if not code:
         raise AlertConfigError("warehouse_code 不能为空")
-    actor = user if isinstance(user, dict) else {}
+    actor = _actor_of(user)
     username = str(actor.get("username") or "").strip()
     if not username:
         raise AlertConfigError("确认人不能为空")

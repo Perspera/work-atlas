@@ -16,11 +16,12 @@ import {
 } from "../lib/widget-appearance";
 import { BarChart, DonutChart, FunnelChart, LineChart } from "../components/charts";
 import { Empty, Loading } from "../components/ui";
+import { InboundWidgetCard } from "./inbound-widgets";
 import { PendingDetailModal } from "./pending-detail";
 
 export interface LayoutWidget {
   id: string;
-  type: "kpi" | "bar" | "line" | "pie" | "funnel" | "table" | "detail" | "alert" | "progress" | "text" | "cards";
+  type: "kpi" | "bar" | "line" | "pie" | "funnel" | "table" | "detail" | "alert" | "progress" | "text" | "cards" | "inbound";
   title: string;
   spec?: Record<string, unknown>;
   text?: string;
@@ -551,7 +552,7 @@ async function flushWidgetBatch() {
   }
 }
 
-export function WidgetCard({
+function GenericWidgetCard({
   widget,
   date,
   mode = "live",
@@ -692,6 +693,22 @@ export function WidgetCard({
       </div>
     </section>
   );
+}
+
+export function WidgetCard(props: Parameters<typeof GenericWidgetCard>[0]) {
+  if (props.widget.type === "inbound") {
+    return (
+      <InboundWidgetCard
+        widget={props.widget}
+        date={props.date}
+        actions={props.actions}
+        fontSize={props.fontSize}
+        rowHeight={props.rowHeight}
+        editable={props.editable}
+      />
+    );
+  }
+  return <GenericWidgetCard {...props} />;
 }
 
 /**

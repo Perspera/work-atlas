@@ -404,12 +404,96 @@ PAGE_METRICS_ESCAPE = [
         "limit": 12, "orientation": "horizontal"}, 0, 6, 12, 4),
 ]
 
+# ============================================================
+# 入库总览：专用看板组件（type="inbound" + spec.block）
+# 默认布局按设计板块顺序，拆成可在看板总台独立拖拽/缩放/隐藏的组件。
+# ============================================================
+INBOUND_BLOCKS = [
+    {"block": "kpi_transit", "title": "在途车次", "kpi": True,
+     "desc": "未确认到货且近 3 天装载的在途车次、箱数、件数与金额"},
+    {"block": "kpi_unshipped", "title": "已装箱未发运", "kpi": True,
+     "desc": "已装箱未发运的箱数、件数、金额与最早装箱日期"},
+    {"block": "kpi_tomorrow", "title": "明天到货车次", "kpi": True,
+     "desc": "已设置预计到货时间为明天的在途车次"},
+    {"block": "kpi_arrived_today", "title": "今日已到车次", "kpi": True,
+     "desc": "到货清点时间落在业务日的车次、箱数、件数与金额"},
+    {"block": "kpi_today_received", "title": "今日已收", "kpi": True,
+     "desc": "业务日收货行数、金额与件数"},
+    {"block": "kpi_today_putaway", "title": "今日已上架", "kpi": True,
+     "desc": "业务日上架行数、金额、件数与今日上架率"},
+    {"block": "kpi_month_received", "title": "本月已收", "kpi": True,
+     "desc": "当月 1 日至业务日的收货行数、金额与件数"},
+    {"block": "kpi_month_unreceived", "title": "本月未收", "kpi": True,
+     "desc": "当前未收结余的行数、金额与件数"},
+    {"block": "inbound_alerts", "title": "预警与明细", "kpi": False,
+     "desc": "5 类到期预警卡（点击切换）及对应明细表"},
+    {"block": "transit_by_center", "title": "在途 · 按中心仓", "kpi": False,
+     "desc": "在途车次按中心仓汇总"},
+    {"block": "arrived_by_center", "title": "今日已到 · 按中心仓", "kpi": False,
+     "desc": "今日已到车次按中心仓汇总"},
+    {"block": "transit_by_load", "title": "在途车次明细", "kpi": False,
+     "desc": "在途装载单明细，含类型、同车整车单与人工预计到货时间"},
+    {"block": "arrived_by_load", "title": "今日已到车次明细", "kpi": False,
+     "desc": "今日已到装载单明细，含到货确认时间、类型与同车整车单"},
+    {"block": "unshipped_by_source", "title": "未发 · 按来源库房", "kpi": False,
+     "desc": "已装箱未发运按来源库房汇总"},
+    {"block": "unreceived_by_source", "title": "未收 · 按来源库房", "kpi": False,
+     "desc": "未收结余按来源库房汇总与金额分布"},
+    {"block": "unreceived_by_date", "title": "未收 · 按订单日期", "kpi": False,
+     "desc": "未收结余按订单日期汇总，超期日期标记"},
+    {"block": "received_vs_putaway", "title": "已收 vs 上架 · 按来源库房", "kpi": False,
+     "desc": "本月收货按来源库房的收货量、已上架量、未上架量与上架率"},
+    {"block": "pending_by_zone", "title": "已收货未上架 · 按库区", "kpi": False,
+     "desc": "已收货未上架按库区汇总与行数分布"},
+    {"block": "pending_by_date_zone", "title": "已收货未上架 · 按收货日期 × 库区", "kpi": False,
+     "desc": "近 3 个收货日的已收货未上架行数按库区簇状柱"},
+    {"block": "hourly_lines", "title": "当天每小时收货 / 上架 · 行数", "kpi": False,
+     "desc": "业务日每小时收货与上架行数折线"},
+    {"block": "hourly_amount", "title": "当天每小时收货 / 上架 · 金额", "kpi": False,
+     "desc": "业务日每小时收货与上架金额折线（万元）"},
+    {"block": "daily_lines", "title": "每日收货 / 上架 · 行数", "kpi": False,
+     "desc": "本月每日收货与上架行数折线"},
+    {"block": "daily_amount", "title": "每日收货 / 上架 · 金额", "kpi": False,
+     "desc": "本月每日收货与上架金额折线（万元）"},
+    {"block": "detail_links", "title": "明细下钻", "kpi": False,
+     "desc": "各明细入口与字段说明"},
+]
+
+_INBOUND_BLOCK_MAP = {item["block"]: item for item in INBOUND_BLOCKS}
+_INBOUND_LAYOUT = [
+    ("kpi_transit", 0, 0, 3, 3), ("kpi_unshipped", 3, 0, 3, 3),
+    ("kpi_tomorrow", 6, 0, 3, 3), ("kpi_arrived_today", 9, 0, 3, 3),
+    ("kpi_today_received", 0, 3, 3, 3), ("kpi_today_putaway", 3, 3, 3, 3),
+    ("kpi_month_received", 6, 3, 3, 3), ("kpi_month_unreceived", 9, 3, 3, 3),
+    ("inbound_alerts", 0, 6, 12, 12),
+    ("transit_by_center", 0, 18, 6, 6), ("arrived_by_center", 6, 18, 6, 6),
+    ("transit_by_load", 0, 24, 12, 7), ("arrived_by_load", 0, 31, 12, 7),
+    ("unshipped_by_source", 0, 38, 12, 5),
+    ("unreceived_by_source", 0, 43, 12, 6), ("unreceived_by_date", 0, 49, 12, 7),
+    ("received_vs_putaway", 0, 56, 12, 6),
+    ("pending_by_zone", 0, 62, 12, 6), ("pending_by_date_zone", 0, 68, 12, 6),
+    ("hourly_lines", 0, 74, 6, 6), ("hourly_amount", 6, 74, 6, 6),
+    ("daily_lines", 0, 80, 6, 7), ("daily_amount", 6, 80, 6, 7),
+    ("detail_links", 0, 87, 12, 5),
+]
+PAGE_INBOUND = [
+    _w(
+        "in-%s" % block,
+        "inbound",
+        _INBOUND_BLOCK_MAP[block]["title"],
+        {"block": block},
+        x, y, w, h,
+    )
+    for block, x, y, w, h in _INBOUND_LAYOUT
+]
+
 PAGE_TEMPLATES = [
     {"key": "overview", "name": "今日总览", "widgets": PAGE_OVERVIEW},
     {"key": "labor", "name": "人工作业量", "widgets": PAGE_LABOR},
     {"key": "labor_summary", "name": "人工作业量 · 汇总", "widgets": PAGE_LABOR_SUMMARY},
     {"key": "metrics", "name": "指标监控", "widgets": PAGE_METRICS},
     {"key": "metrics_escape", "name": "本地拦截分析", "widgets": PAGE_METRICS_ESCAPE},
+    {"key": "inbound", "name": "入库总览", "widgets": PAGE_INBOUND},
 ]
 
 # 没有独立导航项的子页面复用所属导航页的权限。

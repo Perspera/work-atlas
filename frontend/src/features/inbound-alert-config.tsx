@@ -225,6 +225,7 @@ export function InboundAlertConfigModal({
       if (kind === "confirm") {
         toast(`已确认 ${current.warehouse_name} 阈值`, "ok");
         void queryClient.invalidateQueries({ queryKey: ["inbound-overview"] });
+        void queryClient.invalidateQueries({ queryKey: ["inbound-board"] });
       } else {
         toast("草稿已保存，确认前不生效", "ok");
       }

@@ -172,6 +172,8 @@ class InboundMixin:
             parsed, eta_half = "", ""
         if code not in warehouses.effective_warehouse_codes(self.conn, self.user):
             raise ApiError(403, "无权修改该仓库的预计到货时间")
+        if parsed and not inbound_board.is_eta_load_visible(self.conn, code, load_id):
+            raise ApiError(404, "该仓库当前入库看板上没有这个装载单")
         now = db.now_str()
         user = self.user
         try:
@@ -187,10 +189,17 @@ class InboundMixin:
                     "updated_by=excluded.updated_by, updated_at=excluded.updated_at",
                     (code, load_id, parsed, eta_half, username, now),
                 )
+                self.conn.commit()
             else:
-                self.conn.execute(
+                cursor = self.conn.execute(
                     "DELETE FROM inbound_load_eta WHERE warehouse_code=? AND load_id=?", (code, load_id))
-            self.conn.commit()
+                deleted = cursor.rowcount
+                self.conn.commit()
+                if not deleted:
+                    # 原本不存在：幂等成功，不写审计、不推进版本、无需清缓存。
+                    self.json_out({"ok": True, "warehouse_code": code, "load_id": load_id,
+                                   "eta_date": "", "eta_half": ""})
+                    return
         except sqlite3.Error:
             raise ApiError(503, "预计到货时间保存失败，请稍后重试")
         inbound_board.clear_board_cache()
