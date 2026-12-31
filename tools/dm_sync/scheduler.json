@@ -1,5 +1,11 @@
 {
   "config_source": "cloud",
   "cloud_base_url": "http://8.163.57.96:18081",
-  "timeout": 10.0
+  "timeout": 10.0,
+  "watermark": {
+    "enabled": true,
+    "overlap_seconds": 1800,
+    "full_reconcile_minutes": 30,
+    "full_replay": false
+  }
 }

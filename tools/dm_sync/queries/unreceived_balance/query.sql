@@ -11,7 +11,8 @@ LEFT JOIN (
   WHERE 日期 >= '2026-12-01'
   GROUP BY 外部单号
 ) BV ON BV.EXT_NO = A.EXTERNASNNO
-WHERE A.ENTRYDT >= '2026-12-01' AND A.ENTRYDT <= '{window_end}'
+WHERE A.ENTRYDT >= TO_DATE('{window_end}', 'yyyy-mm-dd hh24:mi:ss') - 60
+  AND A.ENTRYDT <= TO_DATE('{window_end}', 'yyyy-mm-dd hh24:mi:ss')
   AND A.TYPE IN ('01', '04') AND A.ASNNO NOT LIKE 'V%' AND A.ASNNO NOT LIKE 'ASN1%'
 GROUP BY A.ASNNO, S.SKU
 HAVING SUM(S.QTYRECEIVED) < SUM(S.QTYEXPECTED)

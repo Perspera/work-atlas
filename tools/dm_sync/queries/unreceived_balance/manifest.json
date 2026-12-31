@@ -1,7 +1,7 @@
 {
   "code": "unreceived_balance",
   "name": "未收结余（状态快照）",
-  "description": "按 ASN+SKU 汇总 2026-12-01 起未收完的入库单（TYPE 01/04、排除 V%/ASN1% 外部单）；不按 ASN 状态过滤；带 ASN 状态、完整外部单号及未收箱数/装载单数（按外部单号匹配 V_BOX_DETAIL）。整仓快照，仅保留最新一次。",
+  "description": "按 ASN+SKU 汇总近 60 天未收完的入库单（TYPE 01/04、排除 V%/ASN1% 外部单；起始日按 window_end 滚动 60 天）；不按 ASN 状态过滤；带 ASN 状态、完整外部单号及未收箱数/装载单数（按外部单号匹配 V_BOX_DETAIL）。整仓快照，仅保留最新一次。",
   "dataset": "snapshot",
   "ds_id": 5,
   "mode": "snapshot_only",
@@ -12,7 +12,7 @@
     "window_start": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 30},
     "window_end": {"type": "datetime", "required": false, "format": "YYYY-MM-DD HH:MM:SS", "max_window_days": 30}
   },
-  "business_time_field": "A.ENTRYDT（订单日期）；固定从 2026-12-01 起取全部未收完单，window_start 不参与业务筛选",
+  "business_time_field": "A.ENTRYDT（订单日期）；按 window_end 滚动 60 天取未收完单，window_start 不参与业务筛选",
   "key_fields": ["asn_no", "sku"],
   "columns": ["asn_no", "sku", "asn_type", "ext_prefix", "entry_dt", "qty_expected", "qty_received", "asn_status", "ext_no", "box_count", "load_count"],
   "column_map": {

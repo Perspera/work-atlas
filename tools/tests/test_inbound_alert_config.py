@@ -13,6 +13,7 @@ if ROOT not in sys.path:
 
 from backend.core import snapshots  # noqa: E402
 from backend.domain import inbound_alert_config as cfg  # noqa: E402
+from backend.domain import inbound_board  # noqa: E402
 from backend.domain import inbound_flow  # noqa: E402
 from api.runtime import ApiError  # noqa: E402
 from api.inbound_mixin import InboundMixin  # noqa: E402
@@ -159,6 +160,122 @@ def test_draft_and_confirm_lifecycle_per_warehouse():
             raise AssertionError("缺少确认人应被拒绝")
     finally:
         cfg.warehouses.list_warehouses = original_list
+        sc.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_board_alerts_follow_confirmed_warehouses_not_draft():
+    """入库 board 的预警只认已确认仓的生效阈值：草稿不生效，重确认后按新值重算。"""
+    tmp, path, sc = _temp_store()
+    main = sqlite3.connect(":memory:")
+    try:
+        for code in ("WMWHSE1", "WMWHSE2"):
+            sc.execute(
+                "INSERT INTO dm_snapshot_versions (dataset, warehouse_code, snapshot_at, row_count) "
+                "VALUES ('unreceived_balance', ?, '2026-12-30 12:00:00', 1)", (code,))
+            # 业务日 2026-12-30 时已等待 5 天多：默认阈值 15 天不超期，确认成 2 天才超期。
+            sc.execute(
+                "INSERT INTO dm_unreceived_balance "
+                "(warehouse_code, asn_no, sku, asn_type, ext_prefix, entry_dt, qty_expected, qty_received, "
+                "qty_open, snapshot_at, ext_no, box_count, load_count) "
+                "VALUES (?, 'ASN-OLD-1', 'SKU-1', '采购入库', '', '2026-12-25 08:00:00', 10, 0, 10, "
+                "'2026-12-30 12:00:00', '', 1, 1)", (code,))
+
+        anchor, now = "2026-12-30", "2026-12-30 12:05:00"
+        codes = ["WMWHSE1", "WMWHSE2"]
+
+        def alerts_of(board):
+            return {item["key"]: item for item in board["alerts"]}
+
+        def board_for(visible):
+            return inbound_board.build_board(main, visible, anchor, now=now, snapshot_path=path)
+
+        # 草稿把未收超期阈值改到 2 天，但未确认时 board 不返回任何预警。
+        cfg.save_draft(sc, "WMWHSE1", _items(unreceived_overdue=(2.0, True)), now="2026-12-30 12:01:00")
+        before = board_for(codes)
+        assert before["available"] is True
+        assert before["thresholds_confirmed"] is False and before["confirmed_warehouses"] == []
+        assert before["alerts"] == []
+
+        # 确认 WMWHSE1（revision=1）：只有该仓生效，board 反映已确认仓并按其阈值算出超期。
+        cfg.confirm(sc, "WMWHSE1", {"username": "tester", "display_name": "测试管理员"}, now="2026-12-30 12:02:00")
+        row = sc.execute(
+            "SELECT revision, confirmed_by FROM dm_alert_confirmations WHERE warehouse_code='WMWHSE1'"
+        ).fetchone()
+        assert tuple(row) == (1, "tester")
+        first = board_for(codes)
+        assert first["thresholds_confirmed"] is False
+        assert first["confirmed_warehouses"] == ["WMWHSE1"]
+        alert = alerts_of(first)["unreceived_overdue"]
+        assert (alert["threshold"], alert["count"]) == (2.0, 1)
+        assert board_for(["WMWHSE1"])["thresholds_confirmed"] is True
+
+        # 确认后再改草稿不生效：board 仍按已生效的 2 天计算。
+        cfg.save_draft(sc, "WMWHSE1", _items(unreceived_overdue=(50.0, True)), now="2026-12-30 12:03:00")
+        alert = alerts_of(board_for(codes))["unreceived_overdue"]
+        assert (alert["threshold"], alert["count"]) == (2.0, 1)
+
+        # 重新确认：revision 递增为 2，board 按新阈值 50 天重算，5 天多的种子行不再超期。
+        second = cfg.confirm(sc, "WMWHSE1", {"username": "tester"}, now="2026-12-30 12:04:00")
+        assert second["revision"] == 2
+        row = sc.execute(
+            "SELECT revision, confirmed_by_name FROM dm_alert_confirmations WHERE warehouse_code='WMWHSE1'"
+        ).fetchone()
+        assert tuple(row) == (2, "tester")
+        alert = alerts_of(board_for(codes))["unreceived_overdue"]
+        assert (alert["threshold"], alert["count"]) == (50.0, 0)
+
+        # 确认第二个仓（默认阈值 15 天，revision=1）：两仓均确认，board 阈值不再唯一但确认仓齐全。
+        cfg.confirm(sc, "WMWHSE2", {"username": "tester"}, now="2026-12-30 12:05:00")
+        row = sc.execute(
+            "SELECT revision FROM dm_alert_confirmations WHERE warehouse_code='WMWHSE2'"
+        ).fetchone()
+        assert int(row[0]) == 1
+        both = board_for(codes)
+        assert both["thresholds_confirmed"] is True
+        assert both["confirmed_warehouses"] == ["WMWHSE1", "WMWHSE2"]
+        alert = alerts_of(both)["unreceived_overdue"]
+        assert alert["threshold_values"] == [15.0, 50.0] and alert["threshold"] is None and alert["count"] == 0
+    finally:
+        main.close()
+        sc.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_confirm_accepts_sqlite_row_user():
+    """总部不带仓头时 self.user 是 sqlite3.Row：confirm 必须能读取确认人并正常落库。"""
+    tmp, path, sc = _temp_store()
+    actor_conn = sqlite3.connect(":memory:")
+    actor_conn.row_factory = sqlite3.Row
+    try:
+        actor = actor_conn.execute(
+            "SELECT 'admin' AS username, '管理员' AS display_name"
+        ).fetchone()
+        assert isinstance(actor, sqlite3.Row)
+        result = cfg.confirm(sc, "WMWHSE1", actor, now="2026-12-30 14:00:00")
+        assert result["revision"] == 1 and result["confirmed_by"] == "admin"
+        assert result["confirmed_by_name"] == "管理员"
+        row = sc.execute(
+            "SELECT revision, confirmed_by, confirmed_by_name, confirmed_at "
+            "FROM dm_alert_confirmations WHERE warehouse_code='WMWHSE1'"
+        ).fetchone()
+        assert tuple(row) == (1, "admin", "管理员", "2026-12-30 14:00:00")
+        active_count = sc.execute(
+            "SELECT COUNT(*) FROM dm_alert_active WHERE warehouse_code='WMWHSE1'"
+        ).fetchone()[0]
+        assert active_count == 5
+        # 无确认人（None / 空字典 / 空 Row）仍按原文案拒绝，且不产生确认记录。
+        empty_row = actor_conn.execute("SELECT '' AS username, '' AS display_name").fetchone()
+        for empty in (None, {}, empty_row):
+            try:
+                cfg.confirm(sc, "WMWHSE2", empty)
+            except cfg.AlertConfigError as exc:
+                assert "确认人不能为空" in str(exc)
+            else:
+                raise AssertionError("缺少确认人应被拒绝")
+        assert not sc.execute("SELECT 1 FROM dm_alert_confirmations WHERE warehouse_code='WMWHSE2'").fetchone()
+    finally:
+        actor_conn.close()
         sc.close()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -331,6 +448,8 @@ if __name__ == "__main__":
     tests = [
         test_normalize_items_validation,
         test_draft_and_confirm_lifecycle_per_warehouse,
+        test_board_alerts_follow_confirmed_warehouses_not_draft,
+        test_confirm_accepts_sqlite_row_user,
         test_confirm_rolls_back_when_active_write_fails,
         test_api_permissions_audit_and_cache,
         test_routes_registered,

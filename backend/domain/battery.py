@@ -24,19 +24,34 @@ def _battery_filter(has_parts):
     return "TRIM(REPLACE(COALESCE(s.part_name, ''), char(12288), '')) LIKE '动力电池总成%'"
 
 
-def _candidate_sql(conn):
+def _has_column(conn, table, column):
+    """旧库兼容：未跑迁移的连接可能还没有 warehouse_code 列。"""
+    try:
+        return any(r["name"] == column for r in conn.execute("PRAGMA table_info(%s)" % table))
+    except Exception:
+        return False
+
+
+def _candidate_sql(conn, warehouse_code=None):
     has_parts = _has_parts(conn)
+    ship_has_wh = _has_column(conn, "ship_lines", "warehouse_code")
+    conf_has_wh = _has_column(conn, "battery_confirmations", "warehouse_code")
+    wh_expr = "s.warehouse_code" if ship_has_wh else "'WMWHSE1'"
     where = [
         "TRIM(COALESCE(s.group_no, '')) <> ''",
         "COALESCE(s.part_code, '') <> ''",
         "COALESCE(s.order_date, '') <> ''",
         _battery_filter(has_parts),
     ]
+    params = []
+    if warehouse_code is not None:
+        where.append("%s = ?" % wh_expr)
+        params.append(warehouse_code)
     join_parts = "LEFT JOIN battery_parts bp_name ON bp_name.part_code = s.part_code" if has_parts else ""
     outer_parts = "LEFT JOIN battery_parts bp_name ON bp_name.part_code = c.part_code"
     base = """
 WITH cand AS (
-  SELECT s.order_date, s.group_no, s.part_code,
+  SELECT s.order_date, s.group_no, s.part_code, %s AS warehouse_code,
          MAX(s.dealer_full) AS dealer_full,
          MAX(s.part_name) AS line_part_name,
          COUNT(*) AS lines,
@@ -48,7 +63,7 @@ WITH cand AS (
   FROM ship_lines s
   %s
   WHERE %s
-  GROUP BY s.order_date, s.group_no, s.part_code
+  GROUP BY s.order_date, s.group_no, s.part_code, %s
 ),
 dealer_keys AS (
   SELECT c.dealer_full AS dealer_full,
@@ -86,18 +101,22 @@ LEFT JOIN dealer_map dm ON dm.full_name = c.dealer_full
 LEFT JOIN dealer_pick pk ON pk.dealer_full = c.dealer_full
 LEFT JOIN battery_dealer_map d ON d.dealer_full = pk.map_dealer_full
 LEFT JOIN battery_confirmations cf
-       ON cf.order_date = c.order_date AND cf.group_no = c.group_no AND cf.part_code = c.part_code
-""" % (join_parts, " AND ".join(where), outer_parts)
-    return has_parts, base
+       ON cf.order_date = c.order_date AND cf.group_no = c.group_no
+      AND cf.part_code = c.part_code AND %s
+""" % (wh_expr, join_parts, " AND ".join(where), wh_expr, outer_parts,
+       ("cf.warehouse_code = c.warehouse_code" if conf_has_wh
+        else "c.warehouse_code = 'WMWHSE1'"))
+    return has_parts, base, params
 
 
 def rows(conn, date_from="", date_to="", q="", status="", page=1, page_size=50,
-         with_amount=True, order_from="", order_to="", reg_from="", reg_to=""):
+         with_amount=True, order_from="", order_to="", reg_from="", reg_to="",
+         warehouse_code=None):
     page = max(1, int(page or 1))
     # page_size=None（或 <=0）表示不分页，导出用；界面请求仍按 1..5000 钳制
     unpaged, page_size = exporting.page_args(page_size, 5000)
-    has_parts, base = _candidate_sql(conn)
-    conds, params = [], []
+    has_parts, base, base_params = _candidate_sql(conn, warehouse_code=warehouse_code)
+    conds, params = [], list(base_params)
     # 兼容旧调用：不带 order_* 时，from/to 表示订单日期
     order_from = order_from or date_from
     order_to = order_to or date_to
@@ -173,32 +192,55 @@ def _key(item):
     return (str(item.get("order_date") or ""), str(item.get("group_no") or ""), str(item.get("part_code") or ""))
 
 
-def _candidate_exists(conn, order_date, group_no, part_code):
+def _candidate_warehouses(conn, order_date, group_no, part_code):
     has_parts = _has_parts(conn)
-    sql = ("SELECT 1 FROM ship_lines s WHERE s.order_date=? AND s.group_no=? AND s.part_code=? "
-           "AND " + _battery_filter(has_parts) + " LIMIT 1")
-    return conn.execute(sql, (order_date, group_no, part_code)).fetchone() is not None
+    wh_expr = "s.warehouse_code" if _has_column(conn, "ship_lines", "warehouse_code") else "'WMWHSE1'"
+    sql = ("SELECT DISTINCT " + wh_expr + " AS warehouse_code FROM ship_lines s "
+           "WHERE s.order_date=? AND s.group_no=? AND s.part_code=? "
+           "AND " + _battery_filter(has_parts))
+    return [r["warehouse_code"] or "WMWHSE1"
+            for r in conn.execute(sql, (order_date, group_no, part_code)).fetchall()]
 
 
 def confirm(conn, items, user_id):
     confirmed = skipped = 0
     now = db.now_str()
+    conf_has_wh = _has_column(conn, "battery_confirmations", "warehouse_code")
     for item in items or []:
         order_date, group_no, part_code = _key(item)
         if not order_date or not group_no or not part_code:
             skipped += 1
             continue
-        if not _candidate_exists(conn, order_date, group_no, part_code):
+        wanted = str(item.get("warehouse_code") or "").strip()
+        candidates = _candidate_warehouses(conn, order_date, group_no, part_code)
+        if wanted:
+            targets = [wanted] if wanted in candidates else []
+        else:
+            targets = candidates
+        if not conf_has_wh:
+            targets = [w for w in targets if w == "WMWHSE1"]
+        if not targets:
             skipped += 1
             continue
-        cur = conn.execute(
-            "INSERT INTO battery_confirmations(order_date, reg_date, group_no, part_code, confirmed_by, confirmed_at) "
-            "VALUES(?,?,?,?,?,?) ON CONFLICT(order_date, group_no, part_code) DO UPDATE SET "
-            "reg_date=excluded.reg_date, confirmed_by=excluded.confirmed_by, confirmed_at=excluded.confirmed_at",
-            (order_date, db.today_str(), group_no, part_code, user_id, now),
-        )
-        if cur.rowcount and cur.rowcount > 0:
-            confirmed += 1
+        for wh in targets:
+            if conf_has_wh:
+                cur = conn.execute(
+                    "INSERT INTO battery_confirmations(order_date, reg_date, group_no, part_code, "
+                    "warehouse_code, confirmed_by, confirmed_at) VALUES(?,?,?,?,?,?,?) "
+                    "ON CONFLICT(order_date, group_no, part_code, warehouse_code) DO UPDATE SET "
+                    "reg_date=excluded.reg_date, confirmed_by=excluded.confirmed_by, confirmed_at=excluded.confirmed_at",
+                    (order_date, db.today_str(), group_no, part_code, wh, user_id, now),
+                )
+            else:
+                cur = conn.execute(
+                    "INSERT INTO battery_confirmations(order_date, reg_date, group_no, part_code, "
+                    "confirmed_by, confirmed_at) VALUES(?,?,?,?,?,?) "
+                    "ON CONFLICT(order_date, group_no, part_code) DO UPDATE SET "
+                    "reg_date=excluded.reg_date, confirmed_by=excluded.confirmed_by, confirmed_at=excluded.confirmed_at",
+                    (order_date, db.today_str(), group_no, part_code, user_id, now),
+                )
+            if cur.rowcount and cur.rowcount > 0:
+                confirmed += 1
     if confirmed:
         db.bump_version(conn)
     return {"confirmed": confirmed, "skipped": skipped}
@@ -206,14 +248,23 @@ def confirm(conn, items, user_id):
 
 def unconfirm(conn, items):
     removed = 0
+    conf_has_wh = _has_column(conn, "battery_confirmations", "warehouse_code")
     for item in items or []:
         order_date, group_no, part_code = _key(item)
         if not order_date or not group_no or not part_code:
             continue
-        cur = conn.execute(
-            "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? AND part_code=?",
-            (order_date, group_no, part_code),
-        )
+        wanted = str(item.get("warehouse_code") or "").strip()
+        if wanted and conf_has_wh:
+            cur = conn.execute(
+                "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? "
+                "AND part_code=? AND warehouse_code=?",
+                (order_date, group_no, part_code, wanted),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? AND part_code=?",
+                (order_date, group_no, part_code),
+            )
         removed += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
     if removed:
         db.bump_version(conn)

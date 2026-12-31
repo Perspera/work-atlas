@@ -31,7 +31,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     __package__ = "tools.dm_sync"
 
-from . import config, datadrive_profiles as dd, registry, runner  # noqa: E402
+from . import config, datadrive_profiles as dd, registry, runner, watermark  # noqa: E402
 from . import node_identity  # noqa: E402
 from .cloud_client import CloudClient  # noqa: E402
 from .logging_util import get_logger, log_event, redact_text, setup_logging  # noqa: E402
@@ -49,8 +49,10 @@ _BUSINESS_KEYS = {
     "version", "enabled", "warehouse", "active_start", "active_end",
     "rolling_days", "workers", "schedule_utc_offset",
 }
-_ALLOWED_KEYS = _BUSINESS_KEYS | {"cloud_base_url"}
-_CLOUD_BOOTSTRAP_KEYS = {"config_source", "cloud_base_url", "timeout"}
+# 可选字段：缺省时完全不进入规范化结果，保证现有云端 scheduler-runtime 配置零变化。
+_OPTIONAL_KEYS = {"watermark"}
+_ALLOWED_KEYS = _BUSINESS_KEYS | _OPTIONAL_KEYS | {"cloud_base_url"}
+_CLOUD_BOOTSTRAP_KEYS = {"config_source", "cloud_base_url", "timeout", "watermark"}
 _TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -128,6 +130,15 @@ def load_query_limits():
         manifest = item["manifest"]
         limits[manifest["code"]] = manifest["max_window_days"]
     return limits
+
+
+def _clean_watermark(raw, query_limits=None):
+    """校验可选的 watermark 配置块（供业务配置与本地云端启动配置共用）。"""
+    known = set(query_limits) if query_limits else None
+    try:
+        return watermark.clean_config(raw, known_queries=known)
+    except watermark.WatermarkConfigError as exc:
+        raise SchedulerError(str(exc)) from None
 
 
 def plan_due_tasks(cfg, schedule_now, work_budget_seconds=240):
@@ -232,7 +243,7 @@ def _clean_business_values(raw, query_limits=None, warehouses=None):
     workers = raw["workers"]
     if not isinstance(workers, int) or isinstance(workers, bool) or not (1 <= workers <= config.MAX_WORKERS):
         raise SchedulerError("workers 必须是 1-%d 的整数" % config.MAX_WORKERS)
-    return {
+    clean = {
         "version": 1,
         "enabled": bool(raw["enabled"]),
         "warehouse": warehouse_code,
@@ -242,6 +253,9 @@ def _clean_business_values(raw, query_limits=None, warehouses=None):
         "workers": workers,
         "schedule_utc_offset": raw["schedule_utc_offset"],
     }
+    if "watermark" in raw:
+        clean["watermark"] = _clean_watermark(raw["watermark"], query_limits)
+    return clean
 
 
 def _validate_base_url(value, field="cloud_base_url"):
@@ -256,7 +270,7 @@ def validate_business_config(raw, query_limits=None, warehouses=None):
         raise SchedulerError("调度配置必须是 JSON 对象")
     if raw.get("version") == 2 and not isinstance(raw.get("version"), bool):
         return _clean_v2(raw, query_limits=query_limits, warehouses=warehouses)
-    unknown = sorted(set(raw) - _BUSINESS_KEYS)
+    unknown = sorted(set(raw) - (_BUSINESS_KEYS | _OPTIONAL_KEYS))
     if unknown:
         raise SchedulerError("调度配置含未知字段：%s" % ", ".join(unknown))
     missing = sorted(_BUSINESS_KEYS - set(raw))
@@ -265,7 +279,8 @@ def validate_business_config(raw, query_limits=None, warehouses=None):
     return _clean_business_values(raw, query_limits=query_limits, warehouses=warehouses)
 
 
-_V2_KEYS = {"version", "enabled", "schedule_utc_offset", "workers", "phase_count", "warehouses"}
+_V2_KEYS = {"version", "enabled", "schedule_utc_offset", "workers", "phase_count", "warehouses", "watermark"}
+_V2_REQUIRED_KEYS = _V2_KEYS - _OPTIONAL_KEYS
 _V2_WH_KEYS = {"code", "enabled", "phase", "active_start", "active_end", "ship", "receipt"}
 _V2_SHIP_KEYS = {"interval_min", "window_days"}
 _V2_RECEIPT_KEYS = {"interval_min", "offset_ticks", "window_days"}
@@ -295,7 +310,7 @@ def _clean_v2(raw, query_limits=None, warehouses=None):
     unknown = sorted(set(raw) - _V2_KEYS)
     if unknown:
         raise SchedulerError("调度配置含未知字段：%s" % ", ".join(unknown))
-    missing = sorted(_V2_KEYS - set(raw))
+    missing = sorted(_V2_REQUIRED_KEYS - set(raw))
     if missing:
         raise SchedulerError("调度配置缺少字段：%s" % ", ".join(missing))
     if not isinstance(raw["enabled"], bool):
@@ -371,7 +386,7 @@ def _clean_v2(raw, query_limits=None, warehouses=None):
                 "window_days": receipt_window,
             },
         })
-    return {
+    clean = {
         "version": 2,
         "enabled": bool(raw["enabled"]),
         "schedule_utc_offset": raw["schedule_utc_offset"],
@@ -379,6 +394,9 @@ def _clean_v2(raw, query_limits=None, warehouses=None):
         "phase_count": phase_count,
         "warehouses": clean_items,
     }
+    if "watermark" in raw:
+        clean["watermark"] = _clean_watermark(raw["watermark"], query_limits)
+    return clean
 
 
 def validate_config(raw, query_limits=None, warehouses=None):
@@ -388,7 +406,7 @@ def validate_config(raw, query_limits=None, warehouses=None):
     unknown = sorted(set(raw) - _ALLOWED_KEYS)
     if unknown:
         raise SchedulerError("调度配置含未知字段：%s" % ", ".join(unknown))
-    missing = sorted(_ALLOWED_KEYS - set(raw))
+    missing = sorted((_BUSINESS_KEYS | {"cloud_base_url"}) - set(raw))
     if missing:
         raise SchedulerError("调度配置缺少字段：%s" % ", ".join(missing))
     base_url = _validate_base_url(raw["cloud_base_url"])
@@ -431,11 +449,14 @@ def validate_cloud_bootstrap(raw):
     timeout = raw.get("timeout", 10.0)
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not (0 < timeout <= 120):
         raise SchedulerError("timeout 必须是 (0, 120] 秒的数字")
-    return {
+    clean = {
         "config_source": "cloud",
         "cloud_base_url": _validate_base_url(raw["cloud_base_url"]),
         "timeout": float(timeout),
     }
+    if "watermark" in raw:
+        clean["watermark"] = _clean_watermark(raw["watermark"])
+    return clean
 
 
 def load_startup_config(path=None):
@@ -510,6 +531,11 @@ def fetch_runtime_config(bootstrap, cloud_factory=None, node_file=None, client=N
     except (SchedulerError, registry.RegistryError, KeyError, TypeError, ValueError) as exc:
         raise RemoteConfigInvalid("云端 DM 调度配置非法：%s" % exc) from None
     cfg["cloud_base_url"] = bootstrap["cloud_base_url"]
+    # 水位配置目前由本机启动配置（scheduler.json 的可选 watermark 块）下发，
+    # 云端 scheduler-runtime 不需要新增字段；若云端配置自带 watermark 而本机
+    # 启动配置未指定，则沿用云端值。本机显式配置优先，便于运维紧急关闭/调整。
+    if bootstrap.get("watermark") is not None:
+        cfg["watermark"] = bootstrap["watermark"]
     return {
         "config": cfg,
         "warehouse": runtime_wh,
@@ -618,11 +644,78 @@ def _task_summary(task):
     return {key: task.get(key) for key in keys if task.get(key) is not None}
 
 
+def _warehouse_binding(code, rt_map=None):
+    """水位指纹所需的仓库绑定（schema/ds_id）；优先云端运行定义，其次本地注册表。"""
+    item = (rt_map or {}).get(code)
+    if not isinstance(item, dict):
+        try:
+            for candidate in registry.load_warehouses():
+                if candidate.get("code") == code:
+                    item = candidate
+                    break
+        except Exception:  # noqa: BLE001
+            item = None
+    if not isinstance(item, dict):
+        return None, None
+    return item.get("schema"), item.get("ds_id")
+
+
+def _watermark_plan(wm_cfg, store, code, query_code, window_days, schedule_now, schedule_tz,
+                    schedule_utc_offset, rt_map=None, snapshot=None, force_full=False):
+    schema, ds_id = _warehouse_binding(code, rt_map)
+
+    def _fingerprint():
+        return watermark.fingerprint(
+            query_code, code, schema, ds_id, window_days, schedule_utc_offset
+        )
+
+    return watermark.plan_window(
+        wm_cfg, code, query_code, window_days, schedule_now, schedule_tz,
+        schedule_utc_offset, fingerprint_fn=_fingerprint, store=store, snapshot=snapshot,
+        force_full=force_full,
+    )
+
+
+def _watermark_state(plan):
+    info = watermark.summarize_plan(plan)
+    info["tracked"] = bool(plan.get("track"))
+    info["watermark_after"] = None
+    info["advanced"] = False
+    return info
+
+
+def _watermark_applied(query_state):
+    """只有查询结果全部 applied 才算成功落账；failed / committed / pending / ok 都不推进。"""
+    results = query_state.get("results") or []
+    return bool(results) and all(task.get("status") == "applied" for task in results)
+
+
+def _commit_watermark(store, plan, query_state, applied_at):
+    """成功落账后推进水位；写状态失败不回滚已落账数据，本次不推进、下轮按旧水位安全重放。"""
+    info = query_state.get("watermark")
+    if not plan.get("track") or info is None:
+        return
+    try:
+        entry = store.record_success(
+            plan,
+            run_ids=[task.get("run_id") for task in (query_state.get("results") or [])],
+            applied_at=applied_at,
+        )
+    except Exception as exc:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(exc).__name__, exc)
+        return
+    if entry is not None:
+        info["advanced"] = True
+        info["watermark_after"] = entry["watermark_epoch"]
+        info["last_full_epoch"] = entry.get("last_full_epoch")
+
+
 def _execute_scheduled_v2(cfg, schedule_now, now_text, runner_fn=None, cloud_factory=None,
                           logger=None, lock_path=None, state_path=None, runtime_warehouses=None,
                           provenance=None, sleep_fn=None, work_budget_seconds=240,
                           node_file=None, node_client=None, lease_heartbeat_seconds=None,
-                          profile_resolver=None, legacy=False):
+                          profile_resolver=None, legacy=False, force_full=False,
+                          watermark_state_path=None):
     """v2 多仓调度：每个 5 分钟 tick 只跑本 tick 到期的仓/数据集，相位错峰，失败指数退避。"""
     runner_fn = runner_fn or runner.run_sync
     cloud_factory = cloud_factory or CloudClient
@@ -657,6 +750,11 @@ def _execute_scheduled_v2(cfg, schedule_now, now_text, runner_fn=None, cloud_fac
     if not lock.acquire():
         return dict(base, status="already_running")
     started_monotonic = time.monotonic()
+    wm_cfg = watermark.effective_config(cfg.get("watermark"))
+    wm_store = watermark.WatermarkStore(
+        watermark_state_path or watermark.default_state_path(state_path)
+    )
+    schedule_tz = _offset_timezone(cfg["schedule_utc_offset"])
     state = dict(
         base, status="failed", started_at=now_text, finished_at=None, duration_ms=None,
         queries=[], skipped=[], error=None, datadrive_profile=None,
@@ -731,15 +829,24 @@ def _execute_scheduled_v2(cfg, schedule_now, now_text, runner_fn=None, cloud_fac
                 groups.append((float(task["release_after_seconds"]), code, []))
             groups[group_pos[code]][2].append((idx, task))
 
-        def _new_query_state(code, task):
+        def _plan_for(code, task):
+            return _watermark_plan(
+                wm_cfg, wm_store, code, task["query_code"], task["window_days"],
+                schedule_now, schedule_tz, cfg["schedule_utc_offset"], rt_map=rt_map,
+                force_full=force_full,
+            )
+
+        def _new_query_state(code, task, plan=None):
             days = task["window_days"]
+            plan = plan if plan is not None else _plan_for(code, task)
             return {
                 "warehouse_code": code, "query_code": task["query_code"], "kind": task["kind"],
                 "window_days": days,
-                "window_start": _time_text(schedule_now - dt.timedelta(days=days)),
-                "window_end": now_text,
+                "window_start": plan["window_start"],
+                "window_end": plan["window_end"],
                 "status": "failed", "tasks": 0, "ok": 0, "failed": 0,
                 "results": [], "error": None,
+                "watermark": _watermark_state(plan),
             }
 
         def _run_warehouse_group(code, group):
@@ -756,7 +863,8 @@ def _execute_scheduled_v2(cfg, schedule_now, now_text, runner_fn=None, cloud_fac
                 return True, queries_out, skipped_out
             for pos, (idx, task) in enumerate(group):
                 kind = task["kind"]
-                query_state = _new_query_state(code, task)
+                plan = _plan_for(code, task)
+                query_state = _new_query_state(code, task, plan)
                 if cloud_error is not None:
                     query_state["error"] = cloud_error
                     local_ok = False
@@ -794,12 +902,24 @@ def _execute_scheduled_v2(cfg, schedule_now, now_text, runner_fn=None, cloud_fac
                         query_state["status"] = "ok" if ok_here else "failed"
                         if not ok_here:
                             local_ok = False
+                        if ok_here and _watermark_applied(query_state):
+                            _commit_watermark(wm_store, plan, query_state, now_text)
                         for t in query_state["results"]:
                             log_event(
                                 log, logging.INFO if ok_here else logging.ERROR, "scheduler.query_done",
                                 query=task["query_code"], warehouse=code, status=t.get("status"),
                                 run_id=t.get("run_id"), rows=t.get("expected_rows"),
                                 duration_ms=t.get("duration_ms"), error=t.get("error"),
+                            )
+                        if plan.get("track"):
+                            log_event(
+                                log, logging.INFO, "scheduler.watermark",
+                                query=task["query_code"], warehouse=code,
+                                mode=plan["mode"], reason=plan["reason"],
+                                window_start=query_state["window_start"],
+                                window_end=query_state["window_end"],
+                                advanced=query_state["watermark"].get("advanced"),
+                                error=query_state["watermark"].get("error"),
                             )
                     except Exception as exc:  # noqa: BLE001
                         query_state["error"] = "%s: %s" % (type(exc).__name__, exc)
@@ -1103,7 +1223,8 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
                       lock_path=None, state_path=None, runtime_warehouse=None, provenance=None,
                       runtime_warehouses=None, sleep_fn=None, work_budget_seconds=240,
                       node_file=None, node_client=None, lease_heartbeat_seconds=None,
-                      profile_resolver=None, legacy=False):
+                      profile_resolver=None, legacy=False, force_full=False,
+                      watermark_state_path=None):
     """按已校验配置执行一次调度检查/运行，返回写入状态文件的摘要字典。"""
     now_dt = normalize_now(now)
     schedule_tz = _offset_timezone(cfg["schedule_utc_offset"])
@@ -1119,7 +1240,8 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
             sleep_fn=sleep_fn, work_budget_seconds=work_budget_seconds,
             node_file=node_file, node_client=node_client,
             lease_heartbeat_seconds=lease_heartbeat_seconds,
-            profile_resolver=profile_resolver, legacy=legacy,
+            profile_resolver=profile_resolver, legacy=legacy, force_full=force_full,
+            watermark_state_path=watermark_state_path,
         )
     active_now = in_active_window(schedule_now, cfg["active_start"], cfg["active_end"])
     base = {
@@ -1149,6 +1271,13 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
         log_event(log, logging.INFO, "scheduler.skipped", reason="already_running", now=now_text)
         return dict(base, status="already_running")
     started_monotonic = time.monotonic()
+    wm_cfg = watermark.effective_config(cfg.get("watermark"))
+    wm_store = watermark.WatermarkStore(
+        watermark_state_path or watermark.default_state_path(state_path)
+    )
+    rt_map = {}
+    if isinstance(runtime_warehouse, dict) and runtime_warehouse.get("code") == cfg["warehouse"]:
+        rt_map[cfg["warehouse"]] = runtime_warehouse
     state = dict(
         base, status="failed", started_at=now_text, finished_at=None, duration_ms=None,
         queries=[], error=None, datadrive_profile=None,
@@ -1207,13 +1336,18 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
 
         all_ok = cloud_error is None
         for code, days in cfg["rolling_days"].items():
-            start_text = _time_text(schedule_now - dt.timedelta(days=days))
-            end_text = now_text
+            plan = _watermark_plan(
+                wm_cfg, wm_store, cfg["warehouse"], code, days, schedule_now, schedule_tz,
+                cfg["schedule_utc_offset"], rt_map=rt_map, force_full=force_full,
+            )
+            start_text = plan["window_start"]
+            end_text = plan["window_end"]
             query_state = {
                 "query_code": code, "window_days": days,
                 "window_start": start_text, "window_end": end_text,
                 "status": "failed", "tasks": 0, "ok": 0, "failed": 0,
                 "results": [], "error": None,
+                "watermark": _watermark_state(plan),
             }
             if cloud_error is not None:
                 query_state["error"] = cloud_error
@@ -1253,12 +1387,22 @@ def execute_scheduled(cfg, now=None, runner_fn=None, cloud_factory=None, logger=
                 query_state["status"] = "ok" if ok_here else "failed"
                 if not ok_here:
                     all_ok = False
+                if ok_here and _watermark_applied(query_state):
+                    _commit_watermark(wm_store, plan, query_state, now_text)
                 for task in query_state["results"]:
                     log_event(
                         log, logging.INFO if ok_here else logging.ERROR, "scheduler.query_done",
                         query=code, warehouse=cfg["warehouse"], status=task.get("status"),
                         run_id=task.get("run_id"), rows=task.get("expected_rows"),
                         duration_ms=task.get("duration_ms"), error=task.get("error"),
+                    )
+                if plan.get("track"):
+                    log_event(
+                        log, logging.INFO, "scheduler.watermark",
+                        query=code, warehouse=cfg["warehouse"], mode=plan["mode"],
+                        reason=plan["reason"], window_start=start_text, window_end=end_text,
+                        advanced=query_state["watermark"].get("advanced"),
+                        error=query_state["watermark"].get("error"),
                     )
             except Exception as exc:  # noqa: BLE001
                 query_state["error"] = "%s: %s" % (type(exc).__name__, exc)
@@ -1309,7 +1453,8 @@ def _remote_error_state(exc, now, state_path, log):
 
 def run_scheduled(config_path=None, now=None, runner_fn=None, cloud_factory=None,
                   logger=None, lock_path=None, state_path=None, node_file=None,
-                  lease_heartbeat_seconds=None, profile_resolver=None, legacy=False):
+                  lease_heartbeat_seconds=None, profile_resolver=None, legacy=False,
+                  force_full=False, watermark_state_path=None):
     """调度入口。
 
     生产默认走节点租约协议：本机没有 ``logs/node.json`` 时先用全局令牌注册一次，
@@ -1330,7 +1475,8 @@ def run_scheduled(config_path=None, now=None, runner_fn=None, cloud_factory=None
             logger=logger, lock_path=lock_path, state_path=state_path,
             runtime_warehouse=plan["warehouse"], provenance=plan,
             runtime_warehouses=plan.get("warehouses") or [],
-            profile_resolver=profile_resolver, legacy=legacy,
+            profile_resolver=profile_resolver, legacy=legacy, force_full=force_full,
+            watermark_state_path=watermark_state_path,
         )
 
     node_client = None
@@ -1382,6 +1528,7 @@ def run_scheduled(config_path=None, now=None, runner_fn=None, cloud_factory=None
         node_file=node_file_path, node_client=node_client,
         lease_heartbeat_seconds=lease_heartbeat_seconds,
         profile_resolver=profile_resolver,
+        force_full=force_full, watermark_state_path=watermark_state_path,
     )
 
 
@@ -1396,11 +1543,15 @@ def build_parser():
     p_check.add_argument("--config", default=str(DEFAULT_CONFIG_FILE), help="调度配置路径")
     p_check.add_argument("--verbose", action="store_true", help="输出 DEBUG 级日志（仅 run 生效）")
     p_check.add_argument("--legacy", action="store_true", help="旧后端单机兼容模式（不注册执行节点/不申请租约）")
+    p_check.add_argument("--full", dest="full_replay", action="store_true",
+                         help="假设并展示下一轮强制整窗重放（不改状态文件）")
 
     p_run = sub.add_parser("run", help="在运行时间段内按 rolling_days 逐查询同步并增量落账")
     p_run.add_argument("--config", default=str(DEFAULT_CONFIG_FILE), help="调度配置路径")
     p_run.add_argument("--verbose", action="store_true", help="输出 DEBUG 级日志")
     p_run.add_argument("--legacy", action="store_true", help="旧后端单机兼容模式（不注册执行节点/不申请租约）")
+    p_run.add_argument("--full", dest="full_replay", action="store_true",
+                       help="忽略增量水位，本次按整窗重放并刷新水位；下一轮恢复按配置增量")
     return parser
 
 
@@ -1409,15 +1560,54 @@ def _cmd_check(args):
         args.config, cloud_factory=CloudClient if args.legacy else None,
     )
     cfg = plan["config"]
+    force_full = bool(getattr(args, "full_replay", False))
     now = normalize_now()
     local_now = now.astimezone().replace(tzinfo=None)
     schedule_tz = _offset_timezone(cfg["schedule_utc_offset"])
     schedule_now = now.astimezone(schedule_tz).replace(tzinfo=None)
+    wm_cfg = watermark.effective_config(cfg.get("watermark"))
+    wm_store = watermark.WatermarkStore(watermark.default_state_path())
+    wm_snapshot = wm_store.read_snapshot(create_lock=False) if wm_cfg["enabled"] else None
+    rt_map = {}
+    for item in plan.get("warehouses") or []:
+        if isinstance(item, dict) and item.get("code"):
+            rt_map[item["code"]] = item
+    single = plan.get("warehouse")
+    if isinstance(single, dict) and single.get("code"):
+        rt_map[single["code"]] = single
+
+    def _wm_info(code, query_code, days):
+        wm_plan = _watermark_plan(
+            wm_cfg, wm_store, code, query_code, days, schedule_now, schedule_tz,
+            cfg["schedule_utc_offset"], rt_map=rt_map, snapshot=wm_snapshot,
+            force_full=force_full,
+        )
+        info = watermark.summarize_plan(wm_plan)
+        info["tracked"] = bool(wm_plan.get("track"))
+        return wm_plan, info
+
+    wm_payload = {
+        "enabled": wm_cfg["enabled"],
+        "config": wm_cfg,
+        "state_file": str(wm_store.path),
+        "state_exists": wm_store.path.exists(),
+        "state_error": (wm_snapshot or {}).get("error"),
+        "force_full": force_full,
+    }
     if cfg.get("version") == 2:
         active_codes = [
             w["code"] for w in cfg["warehouses"]
             if w.get("enabled") and in_active_window(schedule_now, w["active_start"], w["active_end"])
         ]
+        due_tasks = plan_due_tasks(cfg, schedule_now)
+        wm_plans = {}
+        for task in due_tasks:
+            key = "%s|%s" % (task["warehouse_code"], task["query_code"])
+            if key in wm_plans:
+                continue
+            _, info = _wm_info(task["warehouse_code"], task["query_code"], task["window_days"])
+            wm_plans[key] = info
+        wm_payload["due_plans_if_run_now"] = wm_plans
         payload = {
             "config_path": str(Path(args.config)),
             "config_source": plan["config_source"],
@@ -1436,8 +1626,9 @@ def _cmd_check(args):
             "due_tasks_if_run_now": [
                 {k: t[k] for k in ("warehouse_code", "query_code", "kind", "phase",
                                    "release_after_seconds", "window_days")}
-                for t in plan_due_tasks(cfg, schedule_now)
+                for t in due_tasks
             ],
+            "watermark": wm_payload,
         }
         if plan["config_source"] == "cloud":
             payload["config_revision"] = plan["revision"]
@@ -1447,12 +1638,16 @@ def _cmd_check(args):
         return 0
     active = in_active_window(schedule_now, cfg["active_start"], cfg["active_end"])
     effective = {}
+    wm_plans = {}
     for code, days in cfg["rolling_days"].items():
+        wm_plan, info = _wm_info(cfg["warehouse"], code, days)
         effective[code] = {
             "window_days": days,
-            "window_start": _time_text(schedule_now - dt.timedelta(days=days)),
-            "window_end": _time_text(schedule_now),
+            "window_start": wm_plan["window_start"],
+            "window_end": wm_plan["window_end"],
         }
+        wm_plans[code] = info
+    wm_payload["plans_if_run_now"] = wm_plans
     payload = {
         "config_path": str(Path(args.config)),
         "config_source": plan["config_source"],
@@ -1468,6 +1663,7 @@ def _cmd_check(args):
         "workers": cfg["workers"],
         "cloud_base_url": cfg["cloud_base_url"],
         "effective_windows_if_run_now": effective,
+        "watermark": wm_payload,
     }
     if plan["config_source"] == "cloud":
         payload["config_revision"] = plan["revision"]
@@ -1488,6 +1684,7 @@ def _cmd_run(args):
             args.config, logger=log,
             cloud_factory=CloudClient if args.legacy else None,
             legacy=args.legacy,
+            force_full=bool(getattr(args, "full_replay", False)),
         )
     except SchedulerError as exc:
         log_event(log, logging.ERROR, "scheduler.config_error", error=str(exc))
@@ -1509,7 +1706,7 @@ def _cmd_run(args):
         "datadrive_profile": state.get("datadrive_profile"),
         "active_window": state.get("active_window"),
         "queries": [
-            {key: q.get(key) for key in ("query_code", "window_days", "window_start", "window_end", "status", "tasks", "ok", "failed", "error")}
+            {key: q.get(key) for key in ("query_code", "window_days", "window_start", "window_end", "status", "tasks", "ok", "failed", "error", "watermark")}
             for q in state.get("queries", [])
         ],
         "duration_ms": state.get("duration_ms"),

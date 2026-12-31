@@ -36,8 +36,9 @@ _APPEARANCE_COLORS = (
 _HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
 _WIDGET_TYPES = (
     "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text",
-    "cards",
+    "cards", "inbound",
 )
+_INBOUND_BLOCKS = {item["block"]: item for item in templates.INBOUND_BLOCKS}
 
 
 def _clean_appearance(raw):
@@ -207,7 +208,7 @@ class DashboardMixin:
         )
 
     def api_pages(self, _match, _query):
-        self.require("page.overview", "page.volume", "page.labor", "page.dashboard")
+        self.require("page.overview", "page.volume", "page.labor", "page.inbound", "page.dashboard")
         ensure_page_dashboards(self.conn)
         rows = []
         for item in templates.PAGE_TEMPLATES:
@@ -527,7 +528,23 @@ class DashboardMixin:
         )
 
     def api_widget_catalog(self, _match, _query):
-        self.require("page.dashboard", "page.overview", "page.volume", "page.labor")
+        self.require("page.dashboard", "page.overview", "page.volume", "page.labor", "page.inbound")
+        layout_by_block = {
+            str(item.get("spec", {}).get("block")): item for item in templates.PAGE_INBOUND
+        }
+        inbound_presets = []
+        for block in templates.INBOUND_BLOCKS:
+            widget = layout_by_block.get(block["block"]) or {}
+            inbound_presets.append({
+                "key": "inbound-%s" % block["block"],
+                "group": "入库总览",
+                "title": block["title"],
+                "desc": block["desc"],
+                "type": "inbound",
+                "spec": {"block": block["block"]},
+                "w": int(widget.get("w") or (3 if block.get("kpi") else 6)),
+                "h": int(widget.get("h") or (3 if block.get("kpi") else 6)),
+            })
         self.json_out(
             {
                 "datasets": [
@@ -540,7 +557,7 @@ class DashboardMixin:
                 "dim_labels": rules.DIM_LABEL,
                 "metric_meta": widgets.METRIC_META,
                 "dataset_ui": widgets.DATASET_UI,
-                "presets": widgets.PRESETS,
+                "presets": list(widgets.PRESETS) + inbound_presets,
                 "filters": list(rules.FILTERABLE),
                 "widget_permissions": sorted(p for p in self.perms if p.startswith("widget.")),
                 "with_amount": self.with_amount(),
@@ -558,6 +575,13 @@ class DashboardMixin:
     def _widget_calc(self, body):
         """计算单个组件数据（POST /api/widget 与 /api/widgets/batch 共用）。"""
         widget_type = body.get("widget_type") or "bar"
+        if widget_type == "inbound":
+            self.require("page.inbound")
+            spec = body.get("spec") or {}
+            block = str(spec.get("block") or "").strip() if isinstance(spec, dict) else ""
+            if block not in _INBOUND_BLOCKS:
+                raise ApiError(400, "未知入库组件")
+            return {"kind": "inbound", "block": block}
         if widget_type not in (
             "kpi", "bar", "line", "pie", "funnel", "table", "detail", "alert", "progress", "text", "cards"
         ):

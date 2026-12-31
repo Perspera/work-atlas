@@ -14,6 +14,8 @@ from backend.archives import outbound_archive
 from backend.archives import outbound_ship
 from backend.archives import source_archive
 import traceback
+from collections import OrderedDict
+import threading
 
 from api.runtime import CONFIG, HUB, ApiError, log_line
 import time
@@ -21,13 +23,42 @@ import time
 # shell 元信息（版本/日期/站点标题/区域名…）每次导航都拉一遍，且要跑十几条
 # 小查询。按「业务日 + 用户权限 + 仓库范围」缓存 30 秒：真实版本号每次仍从库里
 # 现取并覆盖返回，versions 也在缓存外现算；不再因后台落账推进全局版本就整体失效。
-_META_CACHE = {}  # type: dict
 # 元信息里的重查询部分（biz_dates / data_range 全表扫、outbound_updated_at 取
 # MAX(updated_at)、归档日期、区域名）按「业务日 + 仓库范围」另行缓存 30 秒，
 # 同一分公司/总部的多个账号共享同一份，避免每个页面加载都重算。
-_META_DATA_CACHE = {}  # type: dict
 _META_DATA_TTL = 30.0
 _META_TTL = 30.0
+# 多 scope 各留一份，不同分公司/选中仓/权限组合不再互相清空；容量有界，
+# 超出按 LRU 淘汰最久未使用的条目，避免多仓长期运行后无界增长。
+_META_CACHE_MAX = 256
+_META_DATA_CACHE_MAX = 128
+_META_CACHE = OrderedDict()  # type: OrderedDict
+_META_DATA_CACHE = OrderedDict()  # type: OrderedDict
+_META_CACHE_LOCK = threading.Lock()
+_META_DATA_CACHE_LOCK = threading.Lock()
+
+
+def _meta_cache_get(cache, lock, key, ttl):
+    """读取未过期条目并标记为最近使用；过期条目顺带删除。"""
+    now = time.monotonic()
+    with lock:
+        cached = cache.get(key)
+        if not cached:
+            return None
+        if now - cached[0] >= ttl:
+            cache.pop(key, None)
+            return None
+        cache.move_to_end(key)
+        return cached[1]
+
+
+def _meta_cache_put(cache, lock, key, value, max_entries):
+    """写入并标记为最近使用；超出容量淘汰最久未使用的条目（LRU）。"""
+    with lock:
+        cache.pop(key, None)
+        cache[key] = (time.monotonic(), value)
+        while len(cache) > max_entries:
+            cache.popitem(last=False)
 
 
 def _meta_scope_key(conn, user, perms_set):
@@ -60,9 +91,9 @@ def _ship_applied_at(conn, scope_key):
 def _meta_data(conn, version, today, scope_key):
     """按「业务日 + 仓库范围」缓存的元信息重查询部分（版本在响应层覆盖）。"""
     key = (today, scope_key)
-    cached = _META_DATA_CACHE.get(key)
-    if cached and time.monotonic() - cached[0] < _META_DATA_TTL:
-        return cached[1]
+    cached = _meta_cache_get(_META_DATA_CACHE, _META_DATA_CACHE_LOCK, key, _META_DATA_TTL)
+    if cached is not None:
+        return cached
     rows = conn.execute("SELECT COUNT(*) AS c FROM source_files").fetchone()
     ship_time = outbound_ship.latest_updated(conn) or ""
     applied = _ship_applied_at(conn, scope_key)
@@ -81,8 +112,7 @@ def _meta_data(conn, version, today, scope_key):
         "zone_names": rules.zone_name_map(conn),
         "files": rows["c"] or 0,
     }
-    _META_DATA_CACHE.clear()
-    _META_DATA_CACHE[key] = (time.monotonic(), data)
+    _meta_cache_put(_META_DATA_CACHE, _META_DATA_CACHE_LOCK, key, data, _META_DATA_CACHE_MAX)
     return data
 
 
@@ -95,9 +125,9 @@ class CoreMixin:
         today = db.today_str()
         scope_key = _meta_scope_key(self.conn, self.user, self.perms)
         key = (today, tuple(sorted(self.perms)), scope_key)
-        cached = _META_CACHE.get(key)
-        if cached and time.monotonic() - cached[0] < _META_TTL:
-            return self.json_out(cached[1])
+        cached = _meta_cache_get(_META_CACHE, _META_CACHE_LOCK, key, _META_TTL)
+        if cached is not None:
+            return self.json_out(cached)
         payload = dict(_meta_data(self.conn, version, today, scope_key))
         payload["version"] = version
         try:
@@ -131,8 +161,7 @@ class CoreMixin:
             "scan_sec": CONFIG.get("scan_sec", 60),
             "permissions": sorted(self.perms),
         })
-        _META_CACHE.clear()
-        _META_CACHE[key] = (time.monotonic(), payload)
+        _meta_cache_put(_META_CACHE, _META_CACHE_LOCK, key, payload, _META_CACHE_MAX)
         return self.json_out(payload)
 
     def api_overview(self, _match, query):

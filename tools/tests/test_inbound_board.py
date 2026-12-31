@@ -30,15 +30,15 @@ def _main_conn():
     ])
     conn.executemany(
         "INSERT INTO inbound_lines(warehouse_code, recv_no, part_code, part_name, suggest_loc, qty_recv, qty_put, "
-        "recv_date, recv_time, put_date, put_time, authority, ext_no, zone_code, zone_name) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "recv_date, recv_time, put_date, put_time, authority, ext_no, zone_code, zone_name, order_type) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         [
             (WH1, "R1", "SKU-C", "小件", "F11-01-A01", 10, 0, "2026-12-25", "2026-12-25 09:00:00", "", "", "dm",
-             "W3000001", "F", "散件区"),
+             "W3000001", "F", "散件区", "常规订单入库"),
             (WH1, "R2", "SKU-C", "小件", "D11-01-A01", 5, 0, "2026-12-27", "2026-12-27 10:00:00", "", "", "dm",
-             "W3000002", "D", "保险杠区"),
+             "W3000002", "D", "保险杠区", "常规订单入库"),
             (WH1, "R3", "SKU-C", "小件", "F11-01-A01", 7, 7, "2026-12-27", "2026-12-27 11:00:00", "2026-12-27",
-             "2026-12-27 15:00:00", "dm", "W3000003", "F", "散件区"),
+             "2026-12-27 15:00:00", "dm", "W3000003", "F", "散件区", "常规订单入库"),
         ],
     )
     conn.commit()
@@ -291,6 +291,50 @@ def test_tomorrow_kpi_and_confirmed_threshold_override():
     assert alerts["unreceived_overdue"]["count"] == 2
 
 
+def test_order_type_whitelist_canonical_and_source():
+    main, path, _ = _setup()
+    _confirm(path)
+    rows = [
+        # 非 01/04 类型：不计入任何板块
+        (WH1, "X-RETAIL", "SKU-A", "前灯总成", "F11-01-A01", 100, 0, "2026-12-27",
+         "2026-12-27 08:00:00", "", "", "dm", "W3999999", "F", "散件区", "零售入库", None, None),
+        # 同业务键 legacy + dm 重叠：只算 dm 一份
+        (WH1, "DUP", "SKU-A", "前灯总成", "F11-01-A02", 50, 0, "2026-12-27",
+         "2026-12-27 08:30:00", "", "", "legacy", "W3000004", "F", "散件区", "常规订单入库", "B1", "L1"),
+        (WH1, "DUP", "SKU-A", "前灯总成", "F11-01-A02", 50, 10, "2026-12-27",
+         "2026-12-27 08:30:00", "2026-12-27 10:00:00", "2026-12-27", "dm", "W3000004", "F", "散件区",
+         "常规订单入库", "B1", "L1"),
+        # 来源映射：SR订单入库 / 常规订单入库 + 外部单号前缀 20
+        (WH1, "SR1", "SKU-A", "前灯总成", "F11-01-A03", 1, 1, "2026-12-27",
+         "2026-12-27 09:00:00", "2026-12-27 09:30:00", "2026-12-27", "dm", "2000000001", "F", "散件区",
+         "SR订单入库", "B2", "L2"),
+        (WH1, "CG1", "SKU-A", "前灯总成", "F11-01-A04", 1, 0, "2026-12-27",
+         "2026-12-27 09:10:00", "", "", "dm", "2000000002", "F", "散件区",
+         "常规订单入库", "B3", "L3"),
+    ]
+    for r in rows:
+        main.execute(
+            "INSERT INTO inbound_lines(warehouse_code, recv_no, part_code, part_name, suggest_loc, qty_recv, qty_put, "
+            "recv_date, recv_time, put_date, put_time, authority, ext_no, zone_code, zone_name, order_type, "
+            "batch_no, lpn) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            r,
+        )
+    main.commit()
+    out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
+    # 每日趋势：基准 12-27 收货 2 行 + 去重后的 DUP(dm) + SR1 + CG1 = 5；零售行与 legacy 重复不计
+    last = out["daily"][-1]
+    assert last["biz_date"] == "2026-12-27", last
+    assert last["receive_lines"] == 5, last
+    assert abs(last["receive_qty"] - 64) < 1e-6, last
+    rbs = {row["source_name"]: row for row in out["received_by_source"]}
+    assert "重庆长安（SR订单入库）" in rbs, rbs
+    assert rbs["重庆长安（SR订单入库）"]["recv_qty"] == 1 and rbs["重庆长安（SR订单入库）"]["put_rate"] == 100.0, rbs
+    assert "重庆长安（订单入库）" in rbs, rbs
+    assert rbs["重庆长安（订单入库）"]["recv_qty"] == 1 and rbs["重庆长安（订单入库）"]["pending_qty"] == 1, rbs
+    assert rbs["重庆中心仓"]["recv_qty"] == 72 and rbs["重庆中心仓"]["put_qty"] == 17, rbs
+    assert all("零售" not in key and "其他（W3" not in key for key in rbs), rbs
+
+
 def test_routes_registered():
     from api import routes
     triples = {(row[0], row[1], row[2]) for row in routes.ROUTES}
@@ -305,6 +349,7 @@ if __name__ == "__main__":
         test_alerts_and_details,
         test_unreceived_unshipped_and_daily,
         test_tomorrow_kpi_and_confirmed_threshold_override,
+        test_order_type_whitelist_canonical_and_source,
         test_routes_registered,
     ]
     failed = 0

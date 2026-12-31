@@ -16,8 +16,8 @@ import re
 
 from backend.core import db
 from backend.core import warehouses
+from backend.domain import inbound_data
 from backend.domain import inbound_flow
-from backend.settlement import facts_inbound
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _FIELDS = (
@@ -71,15 +71,57 @@ def _in_clause(codes):
 
 
 def _live_metrics(conn, codes, biz_date):
+    """业务日实时口径：规范入库行 + 订单类型白名单（与页面其他板块同源）。"""
     total = _empty()
-    by_wh = {}
+    by_wh = {code: _empty() for code in codes}
+    if not codes:
+        return _round_metrics(total), by_wh
+    from_sql, base_params = inbound_data.canonical_from(codes)
+    try:
+        recv_rows = conn.execute(
+            "SELECT l.warehouse_code AS wh, COUNT(*) AS lines, "
+            "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
+            "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount, "
+            "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders, "
+            "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.supplier, '')) <> '' THEN TRIM(l.supplier) END) AS suppliers, "
+            "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.part_code, '')) <> '' THEN TRIM(l.part_code) END) AS parts "
+            "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE l.recv_date = ? GROUP BY l.warehouse_code" % from_sql,
+            base_params + [biz_date],
+        ).fetchall()
+        for row in recv_rows:
+            wh = str(row["wh"] or "")
+            if wh not in by_wh:
+                continue
+            by_wh[wh]["receive_lines"] = int(row["lines"] or 0)
+            by_wh[wh]["receive_qty"] = round(float(row["qty"] or 0.0), 4)
+            by_wh[wh]["receive_amount"] = round(float(row["amount"] or 0.0), 4)
+            by_wh[wh]["receive_orders"] = int(row["orders"] or 0)
+            by_wh[wh]["suppliers"] = int(row["suppliers"] or 0)
+            by_wh[wh]["parts"] = int(row["parts"] or 0)
+        put_rows = conn.execute(
+            "SELECT l.warehouse_code AS wh, COUNT(*) AS lines, "
+            "COALESCE(SUM(COALESCE(l.qty_put, 0)), 0) AS qty, "
+            "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount, "
+            "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders "
+            "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE l.put_date = ? GROUP BY l.warehouse_code" % from_sql,
+            base_params + [biz_date],
+        ).fetchall()
+        for row in put_rows:
+            wh = str(row["wh"] or "")
+            if wh not in by_wh:
+                continue
+            by_wh[wh]["putaway_lines"] = int(row["lines"] or 0)
+            by_wh[wh]["putaway_qty"] = round(float(row["qty"] or 0.0), 4)
+            by_wh[wh]["putaway_amount"] = round(float(row["amount"] or 0.0), 4)
+            by_wh[wh]["putaway_orders"] = int(row["orders"] or 0)
+    except Exception:  # noqa: BLE001 - 极端旧库/异常时保持全 0，不破坏其余板块
+        return _round_metrics(total), {code: _round_metrics(_empty()) for code in codes}
     for code in codes:
-        try:
-            m = facts_inbound.compute_inbound_day(conn, code, biz_date)
-        except Exception:  # noqa: BLE001 - 单仓计算异常不影响其余仓
-            m = _empty()
-        by_wh[code] = _round_metrics(m)
+        m = by_wh[code]
         _add(total, m)
+        by_wh[code] = _round_metrics(m)
     return _round_metrics(total), by_wh
 
 
@@ -125,24 +167,24 @@ def _month_metrics(conn, codes, date_from, date_to):
     }
     if not codes:
         return out
-    marks = _in_clause(codes)
+    from_sql, base_params = inbound_data.canonical_from(codes)
     recv = conn.execute(
         "SELECT COUNT(*) AS lines, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount, "
         "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders "
-        "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.recv_date BETWEEN ? AND ? AND l.warehouse_code IN (%s)" % marks,
-        [date_from, date_to] + list(codes),
+        "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+        "WHERE l.recv_date BETWEEN ? AND ?" % from_sql,
+        base_params + [date_from, date_to],
     ).fetchone()
     put = conn.execute(
         "SELECT COUNT(*) AS lines, "
         "COALESCE(SUM(COALESCE(l.qty_put, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount, "
         "COUNT(DISTINCT CASE WHEN TRIM(COALESCE(l.recv_no, '')) <> '' THEN TRIM(l.recv_no) END) AS orders "
-        "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.put_date BETWEEN ? AND ? AND l.warehouse_code IN (%s)" % marks,
-        [date_from, date_to] + list(codes),
+        "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+        "WHERE l.put_date BETWEEN ? AND ?" % from_sql,
+        base_params + [date_from, date_to],
     ).fetchone()
     out.update({
         "receive_lines": int(recv["lines"] or 0),
@@ -168,15 +210,14 @@ def _hourly(conn, codes, biz_date):
         }
     if not codes:
         return [buckets[h] for h in range(24)]
-    marks = _in_clause(codes)
+    from_sql, base_params = inbound_data.canonical_from(codes)
     recv_rows = conn.execute(
         "SELECT substr(l.recv_time, 12, 2) AS hh, COUNT(*) AS lines, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount "
-        "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.recv_date = ? AND length(l.recv_time) = 19 "
-        "AND l.warehouse_code IN (%s) GROUP BY hh" % marks,
-        [biz_date] + list(codes),
+        "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+        "WHERE l.recv_date = ? AND length(l.recv_time) = 19 GROUP BY hh" % from_sql,
+        base_params + [biz_date],
     ).fetchall()
     for row in recv_rows:
         try:
@@ -191,10 +232,9 @@ def _hourly(conn, codes, biz_date):
         "SELECT substr(l.put_time, 12, 2) AS hh, COUNT(*) AS lines, "
         "COALESCE(SUM(COALESCE(l.qty_put, 0)), 0) AS qty, "
         "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount "
-        "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE l.put_date = ? AND length(l.put_time) = 19 "
-        "AND l.warehouse_code IN (%s) GROUP BY hh" % marks,
-        [biz_date] + list(codes),
+        "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+        "WHERE l.put_date = ? AND length(l.put_time) = 19 GROUP BY hh" % from_sql,
+        base_params + [biz_date],
     ).fetchall()
     for row in put_rows:
         try:
@@ -255,7 +295,7 @@ def _pending_snapshot(conn, codes, anchor):
     }
     if not codes:
         return empty
-    marks = _in_clause(codes)
+    from_sql, base_params = inbound_data.canonical_from(codes)
     use_zone = {"zone_code", "zone_name"}.issubset(_inbound_columns(conn))
     if use_zone:
         rows = conn.execute(
@@ -265,13 +305,12 @@ def _pending_snapshot(conn, codes, anchor):
             "COUNT(*) AS lines, "
             "COALESCE(SUM(COALESCE(l.qty_recv, 0) - COALESCE(l.qty_put, 0)), 0) AS qty, "
             "COALESCE(SUM((COALESCE(l.qty_recv, 0) - COALESCE(l.qty_put, 0)) * COALESCE(p.price, 0)), 0) AS amount "
-            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.warehouse_code IN (%s) AND l.authority = 'dm' "
-            "AND COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ? "
+            "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ? "
             "GROUP BY l.recv_date, COALESCE(l.zone_code, ''), COALESCE(l.zone_name, ''), "
             "UPPER(SUBSTR(TRIM(COALESCE(l.suggest_loc, '')), 1, 1)) "
-            "ORDER BY l.recv_date" % marks,
-            list(codes) + [anchor],
+            "ORDER BY l.recv_date" % from_sql,
+            base_params + [anchor],
         ).fetchall()
         names = _single_zone_names(conn)
     else:
@@ -281,11 +320,10 @@ def _pending_snapshot(conn, codes, anchor):
             "COUNT(*) AS lines, "
             "COALESCE(SUM(COALESCE(l.qty_recv, 0) - COALESCE(l.qty_put, 0)), 0) AS qty, "
             "COALESCE(SUM((COALESCE(l.qty_recv, 0) - COALESCE(l.qty_put, 0)) * COALESCE(p.price, 0)), 0) AS amount "
-            "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-            "WHERE l.warehouse_code IN (%s) AND l.authority = 'dm' "
-            "AND COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ? "
-            "GROUP BY l.recv_date, zc ORDER BY l.recv_date" % marks,
-            list(codes) + [anchor],
+            "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+            "WHERE COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ? "
+            "GROUP BY l.recv_date, zc ORDER BY l.recv_date" % from_sql,
+            base_params + [anchor],
         ).fetchall()
         names = _single_zone_names(conn)
     zones = {}
@@ -391,12 +429,9 @@ def pending_rows(conn, user, zone=None, recv_date=None, limit=50, offset=0, anch
     }
     if not codes:
         return out
-    marks = _in_clause(codes)
-    where = (
-        "l.warehouse_code IN (%s) AND l.authority = 'dm' "
-        "AND COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?" % marks
-    )
-    params = list(codes) + [anchor]
+    from_sql, base_params = inbound_data.canonical_from(codes)
+    where = "COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?"
+    params = list(base_params) + [anchor]
     zone_key = str(zone or "").strip()
     cols = _inbound_columns(conn)
     use_zone = {"zone_code", "zone_name"}.issubset(cols)
@@ -452,7 +487,7 @@ def pending_rows(conn, user, zone=None, recv_date=None, limit=50, offset=0, anch
         where += " AND l.recv_date = ?"
         params.append(recv_date)
     total = conn.execute(
-        "SELECT COUNT(*) AS n FROM inbound_lines l WHERE " + where,
+        "SELECT COUNT(*) AS n FROM %s WHERE " % from_sql + where,
         params,
     ).fetchone()["n"]
     out["total"] = int(total or 0)
@@ -462,8 +497,8 @@ def pending_rows(conn, user, zone=None, recv_date=None, limit=50, offset=0, anch
     rows = conn.execute(
         "SELECT l.warehouse_code, l.recv_date, l.recv_no, l.part_code, l.part_name, l.suggest_loc, "
         "l.qty_recv, l.qty_put, COALESCE(p.price, 0) AS price, l.supplier, " + ext_sql + ", " + zone_sql + " "
-        "FROM inbound_lines l LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-        "WHERE " + where + " ORDER BY l.recv_date, l.recv_no, l.part_code, l.id LIMIT ? OFFSET ?",
+        "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
+        "WHERE " % from_sql + where + " ORDER BY l.recv_date, l.recv_no, l.part_code, l.id LIMIT ? OFFSET ?",
         params + [limit, offset],
     ).fetchall()
     names_map = _single_zone_names(conn)

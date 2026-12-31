@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""冷归档命令行：export / ack / list / verify / restore / cleanup / policy。
+"""冷归档命令行：export / ack / list / verify / restore / cleanup / policy / void / re-export。
 
 示例：
     python -m tools.cold_archive export --db /opt/work-atlas/shared/data/dashboard.db \
@@ -10,9 +10,16 @@
     python -m tools.cold_archive list --db ...
     python -m tools.cold_archive verify --db ... --archive-id ... --deep
     python -m tools.cold_archive restore --db ... --archive-id ... --out D:/tmp/restore.db
+    python -m tools.cold_archive void --db ... --archive-id ... --reason "..." --by lead
+    python -m tools.cold_archive re-export --db ... --warehouse WMWHSE1 --table ship_lines \\
+        --month 2026-12 --expect-archive-id cold_... --reason "..." --by lead \\
+        --out-dir /opt/work-atlas/shared/data/cold_archive
 
 说明：restore 只写独立的临时库文件，不写生产库；cleanup 默认只做只读检查（dry-run），
 真删必须 --apply 且该仓策略 enabled=1，并同时满足结算 finalized、盘外已确认、归档逐日对平。
+void/re-export 必须显式填写操作人和原因并写 audit_log；旧归档行与文件保留。
+re-export 先完整导出新归档并 verify --deep（含数值列合计重算）通过，再在同一事务里
+软作废旧 active 并登记新归档；任何失败旧 active 保持不变。
 """
 import argparse
 import json
@@ -24,7 +31,9 @@ from .core import (
     ack_archive,
     export_month,
     list_archives,
+    re_export_month,
     restore_month,
+    void_archive,
     verify_archive,
 )
 from .cleanup import _connect, cleanup_days, get_policy, set_policy
@@ -65,7 +74,7 @@ def build_parser():
     p.add_argument("--warehouse", default=None)
     p.add_argument("--table", default=None, choices=ALLOWED_TABLES)
 
-    p = sub.add_parser("verify", help="校验归档文件存在性/字节/sha256；--deep 再核对头与行数")
+    p = sub.add_parser("verify", help="校验归档文件存在性/字节/sha256；--deep 再核对头、逐日 sha256 并重算数值列合计")
     _add_db(p)
     p.add_argument("--archive-id", required=True)
     p.add_argument("--deep", action="store_true")
@@ -75,6 +84,26 @@ def build_parser():
     p.add_argument("--archive-id", required=True)
     p.add_argument("--out", required=True, help="临时库文件路径（必须不存在）")
     p.add_argument("--table", default=None, help="恢复表名（默认 restore_<ship|inbound>_<YYYY_MM>）")
+
+    p = sub.add_parser("void", help="受控作废单个 active 归档（软标记 deleted_at，旧行/旧文件保留，写审计；幂等）")
+    _add_db(p)
+    p.add_argument("--archive-id", required=True)
+    p.add_argument("--reason", required=True, help="作废原因（必填，写入 void_reason 与 audit_log）")
+    p.add_argument("--by", required=True, help="操作人（必填，写入 voided_by 与 audit_log）")
+    p.add_argument("--now", default=None)
+
+    p = sub.add_parser("re-export", help="受控重导：先导出并深度校验新归档，再原子替换 active 并审计（旧文件保留）")
+    _add_db(p)
+    p.add_argument("--warehouse", required=True, help="仓代码，如 WMWHSE1")
+    p.add_argument("--table", required=True, choices=ALLOWED_TABLES)
+    p.add_argument("--month", required=True, help="YYYY-MM")
+    p.add_argument("--expect-archive-id", required=True,
+                   help="当前 active 归档 id，必须完全一致才允许作废替换（防重复/误替换）")
+    p.add_argument("--reason", required=True, help="重导原因（必填，写入 void_reason 与 audit_log）")
+    p.add_argument("--by", required=True, help="操作人（必填，写入 created_by/voided_by 与 audit_log）")
+    p.add_argument("--out-dir", default=None,
+                   help="输出目录（默认：数据库同目录下 cold_archive/）")
+    p.add_argument("--now", default=None, help="覆盖生成/作废时间（测试/补录，YYYY-MM-DD HH:MM:SS）")
 
     p = sub.add_parser("cleanup", help="按仓保留策略清理已归档且结算 finalized 的 DM 历史行（默认只检查）")
     _add_db(p)
@@ -122,6 +151,14 @@ def main(argv=None):
             return 0 if res.get("ok") else 1
         if args.cmd == "restore":
             _print(restore_month(args.db, args.archive_id, args.out, table_name=args.table))
+            return 0
+        if args.cmd == "void":
+            _print(void_archive(args.db, args.archive_id, args.reason, args.by, now=args.now))
+            return 0
+        if args.cmd == "re-export":
+            _print(re_export_month(
+                args.db, args.warehouse, args.table, args.month, args.expect_archive_id,
+                args.reason, args.by, out_dir=args.out_dir, now=args.now))
             return 0
         if args.cmd == "cleanup":
             _print(cleanup_days(args.db, warehouse_code=args.warehouse, table=args.table,

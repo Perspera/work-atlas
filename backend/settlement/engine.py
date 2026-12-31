@@ -6,13 +6,14 @@
 对账项按阶段执行，避免把“以后才具备条件”的检查错当成结算失败：
 - settle 阶段：行级/自洽/空覆盖保护（R1、R8 等），不过则本次 revision 补偿删除并 failed；
 - finalize 阶段：R2（同仓同日存在 daily_archive 时与 fact 对账；无档案为不适用）、
+  R3（同仓同日存在 labor_archive 时与按仓现算人效归档行对账；无档案为不适用）、
+  R4（同仓同日存在 battery_daily_archive 时与按仓现算电池已确认行对账；无档案为不适用）、
+  R5（PMS 整表链路无仓库维度，记为 deferred 待业务确认归集口径，不伪造通过）、
   R6（实时跨仓可加总对账）、FINALIZE_live_reconcile（finalize 当刻现算 vs 当前事实）、
   FINALIZE_source_stability（发运/入库来源在最近 2 个完整自然日内无写入的观察窗）、
   FINALIZE_source_window（业务日已走出仍生效的源取数窗口且来源已静默）；
 - cleanup 阶段：R7 由 `tools/cold_archive/cleanup.py` 的 finalized/归档/盘外确认/行级终态门禁执行。
 
-R3（人效）/R4（电池）/R5（PMS）的按仓日结事实与归档改造尚未实现，明确标记为
-`out_of_scope`，不计入本引擎的 finalize 认证范围；旧全局归档仍不作为本引擎的放行依据。
 本引擎 finalize 只固化三张 fact 对应的仓日状态，绝不等于允许删除原始行；删除必须另过
 cleanup 门禁。checks.complete 表示“本引擎声明的 scope 内没有尚未声明的占位检查”。
 
@@ -37,14 +38,6 @@ class SettlementEngineError(Exception):
 
 
 SCOPE = ["fact_order_day", "fact_inbound_day", "fact_inbound_person_day"]
-OUT_OF_SCOPE_CHECKS = [
-    ("R3_labor_archive_vs_fact",
-     "out_of_scope: 本引擎不带人效按仓日结 fact；旧 labor_archive 仍为单仓全局快照，不能作为 16 仓放行依据"),
-    ("R4_battery_archive_vs_fact",
-     "out_of_scope: 本引擎不带电池按仓日结 fact；旧 battery_daily_archive 仍为单仓快照，不能作为 16 仓放行依据"),
-    ("R5_pms_metric_daily",
-     "out_of_scope: PMS 为独立整表替换链路，pms_metric_daily 无仓维度，不参与本引擎 finalize 认证"),
-]
 # 只有真正可跨仓相加的订单指标才参与 R6；比率不可加，波次数为全局口径（wave_registry 无仓列），不参与。
 ADDITIVE_ORDER_FIELDS = ("groups", "lines", "amount", "picked", "checked", "out_lines", "ship_groups", "pending")
 
@@ -169,6 +162,130 @@ def _check_daily_archive(conn, warehouse_code, biz_date, stored_order):
     )
 
 
+def _check_labor_archive(conn, warehouse_code, biz_date):
+    """R3：同仓同日有 labor_archive 时，与按仓现算的人效归档行逐人逐角色对账。
+
+    旧 labor_archive 已带 warehouse_code（历史行迁移为 WMWHSE1），这里只取本仓。
+    无档案的仓日不适用（与 R2 一致），detail 里同时记录现算源行数，避免把
+    “有源无档”伪装成通过；有档但现算为空则判差异（fail）。
+    """
+    from backend.domain import rules
+
+    archived = [dict(r) for r in conn.execute(
+        "SELECT person, role, rows, groups, hours_auto, hours_used, rate, amount "
+        "FROM labor_archive WHERE biz_date=? AND warehouse_code=?",
+        (biz_date, warehouse_code),
+    ).fetchall()]
+    try:
+        src_all = rules.labor_archive_rows(conn, biz_date, warehouse_code=warehouse_code)
+        src = [r for r in src_all if int(r.get("rows") or 0) > 0]
+    except Exception as exc:
+        return _check("R3_labor_archive_vs_fact", False,
+                      "error recomputing source: %s: %s" % (type(exc).__name__, exc), stage="finalize")
+    if not archived:
+        return _check(
+            "R3_labor_archive_vs_fact", True,
+            "no labor_archive rows for %s/%s -> not applicable (source_rows=%d)"
+            % (warehouse_code, biz_date, len(src)),
+            not_applicable=True, stage="finalize",
+        )
+    if not src:
+        return _check(
+            "R3_labor_archive_vs_fact", False,
+            "archive_rows=%d source_rows=0: labor_archive present but no current source rows for %s/%s"
+            % (len(archived), warehouse_code, biz_date),
+            stage="finalize",
+        )
+    amap = {(str(r.get("person") or ""), str(r.get("role") or "")): r for r in archived}
+    smap = {(str(r.get("person") or ""), str(r.get("role") or "")): r for r in src}
+    missing_archive = sorted(set(smap) - set(amap))
+    missing_source = sorted(set(amap) - set(smap))
+    mismatches = []
+    for key in sorted(set(amap) & set(smap)):
+        a, s = amap[key], smap[key]
+        for field in ("rows", "groups"):
+            av, sv = int(a.get(field) or 0), int(s.get(field) or 0)
+            if av != sv:
+                mismatches.append("%s/%s.%s:%s!=%s" % (key[0], key[1], field, av, sv))
+        for field in ("hours_auto", "hours_used", "amount"):
+            av, sv = float(a.get(field) or 0), float(s.get(field) or 0)
+            if abs(av - sv) > 0.01 + 1e-9:
+                mismatches.append("%s/%s.%s:%.4f!=%.4f" % (key[0], key[1], field, av, sv))
+        ar, sr = a.get("rate"), s.get("rate")
+        if (ar is None) != (sr is None):
+            mismatches.append("%s/%s.rate:%s!=%s" % (key[0], key[1], ar, sr))
+        elif ar is not None and abs(float(ar) - float(sr)) > 1e-6:
+            mismatches.append("%s/%s.rate:%.6f!=%.6f" % (key[0], key[1], float(ar), float(sr)))
+    ok = not missing_archive and not missing_source and not mismatches
+    detail = ("warehouse=%s archive_rows=%d source_rows=%d missing_in_archive=%s missing_in_source=%s mismatches=%s"
+              % (warehouse_code, len(archived), len(src),
+                 ",".join("%s/%s" % k for k in missing_archive) or "none",
+                 ",".join("%s/%s" % k for k in missing_source) or "none",
+                 ",".join(mismatches) or "none"))
+    return _check("R3_labor_archive_vs_fact", ok, detail, stage="finalize")
+
+
+def _check_battery_archive(conn, warehouse_code, biz_date):
+    """R4：同仓同日有 battery_daily_archive 时，与按仓现算的已确认电池行对账。
+
+    电池归档按登记日期（reg_date=biz_date）落档；来源按 warehouse_code 过滤并以
+    (order_date, group_no, part_code) 为键。无档案为不适用（detail 记源行数）；
+    有档无源或有差异均判 fail，拦 finalize 不拦 provisional 结算。
+    """
+    from backend.domain import battery
+
+    archived = [dict(r) for r in conn.execute(
+        "SELECT order_date, group_no, part_code, lines, qty, amount, picked, checked, confirmed "
+        "FROM battery_daily_archive WHERE biz_date=? AND warehouse_code=?",
+        (biz_date, warehouse_code),
+    ).fetchall()]
+    try:
+        data = battery.rows(conn, "", "", "", "confirmed", 1, None, True,
+                            reg_from=biz_date, reg_to=biz_date, warehouse_code=warehouse_code)
+        src = data.get("rows") or []
+    except Exception as exc:
+        return _check("R4_battery_archive_vs_fact", False,
+                      "error recomputing source: %s: %s" % (type(exc).__name__, exc), stage="finalize")
+    if not archived:
+        return _check(
+            "R4_battery_archive_vs_fact", True,
+            "no battery_daily_archive rows for %s/%s -> not applicable (source_rows=%d)"
+            % (warehouse_code, biz_date, len(src)),
+            not_applicable=True, stage="finalize",
+        )
+    if not src:
+        return _check(
+            "R4_battery_archive_vs_fact", False,
+            "archive_rows=%d source_rows=0: battery_daily_archive present but no current confirmed rows for %s/%s"
+            % (len(archived), warehouse_code, biz_date),
+            stage="finalize",
+        )
+    amap = {(str(r.get("order_date") or ""), str(r.get("group_no") or ""),
+             str(r.get("part_code") or "")): r for r in archived}
+    smap = {(str(r.get("order_date") or ""), str(r.get("group_no") or ""),
+             str(r.get("part_code") or "")): r for r in src}
+    missing_archive = sorted(set(smap) - set(amap))
+    missing_source = sorted(set(amap) - set(smap))
+    mismatches = []
+    for key in sorted(set(amap) & set(smap)):
+        a, s = amap[key], smap[key]
+        for field in ("lines", "picked", "checked", "confirmed"):
+            av, sv = int(a.get(field) or 0), int(s.get(field) or 0)
+            if av != sv:
+                mismatches.append("%s/%s/%s.%s:%s!=%s" % (key + (field, av, sv)))
+        for field, tol in (("qty", 0.0001 + 1e-9), ("amount", 0.01 + 1e-9)):
+            av, sv = float(a.get(field) or 0), float(s.get(field) or 0)
+            if abs(av - sv) > tol:
+                mismatches.append("%s/%s/%s.%s:%.4f!=%.4f" % (key + (field, av, sv)))
+    ok = not missing_archive and not missing_source and not mismatches
+    detail = ("warehouse=%s archive_rows=%d source_rows=%d missing_in_archive=%s missing_in_source=%s mismatches=%s"
+              % (warehouse_code, len(archived), len(src),
+                 ",".join("%s/%s/%s" % k for k in missing_archive) or "none",
+                 ",".join("%s/%s/%s" % k for k in missing_source) or "none",
+                 ",".join(mismatches) or "none"))
+    return _check("R4_battery_archive_vs_fact", ok, detail, stage="finalize")
+
+
 def build_checks(conn, warehouse_code, biz_date, revision, day_metrics, person_rows,
                  prev_day_total=0, prev_person_total=0):
     """对当前日结 fact 做可验证的对账（settle 阶段），并登记 finalize/cleanup/范围外项。"""
@@ -196,6 +313,15 @@ def build_checks(conn, warehouse_code, biz_date, revision, day_metrics, person_r
     checks.append(_check("R1_kpi_vs_fact_order_day", stored_order is not None and not mismatches,
                          "fields=%d mismatches=%s" % (len(facts_order.FIELDS), ",".join(mismatches) or "none")))
     checks.append(_check_daily_archive(conn, warehouse_code, biz_date, stored_order))
+    checks.append(_check_labor_archive(conn, warehouse_code, biz_date))
+    checks.append(_check_battery_archive(conn, warehouse_code, biz_date))
+    checks.append(_check(
+        "R5_pms_metric_daily", None,
+        "deferred: pms_line / v_pms_calc / pms_metric_daily 无仓库维度，PMS 为独立整表替换链路；"
+        "按仓对账口径需业务确认（最小方案：PMS 源增加仓/分公司字段后按仓落档），"
+        "当前不伪造匹配、不纳入 finalize 认证",
+        deferred=True, stage="finalize",
+    ))
     # R8 订单侧空数据保护：源数据从有到无时不允许把已有非零订单事实覆盖成全 0。
     prev_order = conn.execute(
         "SELECT lines, groups FROM fact_order_day WHERE warehouse_code=? AND biz_date=? AND revision<>? "
@@ -246,8 +372,6 @@ def build_checks(conn, warehouse_code, biz_date, revision, day_metrics, person_r
         "new_lines=%d new_person=%d prev_lines=%d prev_person=%d"
         % (new_total, len(stored_person), prev_day_total, prev_person_total),
     ))
-    for name, detail in OUT_OF_SCOPE_CHECKS:
-        checks.append(_check(name, None, detail, out_of_scope=True, stage="out_of_scope"))
     checks.append(_check(
         "R6_cross_warehouse_additivity", None,
         "deferred to finalize: 实时汇总已结算各仓 current revision 的 fact_order_day，与全量规则 kpi 的可加字段对账",
@@ -532,8 +656,9 @@ def finalize_blockers(conn, warehouse_code, biz_date, today=None, now=None):
     门：settled 且当前 revision run=done；settle 对账无失败且无未声明占位；finalize 当刻
     R6 跨仓可加总、现算只读对账、来源稳定观察窗（连续 2 个完整自然日无写入）、
     已走出仍生效的源窗口且来源静默全部通过；业务日至少落后入库尾期 5 天。
-    R3/R4/R5 不在本引擎 scope 内；R7 在 cleanup 单独执行——
-    本函数放行不等于允许删除任何原始行。
+    R3/R4（有档案的仓日）在 settle run 的 checks 中按仓对账，差异会并入 checks.ok 并
+    在此拦 finalize；无档案为不适用。R5 因 PMS 无仓库维度记为 deferred，待业务拍板。
+    R7 在 cleanup 单独执行——本函数放行不等于允许删除任何原始行。
     """
     return _finalize_evaluation(conn, warehouse_code, biz_date, today=today, now=now)[0]
 

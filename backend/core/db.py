@@ -184,10 +184,15 @@ CREATE TABLE IF NOT EXISTS battery_confirmations (
   reg_date TEXT,
   group_no TEXT NOT NULL,
   part_code TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   confirmed_by INTEGER,
   confirmed_at TEXT,
-  PRIMARY KEY(order_date, group_no, part_code)
+  PRIMARY KEY(order_date, group_no, part_code, warehouse_code)
 );
+-- 注意：battery_confirmations 的 warehouse_code 索引不能在 SCHEMA 里建。
+-- 老库上此表已存在但没有 warehouse_code 列；init_db 先 executescript(SCHEMA)
+-- 再跑迁移，若在此处建索引会在迁移前报 "no such column: warehouse_code"。
+-- 索引统一由 _migrate_archive_scope 在补列/升级主键前后补建（新旧库幂等）。
 
 -- 动力电池备件编码表（用于识别哪些发运行属于动力电池）
 CREATE TABLE IF NOT EXISTS battery_parts (
@@ -237,7 +242,7 @@ CREATE INDEX IF NOT EXISTS ix_battery_conf_date ON battery_confirmations(order_d
 CREATE TABLE IF NOT EXISTS battery_daily_archive (
   biz_date TEXT NOT NULL,
   reg_date TEXT,
-  seq INTEGER NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 0,
   order_date TEXT,
   group_no TEXT,
   dealer_full TEXT,
@@ -261,7 +266,7 @@ CREATE TABLE IF NOT EXISTS battery_daily_archive (
   archived_at TEXT,
   archived_by INTEGER,
   warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
-  PRIMARY KEY(biz_date, order_date, group_no, part_code)
+  PRIMARY KEY(biz_date, order_date, group_no, part_code, warehouse_code)
 );
 CREATE INDEX IF NOT EXISTS ix_battery_archive_date ON battery_daily_archive(biz_date, seq);
 
@@ -389,7 +394,7 @@ CREATE TABLE IF NOT EXISTS order_overrides (
 -- 每日订单组存档快照（与 daily_snapshot 的聚合指标区分开）
 CREATE TABLE IF NOT EXISTS daily_archive (
   biz_date TEXT NOT NULL,
-  seq INTEGER NOT NULL,
+  seq INTEGER NOT NULL DEFAULT 0,
   group_no TEXT NOT NULL,
   wave_no TEXT,
   dealer_short TEXT,
@@ -499,7 +504,7 @@ CREATE TABLE IF NOT EXISTS labor_archive (
   archived_at TEXT,
   archived_by INTEGER,
   warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
-  PRIMARY KEY (biz_date, person, role)
+  PRIMARY KEY (biz_date, person, role, warehouse_code)
 );
 CREATE INDEX IF NOT EXISTS ix_labor_archive_date ON labor_archive(biz_date, role, rows DESC);
 
@@ -1615,8 +1620,9 @@ def _migrate_dm_window_offsets(conn):
 def _migrate_archive_scope(conn):
     """M3：给历史归档表加 warehouse_code（旧行默认 WMWHSE1）与仓库日期索引。
 
-    旧归档快照只来自 WMWHSE1，新增列默认值即可安全回填。归档快照的
-    PRIMARY KEY 仍沿用旧结构；多仓归档表的复合键升级留到 M4/M5 全量切换时处理。
+    旧归档快照与登记只来自 WMWHSE1，新增列默认值即可安全回填；随后把
+    人效归档、电池日档、电池登记的 PRIMARY KEY 升级为带仓库维度，保证多仓
+    同日同人/同订单组不再互相覆盖。升级通过检测 PK 列幂等执行，旧行归 WMWHSE1。
     """
     for table in ("daily_archive", "labor_archive", "battery_daily_archive",
                   "outbound_archive_snapshots"):
@@ -1629,6 +1635,144 @@ def _migrate_archive_scope(conn):
             "CREATE INDEX IF NOT EXISTS ix_%s_wh_date ON %s(warehouse_code, biz_date)"
             % (table, table)
         )
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='battery_confirmations'"
+    ).fetchone():
+        _ensure_column(conn, "battery_confirmations", "warehouse_code",
+                       "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+        conn.execute(
+            "UPDATE battery_confirmations SET warehouse_code='WMWHSE1' "
+            "WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_battery_confirmations_wh_date "
+            "ON battery_confirmations(warehouse_code, reg_date)"
+        )
+    _migrate_archive_pk(conn)
+
+
+def _table_columns(conn, table):
+    return [r["name"] for r in conn.execute("PRAGMA table_info(%s)" % table)]
+
+
+def _pk_columns(conn, table):
+    rows = [r for r in conn.execute("PRAGMA table_info(%s)" % table) if r["pk"]]
+    return [r["name"] for r in sorted(rows, key=lambda r: r["pk"])]
+
+
+def _migrate_archive_pk(conn):
+    """把多仓归档/登记表的旧 PK 升级为带 warehouse_code（幂等）。
+
+    只对 PK 尚未包含 warehouse_code 的旧表重建；重建期间复制全部旧列，缺失列用
+    新表默认值，旧数据原样保留（warehouse_code 已在上一步回填 WMWHSE1）。
+    """
+    specs = [
+        (
+            "labor_archive",
+            """CREATE TABLE {tmp} (
+  biz_date TEXT NOT NULL,
+  person TEXT NOT NULL,
+  role TEXT NOT NULL,
+  rows INTEGER DEFAULT 0,
+  groups INTEGER DEFAULT 0,
+  hours_auto REAL DEFAULT 0,
+  hours_used REAL DEFAULT 0,
+  rate REAL,
+  pick_amount REAL DEFAULT 0,
+  check_amount REAL DEFAULT 0,
+  receive_amount REAL DEFAULT 0,
+  putaway_amount REAL DEFAULT 0,
+  amount REAL DEFAULT 0,
+  archived_at TEXT,
+  archived_by INTEGER,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  PRIMARY KEY(biz_date, person, role, warehouse_code)
+)""",
+            [
+                "CREATE INDEX IF NOT EXISTS ix_labor_archive_date "
+                "ON labor_archive(biz_date, role, rows DESC)",
+                "CREATE INDEX IF NOT EXISTS ix_labor_archive_wh_date "
+                "ON labor_archive(warehouse_code, biz_date)",
+            ],
+        ),
+        (
+            "battery_daily_archive",
+            """CREATE TABLE {tmp} (
+  biz_date TEXT NOT NULL,
+  reg_date TEXT,
+  seq INTEGER NOT NULL DEFAULT 0,
+  order_date TEXT,
+  group_no TEXT,
+  dealer_full TEXT,
+  dealer_short TEXT,
+  part_code TEXT,
+  part_name TEXT,
+  lines INTEGER DEFAULT 0,
+  qty REAL DEFAULT 0,
+  amount REAL DEFAULT 0,
+  picked INTEGER DEFAULT 0,
+  checked INTEGER DEFAULT 0,
+  zone TEXT,
+  doc_type TEXT,
+  freight_free TEXT,
+  region TEXT,
+  carrier TEXT,
+  dest_city TEXT,
+  address TEXT,
+  address_matched INTEGER DEFAULT 0,
+  confirmed INTEGER DEFAULT 0,
+  archived_at TEXT,
+  archived_by INTEGER,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  PRIMARY KEY(biz_date, order_date, group_no, part_code, warehouse_code)
+)""",
+            [
+                "CREATE INDEX IF NOT EXISTS ix_battery_archive_date "
+                "ON battery_daily_archive(biz_date, seq)",
+                "CREATE INDEX IF NOT EXISTS ix_battery_daily_archive_wh_date "
+                "ON battery_daily_archive(warehouse_code, biz_date)",
+            ],
+        ),
+        (
+            "battery_confirmations",
+            """CREATE TABLE {tmp} (
+  order_date TEXT NOT NULL,
+  reg_date TEXT,
+  group_no TEXT NOT NULL,
+  part_code TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  confirmed_by INTEGER,
+  confirmed_at TEXT,
+  PRIMARY KEY(order_date, group_no, part_code, warehouse_code)
+)""",
+            [
+                "CREATE INDEX IF NOT EXISTS ix_battery_confirmations_wh_date "
+                "ON battery_confirmations(warehouse_code, reg_date)",
+            ],
+        ),
+    ]
+    for table, ddl, indexes in specs:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone():
+            continue
+        if "warehouse_code" in _pk_columns(conn, table):
+            continue
+        tmp = table + "__wh_new"
+        with transaction(conn):
+            conn.execute("DROP TABLE IF EXISTS %s" % tmp)
+            conn.execute(ddl.format(tmp=tmp))
+            old_cols = _table_columns(conn, table)
+            new_cols = _table_columns(conn, tmp)
+            copy_cols = [c for c in old_cols if c in new_cols]
+            cols_sql = ", ".join(copy_cols)
+            conn.execute(
+                "INSERT INTO %s (%s) SELECT %s FROM %s" % (tmp, cols_sql, cols_sql, table)
+            )
+            conn.execute("DROP TABLE %s" % table)
+            conn.execute("ALTER TABLE %s RENAME TO %s" % (tmp, table))
+            for index_sql in indexes:
+                conn.execute(index_sql)
 
 
 def _migrate_ledger(conn):

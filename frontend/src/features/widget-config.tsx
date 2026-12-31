@@ -265,7 +265,7 @@ interface ConfigModel {
   yMax: string;
 }
 
-export function WidgetConfigModal({
+function GenericWidgetConfigModal({
   widget,
   catalog,
   date,
@@ -1111,4 +1111,96 @@ export function WidgetConfigModal({
       </div>
     </Modal>
   );
+}
+
+function InboundWidgetConfigModal({
+  widget,
+  onClose,
+  onApply,
+}: {
+  widget: LayoutWidget;
+  onClose: () => void;
+  onApply: (next: {
+    title: string;
+    spec: Record<string, unknown>;
+    text?: string;
+    appearance?: WidgetAppearance;
+  }) => void;
+}) {
+  const block = String(widget.spec?.block || "");
+  const [title, setTitle] = useState(widget.title || "");
+  const [look, setLook] = useState<AppearanceDraft>(() => draftOf(widget.appearance));
+  const patchLook = (patch: Partial<AppearanceDraft>) => setLook((prev) => ({ ...prev, ...patch }));
+  return (
+    <Modal
+      title={`配置入库组件 · ${widget.title}`}
+      onClose={onClose}
+      footer={(
+        <>
+          <button className="btn" onClick={onClose}>取消</button>
+          <button
+            className="btn btn-primary"
+            onClick={() => onApply({
+              title: title.trim() || widget.title,
+              spec: widget.spec || {},
+              appearance: draftToAppearance(look),
+            })}
+          >
+            应用
+          </button>
+        </>
+      )}
+    >
+      <div className="field">
+        <label>标题</label>
+        <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
+      </div>
+      <div className="field">
+        <label>入库板块 <span className="small muted">（板块内容固定，拖动布局可调整位置与尺寸）</span></label>
+        <div className="small">{block}</div>
+      </div>
+      <div className="field">
+        <label>卡片样式</label>
+        <select className="select" value={look.variant} onChange={(e) => patchLook({ variant: e.target.value as WidgetVariant })}>
+          {WIDGET_VARIANTS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <label>对齐</label>
+        <select className="select" value={look.align} onChange={(e) => patchLook({ align: e.target.value as WidgetAlign })}>
+          {WIDGET_ALIGNS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <label>字号（留空跟随默认）</label>
+        <div className="row" style={{ gap: 8 }}>
+          <input className="input" style={{ width: 96 }} placeholder="基础" value={look.baseSize} onChange={(e) => patchLook({ baseSize: e.target.value })} />
+          <input className="input" style={{ width: 96 }} placeholder="标题" value={look.titleSize} onChange={(e) => patchLook({ titleSize: e.target.value })} />
+          <input className="input" style={{ width: 96 }} placeholder="数值" value={look.valueSize} onChange={(e) => patchLook({ valueSize: e.target.value })} />
+        </div>
+      </div>
+      <label className="check">
+        <input type="checkbox" checked={look.hideHead} onChange={(e) => patchLook({ hideHead: e.target.checked })} />{" "}
+        隐藏组件标题栏
+      </label>
+    </Modal>
+  );
+}
+
+export function WidgetConfigModal(props: {
+  widget: LayoutWidget;
+  catalog: WidgetCatalog;
+  date: string;
+  onClose: () => void;
+  onApply: (next: {
+    title: string;
+    spec: Record<string, unknown>;
+    text?: string;
+    appearance?: WidgetAppearance;
+  }) => void;
+}) {
+  if (props.widget.type === "inbound") {
+    return <InboundWidgetConfigModal widget={props.widget} onClose={props.onClose} onApply={props.onApply} />;
+  }
+  return <GenericWidgetConfigModal {...props} />;
 }

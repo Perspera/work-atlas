@@ -73,7 +73,8 @@ def _ok(res, rev, status="settled"):
     assert checks["ok"] is True and checks["complete"] is True and checks["settle_ok"] is True, checks["summary"]
     summary = checks["summary"]
     assert summary["passed"] == summary["applicable"] and summary["applicable"] > 0, summary
-    assert summary["skipped"] == 0 and summary["deferred"] == 2 and summary["out_of_scope"] == 3, summary
+    assert (summary["skipped"] == 0 and summary["deferred"] == 3
+            and summary["out_of_scope"] == 0), summary
     assert summary["not_applicable"] >= 1, summary
     names = [c["name"] for c in checks["checks"]]
     assert "R1_kpi_vs_fact_order_day" in names
@@ -82,8 +83,13 @@ def _ok(res, rev, status="settled"):
     by_name = {c["name"]: c for c in checks["checks"]}
     r2 = by_name["R2_daily_archive_vs_fact"]
     assert r2["ok"] is None and r2["not_applicable"] is True and r2["stage"] == "finalize", r2
-    for n in ("R3_labor_archive_vs_fact", "R4_battery_archive_vs_fact", "R5_pms_metric_daily"):
-        assert by_name[n]["out_of_scope"] is True and by_name[n]["ok"] is None, by_name[n]
+    # R3/R4 已进入分仓对账范围：该仓该日无归档时明确标 not_applicable，不再固定 out_of_scope
+    for n in ("R3_labor_archive_vs_fact", "R4_battery_archive_vs_fact"):
+        assert by_name[n]["not_applicable"] is True and by_name[n]["ok"] is None, by_name[n]
+        assert not by_name[n].get("out_of_scope"), by_name[n]
+    r5 = by_name["R5_pms_metric_daily"]
+    assert r5["deferred"] is True and r5["ok"] is None and r5["stage"] == "finalize", r5
+    assert not r5.get("out_of_scope"), r5
     r6 = by_name["R6_cross_warehouse_additivity"]
     assert r6["deferred"] is True and r6["ok"] is None and r6["stage"] == "finalize", r6
     r7 = by_name["R7_cleanup_gate"]
