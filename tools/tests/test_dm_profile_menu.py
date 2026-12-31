@@ -49,6 +49,34 @@ def isolated(tmp):
 
 def main():
     tmp = tempfile.mkdtemp(prefix="dm_menu_")
+
+    class FakePowerShell:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.scripts = []
+
+        def __call__(self, script, timeout=20):
+            self.scripts.append(script)
+            if not self.responses:
+                raise AssertionError("unexpected PowerShell call: %s" % script)
+            return self.responses.pop(0)
+
+    def run_task_action(enabled, responses, answers):
+        fake = FakePowerShell(responses)
+        answer_iter = iter(answers)
+        old_run = menu._run_powershell
+        old_ask = menu._ask
+        menu._run_powershell = fake
+        menu._ask = lambda prompt: next(answer_iter)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                menu._action_scheduled_task(enabled)
+        finally:
+            menu._run_powershell = old_run
+            menu._ask = old_ask
+        return out.getvalue(), fake.scripts
+
     try:
         with isolated(tmp):
             dd.add_profile("emp_a", label="员工A", token="token-a")
@@ -138,6 +166,102 @@ def main():
                 menu._ask = old_ask
                 menu._run_scheduler_state = old_run
             check("确认后会触发完整同步一次", bool(called))
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                menu._print_home(dd.list_profiles())
+            home = out.getvalue()
+            check(
+                "主菜单提供停用/恢复定时同步入口",
+                "[7] 停用定时同步" in home and "[8] 恢复定时同步" in home,
+                home,
+            )
+
+            fake = FakePowerShell([(0, "Ready|True\r\n", "")])
+            old_run = menu._run_powershell
+            menu._run_powershell = fake
+            try:
+                status, error = menu._scheduled_task_status()
+            finally:
+                menu._run_powershell = old_run
+            check("可解析计划任务状态与启用位", status == ("Ready", True) and error == "", (status, error))
+
+            out, scripts = run_task_action(
+                False,
+                [(0, "Ready|True\r\n", ""), (0, "", ""), (0, "Disabled|False\r\n", "")],
+                ["y", ""],
+            )
+            check(
+                "菜单可停用计划任务并复核结果",
+                len(scripts) == 3
+                and "Get-ScheduledTask" in scripts[0]
+                and "Disable-ScheduledTask" in scripts[1]
+                and "WMS-DM-Sync-WMWHSE1" in scripts[1]
+                and "已停用定时同步" in out
+                and all("Stop-ScheduledTask" not in s and "Stop-Process" not in s for s in scripts),
+                (out, scripts),
+            )
+
+            out, scripts = run_task_action(False, [(0, "Ready|True\r\n", "")], ["n", ""])
+            check("取消停用时不修改计划任务", len(scripts) == 1 and "已取消" in out, (out, scripts))
+
+            out, scripts = run_task_action(
+                False,
+                [(0, "Running|True\r\n", ""), (0, "", ""), (0, "Running|False\r\n", "")],
+                ["y", ""],
+            )
+            check(
+                "停用时提示在途同步不被中断",
+                "Disable-ScheduledTask" in scripts[1] and "停用前已有一轮正在执行" in out,
+                out,
+            )
+
+            out, scripts = run_task_action(False, [(0, "Disabled|False\r\n", "")], [""])
+            check("已停用时无需重复停用", len(scripts) == 1 and "无需重复停用" in out, (out, scripts))
+
+            out, scripts = run_task_action(
+                True,
+                [(0, "Disabled|False\r\n", ""), (0, "", ""), (0, "Ready|True\r\n", "")],
+                ["y", ""],
+            )
+            check(
+                "菜单可恢复计划任务并复核结果",
+                len(scripts) == 3
+                and "Enable-ScheduledTask" in scripts[1]
+                and "已恢复定时同步" in out,
+                (out, scripts),
+            )
+
+            out, scripts = run_task_action(True, [(0, "Ready|True\r\n", "")], [""])
+            check("已启用时无需重复恢复", len(scripts) == 1 and "无需重复恢复" in out, (out, scripts))
+
+            out, scripts = run_task_action(
+                False,
+                [(0, "Ready|True\r\n", ""), (1, "", "Access is denied.")],
+                ["y", ""],
+            )
+            check(
+                "停用失败时保留错误提示",
+                len(scripts) == 2 and "停用定时同步失败" in out and "Access is denied." in out,
+                (out, scripts),
+            )
+
+            out, scripts = run_task_action(False, [(1, "", "Get-ScheduledTask : Access is denied.")], [""])
+            check("无法查询计划任务时提示权限/注册问题", "无法查询计划任务" in out and "管理员身份" in out, out)
+
+            task_calls = []
+            old_action = menu._action_scheduled_task
+            old_ask = menu._ask
+            asked = iter(["7", "8", "0"])
+            menu._action_scheduled_task = lambda enabled: task_calls.append(enabled)
+            menu._ask = lambda prompt: next(asked)
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = menu.main([])
+            finally:
+                menu._action_scheduled_task = old_action
+                menu._ask = old_ask
+            check("菜单序号 7/8 分别调用停用/恢复", rc == 0 and task_calls == [False, True], task_calls)
     finally:
         import shutil
 

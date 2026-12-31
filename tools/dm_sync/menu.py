@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
 """DM 同步员工档案交互菜单（供 切换DM同步员工.bat 双击启动）。
 
-只管理本机档案选择/Key 与触发同步；不改变云端调度配置，不打印任何 Key。
+管理本机档案选择/Key、触发同步以及停用/恢复本机计划任务；
+不改变云端调度配置，不打印任何 Key。
 """
 from __future__ import annotations
 
 import datetime as dt
 import getpass
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,6 +18,14 @@ if __package__ in (None, ""):
 
 from . import config, datadrive_profiles as dd, registry, runner, scheduler  # noqa: E402
 from .logging_util import redact_text, setup_logging  # noqa: E402
+
+SCHEDULER_TASK_NAME = "WMS-DM-Sync-WMWHSE1"
+_POWERSHELL_TIMEOUT_SECONDS = 20
+_POWERSHELL_PREFIX = (
+    "$ErrorActionPreference='Stop'; "
+    "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+    "$OutputEncoding=[Console]::OutputEncoding; "
+)
 
 
 class _MenuExit(Exception):
@@ -62,7 +72,7 @@ def _print_home(state):
     )
     print()
     print("=" * 58)
-    print(" DM 同步 - 员工档案")
+    print(" DM 同步 - 员工档案与定时任务")
     print("=" * 58)
     if not profiles:
         print(" 尚未配置员工档案（当前沿用旧单令牌兼容路径）")
@@ -81,7 +91,134 @@ def _print_home(state):
     print(" [4] 只读自检（不上传、不写账本）")
     print(" [5] 更新员工 API Key")
     print(" [6] 新增员工档案")
+    print(" [7] 停用定时同步（只停计划任务，不中断在途同步）")
+    print(" [8] 恢复定时同步（请先确认无其他同步机运行）")
     print(" [0] 退出")
+
+
+def _run_powershell(script, timeout=_POWERSHELL_TIMEOUT_SECONDS):
+    """执行本机 PowerShell 并返回 (退出码, 标准输出, 标准错误)。"""
+    if sys.platform != "win32":
+        return 1, "", "计划任务停用/恢复仅支持 Windows"
+    try:
+        completed = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-NonInteractive",
+                "-ExecutionPolicy", "Bypass", "-Command", script,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except FileNotFoundError:
+        return 1, "", "找不到 powershell.exe"
+    except subprocess.TimeoutExpired:
+        return 1, "", "PowerShell 执行超时（%s 秒）" % timeout
+    except OSError as exc:
+        return 1, "", "无法调用 PowerShell：%s" % exc
+    return completed.returncode, (completed.stdout or "").strip(), (completed.stderr or "").strip()
+
+
+def _compact_error(text):
+    return " ".join((text or "").split())[:300] or "未知错误"
+
+
+def _scheduled_task_status():
+    """读取计划任务状态，返回 ((State, Enabled), 错误文本)。"""
+    task_name = SCHEDULER_TASK_NAME.replace("'", "''")
+    script = (
+        _POWERSHELL_PREFIX
+        + "$t = Get-ScheduledTask -TaskName '%s' -ErrorAction Stop; " % task_name
+        + "Write-Output (([string]$t.State) + '|' + ([string][bool]$t.Settings.Enabled))"
+    )
+    rc, out, err = _run_powershell(script)
+    if rc != 0:
+        return None, _compact_error(err or out or "PowerShell 退出码 %s" % rc)
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if not lines:
+        return None, "计划任务状态为空"
+    parts = lines[-1].split("|")
+    if len(parts) != 2 or not parts[0].strip() or parts[1].strip().lower() not in ("true", "false"):
+        return None, "无法识别计划任务状态：%s" % lines[-1]
+    return (parts[0].strip(), parts[1].strip().lower() == "true"), ""
+
+
+def _set_scheduled_task_enabled(enabled):
+    """停用/恢复本机计划任务；不强制结束正在执行的一轮。"""
+    cmdlet = "Enable-ScheduledTask" if enabled else "Disable-ScheduledTask"
+    task_name = SCHEDULER_TASK_NAME.replace("'", "''")
+    script = (
+        _POWERSHELL_PREFIX
+        + "%s -TaskName '%s' -ErrorAction Stop | Out-Null" % (cmdlet, task_name)
+    )
+    return _run_powershell(script)
+
+
+def _action_scheduled_task(enabled):
+    action = "恢复定时同步" if enabled else "停用定时同步"
+    status, error = _scheduled_task_status()
+    if error:
+        print("%s失败：无法查询计划任务 %s：%s" % (action, SCHEDULER_TASK_NAME, error))
+        print("请确认本机已注册该计划任务；如提示权限不足，请右键以管理员身份运行 bat。")
+        _wait_enter()
+        return
+    state, task_enabled = status
+    print("计划任务 %s 当前状态：%s（%s）" % (
+        SCHEDULER_TASK_NAME, state, "已启用" if task_enabled else "已停用",
+    ))
+    if enabled:
+        if task_enabled:
+            print("定时同步当前已启用，无需重复恢复。")
+            _wait_enter()
+            return
+        prompt = (
+            "将恢复定时同步（允许计划任务下一次触发）；请先确认没有其他同步机在运行"
+            "（当前单机模式无多机互斥）。输入 y 确认，其他取消："
+        )
+    else:
+        if not task_enabled:
+            print("定时同步当前已停用，无需重复停用。")
+            if state == "Running":
+                print("注意：停用前启动的一轮仍在执行，不会被中断；请等它自然结束。")
+            _wait_enter()
+            return
+        prompt = "将停用定时同步（不再触发新周期；不会中断正在执行的一轮）。输入 y 确认，其他取消："
+    if _ask(prompt).strip().lower() not in ("y", "yes"):
+        print("已取消。")
+        _wait_enter()
+        return
+    rc, out, err = _set_scheduled_task_enabled(enabled)
+    if rc != 0:
+        print("%s失败：%s" % (action, _compact_error(err or out or "PowerShell 退出码 %s" % rc)))
+        print("请确认当前 Windows 账号有权限操作计划任务；如提示权限不足，请右键以管理员身份运行 bat。")
+        _wait_enter()
+        return
+    after, error = _scheduled_task_status()
+    if error:
+        print("已执行%s，但无法确认结果：%s" % (action, error))
+        _wait_enter()
+        return
+    after_state, after_enabled = after
+    if enabled:
+        if not after_enabled:
+            print("恢复失败：计划任务仍为停用状态（%s）。" % after_state)
+        else:
+            print("已恢复定时同步：任务状态 %s，已启用。下一次触发按云端配置运行。" % after_state)
+            if after_state == "Running":
+                print("任务当前有一轮正在执行；请等其自然结束。")
+    else:
+        if after_enabled:
+            print("停用失败：计划任务仍为启用状态（%s）。" % after_state)
+        else:
+            print("已停用定时同步：不会再触发新周期（当前状态 %s）。" % after_state)
+            if state == "Running" or after_state == "Running":
+                print("停用前已有一轮正在执行，该轮不会被中断；请等它自然结束后再确认无在途同步。")
+            else:
+                print("停用只影响计划任务，不会中断手工启动的同步；切换前仍请确认没有在途同步。")
+    _wait_enter()
 
 
 def _choose_profile(state, title):
@@ -339,18 +476,20 @@ def main(argv=None):
         "4": _action_readonly_test,
         "5": _action_update_key,
         "6": _action_add_profile,
+        "7": lambda: _action_scheduled_task(False),
+        "8": lambda: _action_scheduled_task(True),
     }
     try:
         while True:
             state = _read_state()
             _print_home(state)
-            choice = _ask("请选择操作序号 [0-6]：").strip()
+            choice = _ask("请选择操作序号 [0-8]：").strip()
             if choice == "0":
                 print("已退出。")
                 return 0
             action = actions.get(choice)
             if action is None:
-                print("输入无效，请输入 0-6。")
+                print("输入无效，请输入 0-8。")
                 continue
             action()
     except _MenuExit:
