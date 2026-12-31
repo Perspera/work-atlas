@@ -340,11 +340,9 @@ def compute_run(conn, run, config, progress=None):
             "orders_date_max": orders.get("date_max", ""),
         },
     }
+    engine.write_plan_lines_chunked(conn, run_id, sql, lines)
     with db.transaction(conn):
-        conn.execute("DELETE FROM plan_line WHERE run_id=?", (run_id,))
         conn.execute("DELETE FROM plan_quality_issue WHERE run_id=?", (run_id,))
-        for chunk in _chunks(lines):
-            conn.executemany(sql, chunk)
         if quality_rows:
             conn.executemany(
                 "INSERT INTO plan_quality_issue(run_id,code,level,title,message,count,detail_json) "

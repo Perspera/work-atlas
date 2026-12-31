@@ -59,6 +59,24 @@ def _chunks(items, size=1000):
         yield items[index:index + size]
 
 
+def write_plan_lines_chunked(conn, run_id, insert_sql, lines, chunk_size=3000, pause=0.01):
+    """分片短事务写回 plan_line：每 3000 行提交一次并短暂让出写锁。
+
+    单事务插入几万行会长时间占住 SQLite 写锁，导致在线看板/波次登记报
+    database is locked；分片后写锁窗口控制在几十毫秒，批间 sleep 让主业务
+    轻量写请求插队。清旧行单独一个短事务，随后逐批 INSERT。
+    """
+    import time as _time
+
+    with db.transaction(conn):
+        conn.execute("DELETE FROM plan_line WHERE run_id=?", (run_id,))
+    for chunk in _chunks(lines, chunk_size):
+        with db.transaction(conn):
+            conn.executemany(insert_sql, chunk)
+        if pause:
+            _time.sleep(pause)
+
+
 def _progress(callback, pct, message=""):
     if callback:
         callback(int(pct), message)

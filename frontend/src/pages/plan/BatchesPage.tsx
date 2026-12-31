@@ -120,6 +120,7 @@ export default function BatchesPage({ versions = ["v1.0", "v1.5", "v2.0"] }: { v
           >
             <option value="all">全部状态</option>
             <option value="draft">草稿</option>
+            <option value="queued">排队中</option>
             <option value="computing">计算中</option>
             <option value="ready">计算完成</option>
             <option value="archived">已归档</option>

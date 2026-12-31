@@ -198,14 +198,12 @@ def compute_run(conn, run, config, progress=None):
                 row["f"].get("demand_class") or "", row["coverage"], source, row["gap"], reason_code,
             ))
     engine._progress(progress, 90, "写入 %d 条分仓建议" % len(lines))
-    with db.transaction(conn):
-        conn.execute("DELETE FROM plan_line WHERE run_id=?", (run_id,))
-        for chunk in engine._chunks(lines, 1000):
-            conn.executemany(
-                "INSERT INTO plan_line(%s) VALUES(%s)"
-                % (",".join(forecast_single.LINE_COLUMNS), ",".join("?" * len(forecast_single.LINE_COLUMNS))),
-                chunk,
-            )
+    engine.write_plan_lines_chunked(
+        conn, run_id,
+        "INSERT INTO plan_line(%s) VALUES(%s)"
+        % (",".join(forecast_single.LINE_COLUMNS), ",".join("?" * len(forecast_single.LINE_COLUMNS))),
+        lines,
+    )
     forecast_single._write_quality(conn, run_id, quality)
     branch_summary = {}
     for line in lines:

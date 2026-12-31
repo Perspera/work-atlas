@@ -11,7 +11,7 @@ from backend.core import db
 from backend.planning import engine, export, schema, sources
 from backend.planning.schema import PARAM_DEFAULTS, summary_json
 
-STATUSES = ("draft", "computing", "ready", "archived", "failed")
+STATUSES = ("draft", "queued", "computing", "ready", "archived", "failed")
 EDITABLE = ("ready",)
 PERIOD_RE = re.compile(r"^20\d{2}-(0[1-9]|1[0-2])$")
 PARAM_KEYS = set(PARAM_DEFAULTS)

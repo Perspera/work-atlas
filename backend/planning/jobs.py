@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """计划计算的后台任务。
 
-同一时间只允许一个计划在算：源文件解析是 CPU/内存密集型，串行更稳。
+同一时间只允许一个计划在算（全局单并发 FIFO 队列）：源文件解析与计算是
+CPU/内存/写锁密集型，串行执行避免多名计划员同时重算互相争抢 SQLite 写锁。
+后提交的任务先进入 queued 状态排队，前一个结束后自动出队并置 computing；
 状态落在 plan_run，页面轮询 progress；服务重启由 schema.recover 兜底。
 """
+import collections
 import json
 import threading
 
@@ -12,6 +15,8 @@ from backend.planning import engine, repo, schema
 
 _LOCK = threading.Lock()
 _ACTIVE = {"run_id": None, "thread": None}
+#: 排队中的 (run_id, config)，FIFO；同一 run 不允许重复入队（状态校验兜底）。
+_QUEUE = collections.deque()
 
 
 def active_run():
@@ -21,16 +26,67 @@ def active_run():
     return None
 
 
-def start(run_id, config, conn=None):
-    """把 run 置 computing 并起线程；返回 run_id。
+def queued_runs():
+    with _LOCK:
+        return [item[0] for item in _QUEUE]
 
-    HTTP 层传入请求连接，避免 db.connect() 复用并关闭线程本地连接。
-    """
+
+def _close_thread_conn(conn):
+    try:
+        if conn is not None:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if getattr(db._local, "conn", None) is conn:
+            db._local.conn = None
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _launch_locked(run_id, config):
+    """调用方需持有 _LOCK：把 run 置 computing 并起工作线程。"""
+    thread = threading.Thread(target=_worker, args=(run_id, dict(config or {})), daemon=True)
+    _ACTIVE["run_id"] = run_id
+    _ACTIVE["thread"] = thread
+    thread.start()
+
+
+def _dispatch_next_locked():
+    """当前任务结束后出队下一个；调用方需持有 _LOCK。"""
+    while _QUEUE:
+        next_id, next_config = _QUEUE.popleft()
+        conn = None
+        try:
+            conn = db.connect(timeout=30)
+            cur = conn.execute(
+                "UPDATE plan_run SET status='computing', progress=1, progress_message='', "
+                "error=NULL, started_at=?, finished_at=NULL WHERE id=? AND status='queued'",
+                (db.now_str(), next_id),
+            )
+            conn.commit()
+            if cur.rowcount != 1:
+                continue
+        except Exception:  # noqa: BLE001 - 出队失败跳过，继续下一个
+            try:
+                if conn is not None:
+                    conn.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            continue
+        finally:
+            _close_thread_conn(conn)
+        _launch_locked(next_id, next_config)
+        return next_id
+    _ACTIVE["run_id"] = None
+    _ACTIVE["thread"] = None
+    return None
+
+
+def start(run_id, config, conn=None):
+    """提交计算：空闲则立即 computing，否则置 queued 排队；返回 run_id。"""
     own_conn = conn is None
     with _LOCK:
-        running = active_run()
-        if running:
-            raise ValueError("已有计划正在计算（#%s），请等它结束" % running)
         if conn is None:
             conn = db.connect(timeout=30)
         try:
@@ -38,6 +94,8 @@ def start(run_id, config, conn=None):
             if not run:
                 raise ValueError("计划不存在")
             if run["status"] not in ("draft", "ready", "failed"):
+                if run["status"] == "queued":
+                    raise ValueError("该计划已在排队中，请稍候")
                 raise ValueError("当前状态（%s）不能计算" % run["status"])
             if run["status"] == "ready":
                 has_override = conn.execute(
@@ -46,19 +104,28 @@ def start(run_id, config, conn=None):
                 ).fetchone()[0]
                 if has_override:
                     raise ValueError("该计划已有 %d 条人工调整，重算会清空；请先复制新计划" % has_override)
-            conn.execute(
-                "UPDATE plan_run SET status='computing', progress=1, error=NULL, "
-                "started_at=?, finished_at=NULL WHERE id=?",
-                (db.now_str(), run_id),
-            )
-            conn.commit()
+            running = active_run()
+            busy = bool(running) or bool(_QUEUE)
+            if not busy:
+                conn.execute(
+                    "UPDATE plan_run SET status='computing', progress=1, error=NULL, "
+                    "progress_message='', started_at=?, finished_at=NULL WHERE id=?",
+                    (db.now_str(), run_id),
+                )
+                conn.commit()
+                _launch_locked(run_id, config)
+            else:
+                ahead = len(_QUEUE) + (1 if running else 0)
+                conn.execute(
+                    "UPDATE plan_run SET status='queued', progress=0, error=NULL, "
+                    "progress_message=?, started_at=NULL, finished_at=NULL WHERE id=?",
+                    ("排队中，前面还有 %d 个任务" % ahead, run_id),
+                )
+                conn.commit()
+                _QUEUE.append((run_id, dict(config or {})))
         finally:
             if own_conn:
                 conn.close()
-        thread = threading.Thread(target=_worker, args=(run_id, dict(config or {})), daemon=True)
-        _ACTIVE["run_id"] = run_id
-        _ACTIVE["thread"] = thread
-        thread.start()
     return run_id
 
 
@@ -109,14 +176,12 @@ def _worker(run_id, config):
         except Exception:  # noqa: BLE001
             pass
     finally:
-        try:
-            conn.close()
-        except Exception:  # noqa: BLE001
-            pass
+        _close_thread_conn(conn)
         with _LOCK:
             if _ACTIVE.get("run_id") == run_id:
                 _ACTIVE["run_id"] = None
                 _ACTIVE["thread"] = None
+            _dispatch_next_locked()
 
 
 def recover(conn):

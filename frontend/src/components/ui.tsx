@@ -85,6 +85,7 @@ export function Badge({ kind, children }: { kind?: string; children: ReactNode }
 /** 状态徽标：§7.3 状态色板唯一来源，状态必有文字（色盲安全）。 */
 const STATUS_META: Record<string, { key: string; label: string }> = {
   draft: { key: "draft", label: "草稿" },
+  queued: { key: "queued", label: "排队中" },
   computing: { key: "computing", label: "计算中" },
   ready: { key: "pending", label: "计算完成" },
   pending: { key: "pending", label: "计算完成" },

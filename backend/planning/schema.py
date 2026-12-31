@@ -642,10 +642,10 @@ def ensure_schema(conn):
 
 
 def recover(conn):
-    """服务重启：把中断的 computing 运行标记为 failed，避免永远转圈。"""
+    """服务重启：把中断的 computing/queued 运行标记为 failed，避免永远转圈。"""
     cur = conn.execute(
         "UPDATE plan_run SET status='failed', error=?, finished_at=? "
-        "WHERE status='computing'",
+        "WHERE status IN ('computing', 'queued')",
         ("服务重启，计算中断，请重新计算", now()),
     )
     conn.commit()

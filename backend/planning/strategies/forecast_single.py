@@ -191,14 +191,12 @@ def compute_run(conn, run, config, progress=None):
             0.0, "", gap, reason_code,
         ))
     engine._progress(progress, 88, "写入 %d 个零件" % len(lines))
-    with db.transaction(conn):
-        conn.execute("DELETE FROM plan_line WHERE run_id=?", (run_id,))
-        for chunk in engine._chunks(lines, 500):
-            conn.executemany(
-                "INSERT INTO plan_line(%s) VALUES(%s)"
-                % (",".join(LINE_COLUMNS), ",".join("?" * len(LINE_COLUMNS))),
-                chunk,
-            )
+    engine.write_plan_lines_chunked(
+        conn, run_id,
+        "INSERT INTO plan_line(%s) VALUES(%s)"
+        % (",".join(LINE_COLUMNS), ",".join("?" * len(LINE_COLUMNS))),
+        lines,
+    )
     _write_quality(conn, run_id, quality)
     stats = conn.execute(
         "SELECT COUNT(*) AS lines, "

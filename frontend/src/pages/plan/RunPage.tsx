@@ -234,7 +234,8 @@ export default function RunPage({ section }: { section: Section }) {
     queryKey: ["plan", "run", id],
     queryFn: () => api<any>(`/api/plan/runs/${id}`),
     enabled: Number.isFinite(id) && id > 0,
-    refetchInterval: (query) => (query.state.data?.status === "computing" ? 2000 : false),
+    refetchInterval: (query) =>
+      ["computing", "queued"].includes(query.state.data?.status) ? 2000 : false,
   });
 
   const action = useMutation({    mutationFn: (input: { path: string; body?: any; message?: string }) =>
@@ -270,6 +271,7 @@ export default function RunPage({ section }: { section: Section }) {
   const counts = data.counts || {};
   const quality = data.quality || [];
   const status = String(data.status || "");
+  const busyStatus = status === "computing" || status === "queued";
   const busy = action.isPending || duplicateMutation.isPending;
   const canEdit = hasPerm(me, "action.plan.override") && status === "ready";
   const canRun = hasPerm(me, "action.plan.run");
@@ -326,7 +328,7 @@ export default function RunPage({ section }: { section: Section }) {
           </div>
         </div>
         <div className="plan-actions">
-          {canRun && status !== "computing" && ["draft", "ready", "failed"].includes(status) && (
+          {canRun && !busyStatus && ["draft", "ready", "failed"].includes(status) && (
             <button className="btn btn-primary" disabled={busy} title={busy ? "操作进行中，请稍候" : undefined} onClick={compute}>
               {status === "draft" ? "开始计算" : "重新计算"}
             </button>
@@ -336,7 +338,7 @@ export default function RunPage({ section }: { section: Section }) {
               归档
             </button>
           )}
-          {canRun && status !== "computing" && (
+          {canRun && !busyStatus && (
             <button
               className="btn"
               disabled={busy}
@@ -346,7 +348,7 @@ export default function RunPage({ section }: { section: Section }) {
               复制计划
             </button>
           )}
-          {status !== "computing" && (
+          {!busyStatus && (
             <>
               <button
                 className="btn"
@@ -405,10 +407,10 @@ export default function RunPage({ section }: { section: Section }) {
         <Kpi label="人工调整" value={num(counts.overrides)} unit="行" />
       </KpiBand>
 
-      {status === "computing" && (
+      {busyStatus && (
         <div className="plan-progress">
           <div className="plan-progress-bar" style={{ width: `${Number(data.progress || 0)}%` }} />
-          <span>{data.progress_message || "正在计算…"}</span>
+          <span>{data.progress_message || (status === "queued" ? "排队等待中…" : "正在计算…")}</span>
         </div>
       )}
       {status === "failed" && (
