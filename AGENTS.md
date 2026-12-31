@@ -103,3 +103,15 @@
 - 只有用户明确要求才 git add/commit/push/deploy。按功能拆提交，`type(scope): 中文描述` + 说明口径/根因/验证的正文。先看 `git diff --cached`/`git diff`，排除 `data/`、`downloads/`、日志、`secrets.local`、测试残留、本机 `wms.config.json` 脏改、`.scratch` 等。不要把整个工作树一把 `git add -A`。
 - 部署脚本会构建、打包、原子切链、重启和健康检查，历史保留约 5 个版本供回滚。生产配置/种子/依赖/迁移顺序要看 README 和脚本当前内容；发布前确认工作树改动范围与要发布的提交/文件一致。不要误操作 18080 旧应用。生产入口/主机信息不写入仓库文档或聊天。
 - 完成定义：改动已实现且经合适测试/界面验证；明确哪些没做/没上线/需用户决策。若创建了临时笔记、导出、脚本，完成后清理，只保留长期文档和必要改动。
+
+## 8. 2026-12-31 补充（结算归档多仓、冷归档、入库看板与增量水位）
+
+> 观测截至 2026-12-31 14:12。§6 是 12-26 快照；以下状态覆盖其中已过时的“增量水位未实施”等描述，生产状态仍以现网和 `git log` 为准。
+
+- **生产发布**：`20261231-110733` 于 11:15:27 切链、11:15:28 起健康检查通过（回退候选 `20261231-104715`）。同轮含 R3/R4 归档按 `warehouse_code` 分仓、旧库主键迁移（`labor_archive`、`battery_daily`、`battery_confirmations`）、冷归档作废/重导工具、结算来源稳定门禁、缓存范围修复及本机 DM 水位配置。11:12 首次切链因旧 `battery_confirmations` 无 `warehouse_code` 而在 SCHEMA 阶段提前建索引失败，已自动回滚 104715；修 `backend/core/db.py` 后才成功。完整证据见 `docs/16仓取数方案_2026-12-29/21_归档多仓_冷归档作废重导_增量水位与发布记录_2026-12-31.md`。
+- **归档/结算**：`labor_archive` / `battery_daily` / `battery_confirmations` 已带 `warehouse_code` 并参与分仓范围与主键；旧行迁移到默认仓 WMWHSE1，发布后只读核对旧键全部存在（发布后行数随业务归档增长）。`tools/cold_archive` 支持作废与重导，12 月全仓冷归档未在生产真实执行、清理策略仍全停用，需业务确认介质/责任人和数据稳定时点。
+- **分公司归属**：13 个新仓已建分公司并绑定（`wh_branch` id5–17、`wh_warehouse.branch_id`，审计 43516–43541），code 统一 `BR-<仓码>`；未创建 13 个分公司登录账号，旧历史数据默认 WMWHSE1 的假设待确认。
+- **入库总览/预警**：`7e45a87` 将入库总览接入看板总台并抽出 `backend/domain/inbound_data.py`、`frontend/src/features/inbound-data.ts`、`inbound-widgets.tsx`；`844ec44` 已升级入库总览、补取数与预警确认。阈值走「草稿→确认生效→审计」，16 仓均已确认；ETA 仅用于装车/到货时间判断，保存时严格校验并在未提供 ETA 时置空；未装车按创建后 72 小时、已到未收超过 72 小时或 ETA 过期 72 小时分别判定。阈值确认/重算证据见同目录 `20_20261231晨间执行记录_阈值确认与差异重算.md`。
+- **DM 增量水位**：`tools/dm_sync/watermark.py` 接入 `scheduler.py`，本机 `scheduler.json` 已启用（`overlap_seconds=1800`、`full_reconcile_minutes=30`、`full_replay=false`）；云端调度配置未改。只有查询全部 `applied` 才推进，状态存 `tools/dm_sync/logs/watermark_state.json`（不提交）。生产自然轮已验证发运增量 11:20、发运到期整账 11:35、收货到期整账 11:40；因云端收货 30 分钟且整账周期 30 分钟，收货纯增量仅单测覆盖。详见 `tools/dm_sync/README.md` §8。
+- **仍未完成/待决策**：PMS R5 源表缺仓库维度仍 deferred；R3/R4「有源无档」不阻塞 finalize 待业务确认；12 月冷归档备份重导待数据稳定后执行；13 个新分公司账号及旧历史仓归假设待明确；水位整账周期/收货间隔是否调整待定；性能 P1-2/P1-3/P2 与 12-31 发布后完整长尾观察仍待做；`run_all.py` 历史 4 项既有失败仍在，不能称全量通过。本轮发布无浏览器逐屏生产点检。
+- **代码与提交**：2026-12-31 14:12 功能提交 `7e45a87`（入库总览）、`492f6d7`（DM 多节点/员工档案/水位整合）、`211cb38`（结算/冷归档/指标缓存）；`tools/wms_download/wms.config.json`、`data/dm_staging.db*` 是本机运行态，不提交。`tools/dm_sync/rotate_cloud_token.ps1` 等另一会话已进 main 的文件不要误当删除。

@@ -130,6 +130,15 @@ python -m tools.dm_sync status
 
 ## 7. 当前快照与历史
 
-- **2026-12-31 10:22 线上快照**：生效版本 `20261231-095509`；调度 `version=2`、`config_revision=23`、`enabled=true`、`+08:00`；`WMWHSE1` 时段 `08:05–20:55`，发运每 5 分钟/3 天、收货每 20 分钟（偏移 1 tick）/5 天，`workers=2`、`phase_count=8`、`executor.mode=auto`。节点 0、租约 0，仍由另一台 legacy 机器使用全局令牌（10:20:53）。**线上尚未切换到节点模式。**
+- **2026-12-31 11:42 线上快照（调度配置为 10:22 读取）**：生效版本 `20261231-110733`（回退候选 `20261231-104715`）；调度 `version=2`、`config_revision=23`、`enabled=true`、`+08:00`；`WMWHSE1` 时段 `08:05–20:55`，发运每 5 分钟/3 天、收货每 20 分钟（偏移 1 tick）/5 天，`workers=2`、`phase_count=8`、`executor.mode=auto`。10:22 检查时节点 0、租约 0，仍由另一台 legacy 机器使用全局令牌。**线上尚未切换到节点模式。**水位只在本机 `tools/dm_sync/scheduler.json` 启用，不改变云端调度配置；本机完整证据与未决项见 [发布记录 §5、§7–§8](../../docs/16仓取数方案_2026-12-29/21_归档多仓_冷归档作废重导_增量水位与发布记录_2026-12-31.md)。
 - **阶段记录**：M1 取数/规范化（12-24）→ M2 统一账本/终态/权限（12-25）→ M3/M4 广州试点与线上切换、M4.1 增量落账（12-26）→ 本机员工档案（12-28）→ 多仓 v2 与执行节点租约（12-31）。各阶段详细实测/发布记录见 Git 历史、`docs/m1/`、`docs/m4/` 及 [SOP](../../docs/运维/DM同步本地接管与日常运维SOP_2026-12-28.md)。
 - **验证口径**：新增/修改后至少运行对应 `python tools/tests/test_dm_*.py` 定向脚本（如 `test_dm_scheduler.py`、`test_dm_scheduler_lease.py`、`test_dm_remote_scheduler.py`、`test_dm_profile_menu.py`、`test_dm_incremental.py`、`test_dm_ledger_m2.py` 等）；不把历史快照中的行数/发布版本当作当前状态。
+
+## 8. 增量水位（P1-4，本机可选，2026-12-31 启用）
+
+- **适用范围**：`ship_tracking` / `receipt_putaway` 记录成功水位；`unreceived_balance` / `box_status` / `box_unshipped` 是整窗快照，每轮整窗取数并标记 `not_applicable`，不记水位。
+- **配置**：`watermark` 是 `scheduler.json` 的可选启动配置块，缺省禁用且不进入云端规范化结果；`config_source=cloud` 时本机显式值优先，便于紧急关闭或调参。本机启用值 `enabled=true`、`overlap_seconds=1800`、`full_reconcile_minutes=30`、`full_replay=false`；`scheduler.json` 已纳入 Git，因此启动配置随仓库可追溯，`watermark_state.json` 等运行态不提交。查看当前是否生效用 `python -m tools.dm_sync.scheduler check`（只读，不改状态）；手工强制重放用 `python -m tools.dm_sync.scheduler run --full`（忽略水位整窗重放一次并刷新水位，下一轮恢复按配置增量；会取数并按节点/租约协议落账，生产任务运行时不要并发执行）。
+- **判定规则**：水位按 `(query_code, warehouse_code, schema, ds_id, window_days, schedule_utc_offset)` 指纹隔离，关键配置/窗口/仓库变化自动整窗。首次无状态或到期全量核对走整窗 `full_reconcile`；两次整账之间增量窗口向前推进并带 overlap 回看，且受查询 `max_window_days` 上限约束；`full_replay` 强制整窗重放但状态文件未到期的整账节奏不丢。
+- **推进条件**：只有该查询本轮所有 `results[*].status == "applied"` 才推进水位；`failed`/`committed`/`pending`/`ok` 都不推进。落账成功但水位写失败不回滚已落账数据、不推进，下轮按旧水位安全重放；状态文件原子写并加锁，损坏时降级为安全整窗；`run_id` 幂等防重复落账。
+- **2026-12-31 生产本机实测**：11:05 `ship_tracking` `full/first_run`；11:10 `receipt_putaway` `full/first_run` 加三张快照；11:20 `ship_tracking` 首个 `incremental/incremental`（窗口 `10:35..11:20`，`rows=1020`，`advanced=true`，`run_id=dm-2934736d36202a94a72b1224`）；11:35 `ship_tracking` `full/scheduled_full_reconcile`（窗口 `11-28 11:35..12-31 11:35`，`rows=11691`，`advanced=true`，`run_id=dm-b1fe9dd360bb35f8b9807b23`）；11:40 `receipt_putaway` `full/scheduled_full_reconcile`（窗口 `11-26 11:40..12-31 11:40`，`rows=6025`，`advanced=true`，`run_id=dm-9a095742d59002a17de3c424`）加三张快照。最终 `tools/dm_sync/logs/watermark_state.json`：`ship_tracking=1798688100`、`receipt_putaway=1798688400`。
+- **已知限制**：云端当前发运 15 分钟、收货 30 分钟，而整账周期 `full_reconcile_minutes=30`；所以发运呈「增量 → 到期整账」交替，收货每轮都到整账周期、生产自然轮次尚未跑过 `receipt_putaway` 纯增量（仅单测覆盖）。是否调整整账周期或收货间隔待决定；不要为了验证而擅自改云端配置。定向回归：`tools/tests/test_dm_watermark.py`、`test_dm_scheduler.py`、`test_dm_remote_scheduler.py`、`test_dm_scheduler_lease.py`、`test_dm_profile_menu.py` 等 93 + 7 项通过。
