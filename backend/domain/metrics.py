@@ -70,6 +70,7 @@ BO_BASE = (
 )
 
 VIEW_SQL = """
+-- v2: pms_line includes warehouse_code
 DROP VIEW IF EXISTS v_pms_calc;
 CREATE VIEW v_pms_calc AS
 WITH base AS (
@@ -177,21 +178,44 @@ def month_bounds(day):
     return day[:7] + "-01", day
 
 
-def data_date(conn):
+def _wh_clause(warehouse_codes):
+    """把可选仓库范围转成 SQL 条件与参数：None=不限，[]=恒假，非空=按 warehouse_code 过滤。"""
+    if warehouse_codes is None:
+        return "", []
+    if isinstance(warehouse_codes, str):
+        codes = [warehouse_codes.strip()] if warehouse_codes.strip() else []
+    else:
+        codes = [str(c).strip() for c in warehouse_codes if str(c or "").strip()]
+    if not codes:
+        return "1=0", []
+    if len(codes) == 1:
+        return "warehouse_code = ?", [codes[0]]
+    return "warehouse_code IN (%s)" % ",".join("?" for _ in codes), codes
+
+
+def _wh_and(warehouse_codes):
+    clause, params = _wh_clause(warehouse_codes)
+    return ((" AND " + clause) if clause else ""), params
+
+
+def data_date(conn, warehouse_codes=None):
     """数据日 = 最近一次导出的日期（用户明确：不额外做 T+1 硬规则）。"""
     ensure_view(conn)
-    row = conn.execute("SELECT MAX(export_date) AS d FROM pms_line").fetchone()
+    clause, params = _wh_clause(warehouse_codes)
+    where = (" WHERE " + clause) if clause else ""
+    row = conn.execute("SELECT MAX(export_date) AS d FROM pms_line" + where, params).fetchone()
     return row["d"] if row and row["d"] else None
 
 
 # ------------------------------------------------------------------ 聚合
 
-def daily(conn, start, end, mature_until):
+def daily(conn, start, end, mature_until, warehouse_codes=None):
     """按提交日期一行，三段指标全在里面。
 
     BO 有两套口径：bo_i/bo_j 只统计成熟窗口内的提交日（卡片与合计行用），
     bo_i_all/bo_j_all 不过滤（未成熟日展示用，不进卡片）。
     """
+    wh_sql, wh_params = _wh_and(warehouse_codes)
     rows = conn.execute(
         """
         SELECT submit_date,
@@ -206,15 +230,16 @@ def daily(conn, start, end, mature_until):
                SUM(j_hit)   AS bo_j_all,
                COUNT(*) AS lines
         FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?
+        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
         GROUP BY submit_date ORDER BY submit_date
         """,
-        (mature_until, mature_until, start, end),
+        [mature_until, mature_until, start, end] + wh_params,
     ).fetchall()
     return [dict(r) for r in rows]
 
 
-def owners(conn, start, end, mature_until):
+def owners(conn, start, end, mature_until, warehouse_codes=None):
+    wh_sql, wh_params = _wh_and(warehouse_codes)
     rows = conn.execute(
         """
         SELECT owner_name AS owner,
@@ -224,11 +249,11 @@ def owners(conn, start, end, mature_until):
                SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS bo_hit,
                COUNT(*) AS lines
         FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?
+        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
         GROUP BY owner_name
         ORDER BY e_denom DESC
         """,
-        (mature_until, mature_until, start, end),
+        [mature_until, mature_until, start, end] + wh_params,
     ).fetchall()
     out = []
     for r in rows:
@@ -240,17 +265,18 @@ def owners(conn, start, end, mature_until):
     return out
 
 
-def modes(conn, start, end):
+def modes(conn, start, end, warehouse_codes=None):
+    wh_sql, wh_params = _wh_and(warehouse_codes)
     rows = conn.execute(
         """
         SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode,
                COUNT(*) AS lines, SUM(e_denom) AS denom, SUM(f_hit) AS hit,
                SUM(amount) AS amount
         FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?
+        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
         GROUP BY 1 ORDER BY lines DESC
         """,
-        (start, end),
+        [start, end] + wh_params,
     ).fetchall()
     return [
         {
@@ -266,9 +292,10 @@ def modes(conn, start, end):
     ]
 
 
-def quality(conn, start, end):
+def quality(conn, start, end, warehouse_codes=None):
     # 每项质量检查原来各跑一条 COUNT，等于对 v_pms_calc 做 7 次全窗口扫描；
     # 合成一次 SUM(CASE) 扫描后，页面首屏的 summary 从 ~620ms 降到 1/3 左右。
+    wh_sql, wh_params = _wh_and(warehouse_codes)
     row = conn.execute(
         "SELECT"
         " SUM(CASE WHEN qty IS NOT NULL AND satisfy_qty IS NOT NULL AND qty <> satisfy_qty"
@@ -280,8 +307,8 @@ def quality(conn, start, end):
         " SUM(CASE WHEN COALESCE(TRIM(lc),'') IN ('O','T')"
         "           OR COALESCE(TRIM(is_controlled),'') = '是' THEN 1 ELSE 0 END) AS q06,"
         " SUM(CASE WHEN days_to_sale IS NULL AND e_denom = 1 THEN 1 ELSE 0 END) AS q07"
-        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?",
-        (start, end),
+        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql,
+        [start, end] + wh_params,
     ).fetchone()
     c = {key: _i(row[key]) for key in ("q01", "q02", "q03", "q04", "q05", "q06", "q07")} if row else {}
 
@@ -341,7 +368,8 @@ def quality(conn, start, end):
             # 不能套 one()：它的窗口上界 end 就是数据日，加了 submit_date > end 恒为 0。
             "value": _i(
                 conn.execute(
-                    "SELECT COUNT(*) AS c FROM pms_line WHERE submit_date > ?", (end,)
+                    "SELECT COUNT(*) AS c FROM pms_line WHERE submit_date > ?" + wh_sql,
+                    [end] + wh_params,
                 ).fetchone()["c"]
             ),
             "note": "导出里混进了未来日期的行（时区/补录），已于窗口外不参与统计",
@@ -358,7 +386,7 @@ ESCAPE_BUCKETS = (("1 行", 1, 1), ("2-3 行", 2, 3), ("4-9 行", 4, 9), ("≥10
 ESCAPE_SQL = "e_denom = 1 AND f_hit = 0"
 
 
-def escape_analysis(conn):
+def escape_analysis(conn, warehouse_codes=None):
     """本地拦截分析页：KPI + 满足方式分布 + 未拦截 SKU/Top12 + 每日拦截率。
 
     口径（与指标监控同源，均来自 v_pms_calc）：
@@ -367,12 +395,13 @@ def escape_analysis(conn):
     - 满足方式分布按「全部提交行」统计，未拦截图只画 miss 行
     """
     ensure_view(conn)
-    day = data_date(conn)
+    day = data_date(conn, warehouse_codes=warehouse_codes)
     if not day:
         return {"ready": False, "message": "还没有采集到 PMS 导出。"}
     start, end = month_bounds(day)
     mature_until = shift_day(day, -MATURE_DAYS)
-    window = (start, end)
+    wh_sql, wh_params = _wh_and(warehouse_codes)
+    window = [start, end] + wh_params
 
     totals = conn.execute(
         "SELECT SUM(e_denom) AS base, SUM(f_hit) AS hit,"
@@ -380,7 +409,7 @@ def escape_analysis(conn):
         " COUNT(DISTINCT CASE WHEN {esc} THEN part_code END) AS sku,"
         " COUNT(DISTINCT CASE WHEN {esc} THEN dealer_code END) AS dealers,"
         " COUNT(DISTINCT CASE WHEN {esc} THEN order_no END) AS orders"
-        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?".format(esc=ESCAPE_SQL),
+        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?".format(esc=ESCAPE_SQL) + wh_sql,
         window,
     ).fetchone()
     base, hit, miss = _i(totals["base"]), _i(totals["hit"]), _i(totals["miss"])
@@ -389,7 +418,7 @@ def escape_analysis(conn):
         {"mode": r["mode"], "rows": _i(r["rows"])}
         for r in conn.execute(
             "SELECT COALESCE(NULLIF(TRIM(satisfy_mode),''),'(空)') AS mode, COUNT(*) AS rows"
-            " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ? AND " + ESCAPE_SQL +
+            " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql + " AND " + ESCAPE_SQL +
             " GROUP BY 1 ORDER BY rows DESC",
             window,
         ).fetchall()
@@ -398,7 +427,7 @@ def escape_analysis(conn):
     # 一次扫描按零件聚合：分档（SKU 维度）与 TopN 都从这里来，省掉一次全表扫描
     part_rows = conn.execute(
         "SELECT part_code, MAX(part_name) AS part_name, COUNT(*) AS rows"
-        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ? AND " + ESCAPE_SQL +
+        " FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql + " AND " + ESCAPE_SQL +
         " GROUP BY part_code",
         window,
     ).fetchall()
@@ -421,7 +450,7 @@ def escape_analysis(conn):
 
     # 满足方式分布的分母用「全部提交行」，不能用拦截率分母 base（e_denom 只含非新品），
     # 否则各方式行数占比之和会超过 100%。未拦截占比同样以全部未拦截行为分母。
-    mode_items = modes(conn, start, end)
+    mode_items = modes(conn, start, end, warehouse_codes=warehouse_codes)
     total_mode_lines = sum(_i(item["lines"]) for item in mode_items)
     total_mode_amount = sum(float(item["amount"] or 0) for item in mode_items)
     miss_by_mode = {item["mode"]: _i(item["rows"]) for item in escape_modes}
@@ -453,7 +482,7 @@ def escape_analysis(conn):
             # 折线看全部提交日的满足率（含未满 7 天的订单），不按成熟窗口过滤
             "bo_rate": _rate(_i(r["bo_j_all"]), _i(r["bo_i_all"])),
         }
-        for r in daily(conn, start, end, mature_until)
+        for r in daily(conn, start, end, mature_until, warehouse_codes=warehouse_codes)
     ]
 
     return {
@@ -482,9 +511,9 @@ def escape_analysis(conn):
     }
 
 
-def summary(conn, config=None):
+def summary(conn, config=None, warehouse_codes=None):
     ensure_view(conn)
-    day = data_date(conn)
+    day = data_date(conn, warehouse_codes=warehouse_codes)
     if not day:
         return {
             "ready": False,
@@ -492,6 +521,9 @@ def summary(conn, config=None):
         }
     start, end = month_bounds(day)
     mature_until = shift_day(day, -MATURE_DAYS)
+    wh_sql, wh_params = _wh_and(warehouse_codes)
+    wh_only_sql, wh_only_params = _wh_clause(warehouse_codes)
+    wh_only_where = (" WHERE " + wh_only_sql) if wh_only_sql else ""
 
     rows = conn.execute(
         """
@@ -501,10 +533,10 @@ def summary(conn, config=None):
                SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS i_denom,
                SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS j_hit
         FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?
+        WHERE submit_date >= ? AND submit_date <= ?""" + wh_sql + """
         GROUP BY brand_group
         """,
-        (mature_until, mature_until, start, end),
+        [mature_until, mature_until, start, end] + wh_params,
     ).fetchall()
     per_brand = {r["brand_group"]: dict(r) for r in rows}
 
@@ -552,7 +584,7 @@ def summary(conn, config=None):
 
     # 按品牌分段的日表：BO 只统计成熟窗口内的提交日
     daily_rows = []
-    for r in daily(conn, start, end, mature_until):
+    for r in daily(conn, start, end, mature_until, warehouse_codes=warehouse_codes):
         hq_e, hq_f = _i(r["hq_e"]), _i(r["hq_f"])
         kc_e, kc_f = _i(r["kc_e"]), _i(r["kc_f"])
         hq_rate, kc_rate = _rate(hq_f, hq_e), _rate(kc_f, kc_e)
@@ -585,12 +617,29 @@ def summary(conn, config=None):
 
     total_lines = _i(
         conn.execute(
-            "SELECT COUNT(*) AS c FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?",
-            (start, end),
+            "SELECT COUNT(*) AS c FROM v_pms_calc WHERE submit_date >= ? AND submit_date <= ?" + wh_sql,
+            [start, end] + wh_params,
         ).fetchone()["c"]
     )
 
-    export_date = pms_ingest.meta(conn, "export_date")
+    single_wh = wh_only_params[0] if len(wh_only_params) == 1 else None
+    if single_wh:
+        fallback_global = single_wh == pms_ingest.DEFAULT_WAREHOUSE
+        export_date = (
+            pms_ingest.meta(conn, "export_date:" + single_wh)
+            or (pms_ingest.meta(conn, "export_date") if fallback_global else None)
+            or day
+        )
+        source_file = pms_ingest.meta(conn, "source_file:" + single_wh) or (
+            pms_ingest.meta(conn, "source_file") if fallback_global else None
+        )
+        loaded_at = pms_ingest.meta(conn, "loaded_at:" + single_wh) or (
+            pms_ingest.meta(conn, "loaded_at") if fallback_global else None
+        )
+    else:
+        export_date = pms_ingest.meta(conn, "export_date") or day
+        source_file = pms_ingest.meta(conn, "source_file")
+        loaded_at = pms_ingest.meta(conn, "loaded_at")
     today = pms_ingest.biz_today(config).isoformat()
     list_status = pms_ingest.newpart_status(conn)
     list_stale = bool(list_status["list_month"]) and list_status["list_month"] != day[:7]
@@ -603,13 +652,13 @@ def summary(conn, config=None):
         "month": day[:7],
         "export_date": export_date,
         "source_kind": pms_ingest.meta(conn, "source_kind") or "",
-        "source_file": pms_ingest.meta(conn, "source_file"),
+        "source_file": source_file,
         "pms_root": (config or {}).get("pms_root") or "",
-        "loaded_at": pms_ingest.meta(conn, "loaded_at"),
+        "loaded_at": loaded_at,
         "latest_error": pms_ingest.meta(conn, "last_error"),
         "mature_until": mature_until,
         "line_count": _i(
-            conn.execute("SELECT COUNT(*) AS c FROM pms_line").fetchone()["c"]
+            conn.execute("SELECT COUNT(*) AS c FROM pms_line" + wh_only_where, wh_only_params).fetchone()["c"]
         ),
         "window_lines": total_lines,
         "weights": {"hq": WEIGHT_HQ, "kc": WEIGHT_KC},
@@ -649,16 +698,20 @@ def summary(conn, config=None):
             "mature_until": mature_until,
         },
         "daily": daily_rows,
-        "owners": owners(conn, start, end, mature_until),
-        "modes": modes(conn, start, end),
-        "quality": quality(conn, start, end),
+        "owners": owners(conn, start, end, mature_until, warehouse_codes=warehouse_codes),
+        "modes": modes(conn, start, end, warehouse_codes=warehouse_codes),
+        "quality": quality(conn, start, end, warehouse_codes=warehouse_codes),
     }
 
 
-def line_page(conn, start, end, owner=None, brand=None, only_miss=False, page=1, size=50):
+def line_page(conn, start, end, owner=None, brand=None, only_miss=False, page=1, size=50, warehouse_codes=None):
     ensure_view(conn)
     where = ["submit_date >= ?", "submit_date <= ?"]
     params = [start, end]
+    wh_clause, wh_params = _wh_clause(warehouse_codes)
+    if wh_clause:
+        where.append(wh_clause)
+        params.extend(wh_params)
     if owner:
         where.append("owner_name = ?")
         params.append(owner)
@@ -702,14 +755,10 @@ def _src_db():
     return None
 
 
-def _write_daily_snapshot(conn, export_date):
-    """把当期汇总写进 pms_metric_daily。
-
-    pms_line 每次整表替换，历史指标只能从这里回溯，所以入库成功就必须落一份快照。
-    """
-    if not export_date:
-        return
+def compute_daily_metrics(conn, export_date, warehouse_code=None):
+    """按单仓重算当期四项核心指标（供日结快照落库与 R5 对账共用）。"""
     ensure_view(conn)
+    wh_code = str(warehouse_code or pms_ingest.DEFAULT_WAREHOUSE).strip() or pms_ingest.DEFAULT_WAREHOUSE
     start, end = month_bounds(export_date)
     mature_until = shift_day(export_date, -MATURE_DAYS)
     rows = conn.execute(
@@ -720,10 +769,10 @@ def _write_daily_snapshot(conn, export_date):
                SUM(CASE WHEN submit_date <= ? THEN i_denom ELSE 0 END) AS i_denom,
                SUM(CASE WHEN submit_date <= ? THEN j_hit   ELSE 0 END) AS j_hit
         FROM v_pms_calc
-        WHERE submit_date >= ? AND submit_date <= ?
+        WHERE warehouse_code = ? AND submit_date >= ? AND submit_date <= ?
         GROUP BY brand_group
         """,
-        (mature_until, mature_until, start, end),
+        (mature_until, mature_until, wh_code, start, end),
     ).fetchall()
     per_brand = {r["brand_group"]: dict(r) for r in rows}
     snap = {}
@@ -738,21 +787,45 @@ def _write_daily_snapshot(conn, export_date):
         sum(_i(v.get("i_denom")) for v in per_brand.values()),
         sum(_i(v.get("j_hit")) for v in per_brand.values()),
     )
+    return snap
+
+
+def _write_daily_snapshot(conn, export_date, warehouse_code=None):
+    """把当期分仓汇总写进 pms_metric_daily。
+
+    pms_line 按仓库分区替换，历史指标只能从这里回溯，所以入库成功就必须落一份分仓快照。
+    """
+    if not export_date:
+        return
+    wh_code = str(warehouse_code or pms_ingest.DEFAULT_WAREHOUSE).strip() or pms_ingest.DEFAULT_WAREHOUSE
+    snap = compute_daily_metrics(conn, export_date, warehouse_code=wh_code)
     conn.executemany(
         "INSERT OR REPLACE INTO pms_metric_daily "
-        "(stat_month, stat_date, metric, denom, numer) VALUES (?,?,?,?,?)",
+        "(warehouse_code, stat_month, stat_date, metric, denom, numer) VALUES (?,?,?,?,?,?)",
         [
-            (export_date[:7], export_date, metric, denom, numer)
+            (wh_code, export_date[:7], export_date, metric, denom, numer)
             for metric, (denom, numer) in snap.items()
         ],
     )
 
 
-def scan(conn, config, force=False):
+def scan(conn, config, force=False, warehouse_code=None, upload_path=None, export_date=None):
     """采集一次（供接口与后台线程共用）。"""
-    report = pms_ingest.scan(conn, config, force=force, src_db=_src_db())
+    report = pms_ingest.scan(
+        conn,
+        config,
+        force=force,
+        src_db=_src_db(),
+        warehouse_code=warehouse_code,
+        upload_path=upload_path,
+        export_date=export_date,
+    )
     if not report.get("skipped"):
-        _write_daily_snapshot(conn, report.get("export_date"))
+        _write_daily_snapshot(
+            conn,
+            report.get("export_date"),
+            warehouse_code=report.get("warehouse_code") or warehouse_code,
+        )
     return report
 
 
@@ -760,7 +833,11 @@ def maybe_scan(conn, config):
     """后台线程调用，自带 10 分钟节流，避免频繁扫网络盘。"""
     report = pms_ingest.maybe_scan(conn, config, src_db=_src_db())
     if not report.get("skipped"):
-        _write_daily_snapshot(conn, report.get("export_date"))
+        _write_daily_snapshot(
+            conn,
+            report.get("export_date"),
+            warehouse_code=report.get("warehouse_code"),
+        )
     return report
 
 
@@ -774,10 +851,14 @@ ESCAPE_AMOUNT_BUCKETS = (
 )
 
 
-def _escape_where(start, end, owner=None, brand=None, q=None):
+def _escape_where(start, end, owner=None, brand=None, q=None, warehouse_codes=None):
     """未拦截行的公共 WHERE：统计窗口 + ESCAPE 口径 + 可选筛选（全部参数化）。"""
     clause = ["submit_date >= ?", "submit_date <= ?", ESCAPE_SQL]
     params = [start, end]
+    wh_clause, wh_params = _wh_clause(warehouse_codes)
+    if wh_clause:
+        clause.append(wh_clause)
+        params.extend(wh_params)
     if owner:
         clause.append("owner_name = ?")
         params.append(owner)
@@ -807,7 +888,7 @@ def _escape_top_modes(conn, column, clause, params):
     return {k: v[1] for k, v in best.items()}
 
 
-def escape_groups(conn, dim, q=None, owner=None, brand=None, page=1, size=20):
+def escape_groups(conn, dim, q=None, owner=None, brand=None, page=1, size=20, warehouse_codes=None):
     """未拦截行的合并汇总：经销商 / 备件编码 / 满足方式。"""
     ensure_view(conn)
     try:
@@ -818,11 +899,11 @@ def escape_groups(conn, dim, q=None, owner=None, brand=None, page=1, size=20):
         page = max(1, int(page or 1))
     except (TypeError, ValueError):
         page = 1
-    day = data_date(conn)
+    day = data_date(conn, warehouse_codes=warehouse_codes)
     if not day:
         return {"dim": dim, "total": 0, "page": 1, "size": size, "pages": 1, "rows": []}
     start, end = month_bounds(day)
-    clause, params = _escape_where(start, end, owner=owner, brand=brand, q=q)
+    clause, params = _escape_where(start, end, owner=owner, brand=brand, q=q, warehouse_codes=warehouse_codes)
 
     if dim == "mode":
         sql = (
@@ -902,14 +983,14 @@ def escape_groups(conn, dim, q=None, owner=None, brand=None, page=1, size=20):
     return {"dim": "part", "total": total, "page": page, "size": size, "pages": max(1, (total + size - 1) // size), "rows": data}
 
 
-def escape_amount(conn, q=None, owner=None, brand=None):
+def escape_amount(conn, q=None, owner=None, brand=None, warehouse_codes=None):
     """未拦截行的金额维度：区间分布 + 经销商/备件金额排行。"""
     ensure_view(conn)
-    day = data_date(conn)
+    day = data_date(conn, warehouse_codes=warehouse_codes)
     if not day:
         return {"buckets": [], "dealer_top": [], "part_top": []}
     start, end = month_bounds(day)
-    clause, params = _escape_where(start, end, owner=owner, brand=brand, q=q)
+    clause, params = _escape_where(start, end, owner=owner, brand=brand, q=q, warehouse_codes=warehouse_codes)
     bucket_rows = conn.execute(
         "SELECT CASE WHEN amount IS NULL THEN '\u65e0\u91d1\u989d'"
         "        WHEN amount < 100 THEN '<100 \u5143'"

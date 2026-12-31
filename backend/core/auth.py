@@ -89,6 +89,11 @@ def create_user(conn, username, display_name, password, role="viewer", must_chan
             "INSERT OR REPLACE INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'allow')",
             (uid, code),
         )
+    for code in perms.preset_deny_codes(role):
+        conn.execute(
+            "INSERT OR REPLACE INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'deny')",
+            (uid, code),
+        )
     return uid
 
 
@@ -268,6 +273,15 @@ def require(user_perms, *codes):
     if not codes:
         return True
     return any(has(user_perms, c) for c in codes)
+
+
+def is_perm_explicitly_denied(conn, user_id, perm_code):
+    """判断用户自身或所属组是否对指定权限设置了显式 deny。"""
+    _ga, gd = group_permissions(conn, user_id)
+    if perm_code in gd:
+        return True
+    _da, dd = direct_permissions(conn, user_id)
+    return perm_code in dd
 
 
 def is_admin(conn, user_id):

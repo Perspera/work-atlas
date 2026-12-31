@@ -2,6 +2,7 @@
 """指标监控：非新品拦截率 / 新品拦截率 / BO 订单七天满足率"""
 
 import os
+import sqlite3
 import tempfile
 import traceback
 import urllib.parse
@@ -9,7 +10,7 @@ from datetime import date
 
 from api.runtime import CONFIG, HUB, ApiError, log_line
 from backend.collect import pms_ingest
-from backend.core import db
+from backend.core import db, warehouses as wh
 from backend.domain import metrics
 
 # PMS 走「半自动」：登录要人工验证码、服务端导出又是现算（很慢），
@@ -36,7 +37,70 @@ def _invalidate_dealer_cache():
     _DEALER_CACHE.clear()
 
 
+def _clear_pms_caches():
+    _SUMMARY_CACHE.clear()
+    _ESCAPE_CACHE.clear()
+    _ESCAPE_AGG_CACHE.clear()
+    _invalidate_dealer_cache()
+
+
 class MetricsMixin:
+
+    def _metrics_scope(self):
+        """解析当前请求的仓库可见范围与缓存槽位键：(warehouse_codes | None, scope_key)。"""
+        user = getattr(self, "user", None)
+        if self.conn is None or not user or user.get("id") is None:
+            return None, "all"
+        try:
+            scope_key = wh.cache_scope_key(self.conn, user)
+            if scope_key == "all":
+                return None, "all"
+            return wh.effective_warehouse_codes(self.conn, user), scope_key
+        except sqlite3.OperationalError:
+            # 极简离线测试库可能只建了 meta/pms_* 表而无 wh_warehouse/users，回退全局范围
+            return None, "all"
+
+    def _pms_loaded_at(self, wh_codes):
+        if wh_codes and len(wh_codes) == 1:
+            code = wh_codes[0]
+            fallback = pms_ingest.meta(self.conn, "loaded_at") if code == pms_ingest.DEFAULT_WAREHOUSE else None
+            return pms_ingest.meta(self.conn, "loaded_at:" + code) or fallback
+        return pms_ingest.meta(self.conn, "loaded_at")
+
+    def _resolve_upload_warehouse(self, query):
+        """按上传账号归属解析目标仓库：分公司单仓自动绑定，总部/多仓必须显式选仓。"""
+        user = getattr(self, "user", None) or {}
+        req_wh = (query.get("warehouse_code") or [""])[0].strip()
+        selected = str(user.get("selected_warehouse") or "").strip()
+        uid = user.get("id")
+        if uid is None:
+            raise ApiError(401, "未登录，无法确定上传仓库归属")
+        try:
+            is_hq = wh.is_hq_user(self.conn, int(uid))
+        except sqlite3.OperationalError:
+            return req_wh or selected or pms_ingest.DEFAULT_WAREHOUSE
+        if is_hq:
+            target = req_wh or selected
+            if not target:
+                raise ApiError(400, "总部账号上传派单监控表前请先选择目标仓库（或传入 warehouse_code 参数）")
+            if not wh.get_warehouse(self.conn, target):
+                raise ApiError(400, "无效的目标仓库：%s" % target)
+            return target
+        base_user = {k: v for k, v in dict(user).items() if k != "selected_warehouse"}
+        visible = wh.effective_warehouse_codes(self.conn, base_user)
+        if not visible:
+            raise ApiError(403, "当前账号未绑定任何仓库，无法上传派单监控表")
+        if len(visible) == 1:
+            target = visible[0]
+            if req_wh and req_wh != target:
+                raise ApiError(403, "无权向其他仓库（%s）上传派单监控表" % req_wh)
+            return target
+        target = req_wh or selected
+        if not target:
+            raise ApiError(400, "当前账号绑定多个仓库，请先选择目标仓库")
+        if target not in visible:
+            raise ApiError(403, "无权向未授权仓库（%s）上传派单监控表" % target)
+        return target
 
     def _metrics_ensure(self):
         """首次打开页面时若库是空的，就地采集一次，避免空白页。"""
@@ -59,27 +123,30 @@ class MetricsMixin:
     def api_metrics_summary(self, _match, _query):
         self.require("page.metrics")
         self._metrics_ensure()
-        day = metrics.data_date(self.conn)
+        wh_codes, scope_key = self._metrics_scope()
+        slot = "hit" if scope_key == "all" else scope_key
+        day = metrics.data_date(self.conn, warehouse_codes=wh_codes)
         # loaded_at 由采集写入：后台线程重新采集（不 bump version）时也能让缓存失效。
         # summary 输出里的 is_today 依赖业务日（跨零点要换一份），latest_error 依赖扫描结果，
         # 都不是 pms_line 的数据日/loaded_at 能覆盖的，直接进键。
         key = (
             day,
-            pms_ingest.meta(self.conn, "loaded_at"),
+            self._pms_loaded_at(wh_codes),
             pms_ingest.biz_today(CONFIG).isoformat(),
             pms_ingest.meta(self.conn, "last_error"),
         )
-        cached = _SUMMARY_CACHE.get("hit")
+        cached = _SUMMARY_CACHE.get(slot)
         if cached and cached[0] == key:
             return self.json_out(cached[1])
-        payload = metrics.summary(self.conn, CONFIG)
-        # 只保留最近一份，避免内存里堆历史版本
-        _SUMMARY_CACHE["hit"] = (key, payload)
+        payload = metrics.summary(self.conn, CONFIG, warehouse_codes=wh_codes)
+        # 每个仓库范围只保留最近一份，避免内存里堆历史版本
+        _SUMMARY_CACHE[slot] = (key, payload)
         return self.json_out(payload)
 
     def api_metrics_lines(self, _match, query):
         self.require("page.metrics")
-        day = metrics.data_date(self.conn)
+        wh_codes, _scope = self._metrics_scope()
+        day = metrics.data_date(self.conn, warehouse_codes=wh_codes)
         if not day:
             return self.json_out({"total": 0, "rows": [], "page": 1, "pages": 1, "size": 50})
         start, end = metrics.month_bounds(day)
@@ -94,6 +161,7 @@ class MetricsMixin:
                 only_miss=only_miss,
                 page=(query.get("page") or ["1"])[0],
                 size=(query.get("size") or ["50"])[0],
+                warehouse_codes=wh_codes,
             )
         )
 
@@ -104,6 +172,7 @@ class MetricsMixin:
         except Exception as exc:  # noqa: BLE001
             raise ApiError(500, "采集失败：%s" % exc)
         if not report.get("skipped"):
+            _clear_pms_caches()
             log_line(
                 "PMS 指标重新采集：%s 行（导出日 %s，用时 %ss）"
                 % (report.get("lines"), report.get("export_date"), report.get("seconds"))
@@ -134,6 +203,8 @@ class MetricsMixin:
             report = metrics.scan(self.conn, CONFIG, force=False)
         except Exception as exc:  # noqa: BLE001
             raise ApiError(500, "采集失败：%s" % exc)
+        if not report.get("skipped"):
+            _clear_pms_caches()
         after = self._pms_meta()
 
         picked = bool(report.get("lines")) and bool(report.get("changed"))
@@ -182,8 +253,9 @@ class MetricsMixin:
     # ---------------------------------------------------------- 页面直传
 
     def api_metrics_pms_upload(self, _match, query):
-        """上传当天《派单监控表.xlsx》：只存服务器本机 data/pms_upload，再重算。"""
+        """上传当天《派单监控表.xlsx》：按上传账号归属仓库分区入库并重算。"""
         self.require("action.metrics.pms_upload")
+        target_wh = self._resolve_upload_warehouse(query)
         raw = self.read_body(limit=64 * 1024 * 1024)
         # 导出日默认取上传当天；补录昨天的表时必须能显式指定，否则会被标成今天
         day = (query.get("export_date") or [""])[0].strip() or None
@@ -195,33 +267,46 @@ class MetricsMixin:
             if parsed > pms_ingest.biz_today(CONFIG):
                 raise ApiError(400, "export_date 不能晚于今天")
         try:
-            path = pms_ingest.save_upload(CONFIG, raw, day=day)
+            path = pms_ingest.save_upload(CONFIG, raw, day=day, warehouse_code=target_wh)
         except ValueError as exc:
             raise ApiError(400, str(exc))
         try:
-            report = metrics.scan(self.conn, CONFIG, force=True)
+            report = metrics.scan(
+                self.conn,
+                CONFIG,
+                force=True,
+                warehouse_code=target_wh,
+                upload_path=path,
+                export_date=day,
+            )
         except Exception as exc:  # noqa: BLE001
             raise ApiError(500, "上传已保存但入库失败：%s" % exc)
+        _clear_pms_caches()
         lines = report.get("lines") or 0
         db.audit(
             self.conn,
             self.user,
             self.client_ip(),
             "metrics.pms.upload",
-            "",
-            "path=%s lines=%s" % (path, lines),
+            target_wh,
+            "warehouse=%s path=%s lines=%s" % (target_wh, path, lines),
         )
         HUB.broadcast(db.get_version(self.conn))
-        log_line("PMS 页面上传：%s 行（导出日 %s）" % (lines, report.get("export_date")))
-        self.json_out(
+        log_line(
+            "PMS 页面上传（%s）：%s 行（导出日 %s）"
+            % (target_wh, lines, report.get("export_date"))
+        )
+        return self.json_out(
             {
                 "ok": True,
+                "warehouse_code": target_wh,
                 "lines": lines,
                 "export_date": report.get("export_date"),
-                "source_file": pms_ingest.meta(self.conn, "source_file"),
+                "source_file": pms_ingest.meta(self.conn, "source_file:" + target_wh)
+                or pms_ingest.meta(self.conn, "source_file"),
                 "changed": bool(report.get("changed")),
-                "message": "已上传并重算：%s 行（导出日 %s）"
-                % (lines, report.get("export_date") or ""),
+                "message": "已上传并重算（%s）：%s 行（导出日 %s）"
+                % (target_wh, lines, report.get("export_date") or ""),
             }
         )
 
@@ -308,16 +393,41 @@ class MetricsMixin:
 
     def _metrics_dealer_universe(self):
         epoch = _DEALER_EPOCH[0]
+        wh_codes, scope_key = self._metrics_scope()
+        slot = "hit" if scope_key == "all" else scope_key
         # 不含全局库版本：DM 增量会定期 bump data_version，但与本缓存依赖的
         # pms_line / pms_dealer_owner 无关。epoch 只负责映射写入时的显式失效与防并发回填。
         key = (
-            metrics.data_date(self.conn),
-            pms_ingest.meta(self.conn, "loaded_at"),
+            metrics.data_date(self.conn, warehouse_codes=wh_codes),
+            self._pms_loaded_at(wh_codes),
             epoch,
         )
-        cached = _DEALER_CACHE.get("hit")
+        cached = _DEALER_CACHE.get(slot)
         if cached and cached[0] == key:
             return cached[1]
+        if wh_codes is None:
+            sql = self._DEALER_UNIVERSE + "SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
+            params = []
+        else:
+            wh_clause, wh_params = metrics._wh_clause(wh_codes)
+            sql = (
+                "WITH seen AS ("
+                "  SELECT dealer_code, MAX(dealer_name) AS dealer_name, COUNT(*) AS lines"
+                "  FROM pms_line WHERE " + wh_clause +
+                "  AND export_date = (SELECT MAX(export_date) FROM pms_line WHERE " + wh_clause + ")"
+                "  GROUP BY dealer_code"
+                "), uni AS ("
+                "  SELECT s.dealer_code,"
+                "         COALESCE(NULLIF(TRIM(o.dealer_name),''), s.dealer_name) AS dealer_name,"
+                "         o.region_group AS region_group, o.owner AS owner, s.lines AS lines"
+                "  FROM seen s LEFT JOIN pms_dealer_owner o ON o.dealer_code = s.dealer_code"
+                "  UNION ALL"
+                "  SELECT o.dealer_code, o.dealer_name, o.region_group, o.owner, 0 AS lines"
+                "  FROM pms_dealer_owner o"
+                "  WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.dealer_code = o.dealer_code)"
+                ") SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
+            )
+            params = wh_params + wh_params
         rows = [
             {
                 "dealer_code": r["dealer_code"],
@@ -326,13 +436,10 @@ class MetricsMixin:
                 "owner": r["owner"],
                 "lines": int(r["lines"] or 0),
             }
-            for r in self.conn.execute(
-                self._DEALER_UNIVERSE
-                + "SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
-            ).fetchall()
+            for r in self.conn.execute(sql, params).fetchall()
         ]
         if _DEALER_EPOCH[0] == epoch:
-            _DEALER_CACHE["hit"] = (key, rows)
+            _DEALER_CACHE[slot] = (key, rows)
         return rows
 
     def api_metrics_dealers(self, _match, query):
@@ -497,29 +604,32 @@ class MetricsMixin:
 
     # ---------------------------------------------------------- 本地拦截分析
 
-    def _escape_key(self):
+    def _escape_key(self, wh_codes=None):
         # 真实依赖只有 PMS 数据（数据日 + loaded_at）与经销商映射（写入口显式清缓存），
         # 不能用全局库版本，否则 DM 每 5 分钟一次 bump 会误杀本地拦截分析缓存。
         return (
-            metrics.data_date(self.conn),
-            pms_ingest.meta(self.conn, "loaded_at"),
+            metrics.data_date(self.conn, warehouse_codes=wh_codes),
+            self._pms_loaded_at(wh_codes),
         )
 
     def api_metrics_escape(self, _match, _query):
         self.require("page.metrics")
         self._metrics_ensure()
-        key = self._escape_key()
-        cached = _ESCAPE_CACHE.get("hit")
+        wh_codes, scope_key = self._metrics_scope()
+        slot = "hit" if scope_key == "all" else scope_key
+        key = self._escape_key(wh_codes)
+        cached = _ESCAPE_CACHE.get(slot)
         if cached and cached[0] == key:
             return self.json_out(cached[1])
-        payload = metrics.escape_analysis(self.conn)
-        _ESCAPE_CACHE["hit"] = (key, payload)
+        payload = metrics.escape_analysis(self.conn, warehouse_codes=wh_codes)
+        _ESCAPE_CACHE[slot] = (key, payload)
         return self.json_out(payload)
 
     def api_metrics_escape_agg(self, _match, query):
         """未拦截明细的合并汇总：按经销商 / 备件 / 满足方式 / 金额维度。"""
         self.require("page.metrics")
         self._metrics_ensure()
+        wh_codes, scope_key = self._metrics_scope()
         dim = (query.get("dim") or ["dealer"])[0].strip()
         if dim not in ("dealer", "part", "mode", "amount"):
             raise ApiError(400, "未知的汇总维度：%s" % dim)
@@ -528,15 +638,19 @@ class MetricsMixin:
         brand = (query.get("brand") or [""])[0].strip()[:20]
         page = _int((query.get("page") or ["1"])[0], 1)
         size = _int((query.get("size") or ["20"])[0], 20)
-        key = self._escape_key() + (dim, q, owner, brand, page, size)
+        base_key = self._escape_key(wh_codes) + (dim, q, owner, brand, page, size)
+        key = base_key if scope_key == "all" else (scope_key,) + base_key
         cached = _ESCAPE_AGG_CACHE.get(key)
         if cached is not None:
             return self.json_out(cached)
         if dim == "amount":
-            payload = metrics.escape_amount(self.conn, q=q, owner=owner, brand=brand)
+            payload = metrics.escape_amount(
+                self.conn, q=q, owner=owner, brand=brand, warehouse_codes=wh_codes
+            )
         else:
             payload = metrics.escape_groups(
-                self.conn, dim, q=q, owner=owner, brand=brand, page=page, size=size
+                self.conn, dim, q=q, owner=owner, brand=brand, page=page, size=size,
+                warehouse_codes=wh_codes,
             )
         if len(_ESCAPE_AGG_CACHE) >= _ESCAPE_AGG_MAX:
             _ESCAPE_AGG_CACHE.clear()

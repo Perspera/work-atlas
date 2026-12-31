@@ -30,6 +30,8 @@ class WarehouseMixin:
 
     def _wh_require_admin(self):
         self.require("action.users.manage")
+        if not wh.is_hq_user(self.conn, self.user["id"]):
+            raise ApiError(403, "仅总部管理员可维护组织、仓库与全局调度")
 
     def _wh_row(self, wid):
         row = self.conn.execute(

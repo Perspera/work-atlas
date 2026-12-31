@@ -20,12 +20,58 @@ from api.runtime import ApiError
 
 class AdminMixin:
 
+    def _is_hq_admin(self):
+        return wh.is_hq_user(self.conn, self.user["id"])
+
+    def _require_hq_admin(self, msg="仅总部管理员可执行此操作"):
+        self.require("action.users.manage")
+        if not self._is_hq_admin():
+            raise ApiError(403, msg)
+
+    def _caller_branch_id(self):
+        bid = wh.get_user_branch_id(self.conn, self.user["id"])
+        if bid is None:
+            raise ApiError(403, "当前分公司管理员未绑定所属分公司")
+        return int(bid)
+
+    def _check_branch_manageable(self, target_branch_id, target_uid=None):
+        if self._is_hq_admin():
+            return
+        my_bid = self._caller_branch_id()
+        if target_uid is not None and wh.is_hq_user(self.conn, target_uid):
+            raise ApiError(403, "无权管理总部管理员账号")
+        if target_branch_id is None or int(target_branch_id) != my_bid:
+            raise ApiError(403, "仅可管理本分公司账号")
+
+    def _check_no_hq_escalation(self, role=None, allow=None, group_ids=None):
+        if self._is_hq_admin():
+            return
+        if role == "admin":
+            raise ApiError(403, "分公司管理员不能创建总部管理员角色")
+        if allow and "scope.all_warehouses" in set(allow):
+            raise ApiError(403, "无权授予全部仓库（总部）权限")
+        for gid in group_ids or []:
+            has_hq = self.conn.execute(
+                "SELECT 1 FROM group_permissions WHERE group_id=? AND perm_code='scope.all_warehouses' AND effect='allow' LIMIT 1",
+                (int(gid),),
+            ).fetchone()
+            if has_hq:
+                raise ApiError(403, "无权将用户加入含总部全国视野权限的用户组")
+
     def api_users(self, _match, query):
         self.require("action.users.manage")
-        rows = self.conn.execute(
-            "SELECT u.*, b.name AS branch_name FROM users u "
-            "LEFT JOIN wh_branch b ON b.id=u.branch_id ORDER BY u.id"
-        ).fetchall()
+        if self._is_hq_admin():
+            rows = self.conn.execute(
+                "SELECT u.*, b.name AS branch_name FROM users u "
+                "LEFT JOIN wh_branch b ON b.id=u.branch_id ORDER BY u.id"
+            ).fetchall()
+        else:
+            my_bid = self._caller_branch_id()
+            rows = self.conn.execute(
+                "SELECT u.*, b.name AS branch_name FROM users u "
+                "LEFT JOIN wh_branch b ON b.id=u.branch_id WHERE u.branch_id=? ORDER BY u.id",
+                (my_bid,),
+            ).fetchall()
         groups = {}
         for r in self.conn.execute(
             "SELECT gm.user_id, g.id, g.name FROM group_members gm JOIN groups g ON g.id=gm.group_id"
@@ -170,8 +216,14 @@ class AdminMixin:
         role = body.get("role") or "viewer"
         if role not in perms.ROLE_TITLES:
             raise ApiError(400, "角色不存在")
+        self._check_no_hq_escalation(role=role, allow=body.get("allow"), group_ids=body.get("groups"))
         branch_id = None
-        if body.get("branch_id") not in (None, ""):
+        if not self._is_hq_admin():
+            my_bid = self._caller_branch_id()
+            if body.get("branch_id") not in (None, "") and int(body.get("branch_id")) != my_bid:
+                raise ApiError(403, "仅可为本分公司创建账号")
+            branch_id = my_bid
+        elif body.get("branch_id") not in (None, ""):
             if not wh.get_branch(self.conn, body.get("branch_id")):
                 raise ApiError(400, "所属分公司不存在")
             branch_id = int(body.get("branch_id"))
@@ -195,6 +247,11 @@ class AdminMixin:
                         "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'deny')",
                         (uid, code),
                     )
+            if not self._is_hq_admin():
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO user_permissions(user_id, perm_code, effect) VALUES(?,'scope.all_warehouses','deny')",
+                    (uid,),
+                )
         for gid in body.get("groups") or []:
             self.conn.execute(
                 "INSERT OR IGNORE INTO group_members(group_id, user_id) VALUES(?,?)", (int(gid), uid)
@@ -208,7 +265,13 @@ class AdminMixin:
         user = auth.get_user(self.conn, uid)
         if not user:
             raise ApiError(404, "用户不存在")
+        self._check_branch_manageable(user["branch_id"], target_uid=uid)
         body = self.read_json()
+        self._check_no_hq_escalation(allow=body.get("allow"), group_ids=body.get("groups"))
+        if not self._is_hq_admin() and "branch_id" in body:
+            my_bid = self._caller_branch_id()
+            if body.get("branch_id") in (None, "") or int(body.get("branch_id")) != my_bid:
+                raise ApiError(403, "分公司管理员不能更改账号所属分公司")
         if body.get("display_name") is not None:
             self.conn.execute(
                 "UPDATE users SET display_name=? WHERE id=?",
@@ -238,6 +301,11 @@ class AdminMixin:
                         "INSERT INTO user_permissions(user_id, perm_code, effect) VALUES(?,?,'deny')",
                         (uid, code),
                     )
+            if not self._is_hq_admin():
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO user_permissions(user_id, perm_code, effect) VALUES(?,'scope.all_warehouses','deny')",
+                    (uid,),
+                )
         if "branch_id" in body:
             branch_value = body.get("branch_id")
             if branch_value not in (None, ""):
@@ -254,7 +322,7 @@ class AdminMixin:
 
     def api_users_batch(self, _match, _query):
         """批量改分公司/启停/加入或移出用户组。"""
-        self.require("action.users.manage")
+        self._require_hq_admin("仅总部管理员可批量变更用户")
         body = self.read_json()
         ids = []
         for raw in body.get("ids") or []:
@@ -332,6 +400,7 @@ class AdminMixin:
         user = auth.get_user(self.conn, uid)
         if not user:
             raise ApiError(404, "用户不存在")
+        self._check_branch_manageable(user["branch_id"], target_uid=uid)
         body = self.read_json()
         password = body.get("password") or ""
         problem = auth.password_problem(password)
@@ -342,7 +411,7 @@ class AdminMixin:
         self.json_out({"ok": True, "temp_password": password})
 
     def api_users_import(self, _match, _query):
-        self.require("action.users.manage")
+        self._require_hq_admin("仅总部管理员可批量导入用户")
         raw = self.read_body()
         if not raw:
             raise ApiError(400, "请选择 CSV 或 XLSX 文件")
@@ -381,7 +450,7 @@ class AdminMixin:
         self.json_out({"rows": self._groups_payload()})
 
     def api_group_create(self, _match, _query):
-        self.require("action.users.manage")
+        self._require_hq_admin("仅总部管理员可创建全局用户组")
         body = self.read_json()
         name = (body.get("name") or "").strip()
         if not name:
@@ -414,7 +483,7 @@ class AdminMixin:
         self.json_out({"ok": True, "id": gid})
 
     def api_group_update(self, match, _query):
-        self.require("action.users.manage")
+        self._require_hq_admin("仅总部管理员可修改全局用户组")
         gid = int(match.group(1))
         row = self.conn.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
         if not row:
@@ -450,7 +519,7 @@ class AdminMixin:
         self.json_out({"ok": True})
 
     def api_group_delete(self, match, _query):
-        self.require("action.users.manage")
+        self._require_hq_admin("仅总部管理员可删除全局用户组")
         gid = int(match.group(1))
         row = self.conn.execute("SELECT * FROM groups WHERE id=?", (gid,)).fetchone()
         if not row:
@@ -492,13 +561,20 @@ class AdminMixin:
                             )
                         ],
                     }
-                    for r in self.conn.execute("SELECT * FROM users ORDER BY id")
+                    for r in (
+                        self.conn.execute("SELECT * FROM users ORDER BY id")
+                        if self._is_hq_admin()
+                        else self.conn.execute(
+                            "SELECT * FROM users WHERE branch_id=? ORDER BY id",
+                            (self._caller_branch_id(),),
+                        )
+                    )
                 ],
             }
         )
 
     def api_permission_group(self, match, _query):
-        self.require("action.users.manage")
+        self._require_hq_admin("仅总部管理员可修改全局用户组权限")
         gid = int(match.group(1))
         body = self.read_json()
         self.conn.execute("DELETE FROM group_permissions WHERE group_id=?", (gid,))

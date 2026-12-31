@@ -253,7 +253,7 @@ class DataMixin:
             )
         self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('data_version','1')")
         db.bump_version(self.conn)
-        rules.rebuild_snapshots(self.conn)
+        rules.schedule_rebuild_snapshots([date])
         archived = archive.auto_archive(self.conn, self.user)
         db.audit(
             self.conn, self.user, self.client_ip(), "waves.create", date,
@@ -279,7 +279,7 @@ class DataMixin:
             (note, carrier, self.user["id"], db.now_str(), wave_id),
         )
         db.bump_version(self.conn)
-        rules.rebuild_snapshots(self.conn)
+        rules.schedule_rebuild_snapshots([row["biz_date"]])
         db.audit(
             self.conn, self.user, self.client_ip(), "waves.update", row["wave_no"],
             json.dumps({"note": note, "carrier_override": carrier}, ensure_ascii=False),
@@ -320,7 +320,7 @@ class DataMixin:
             (db.now_str(), self.user["id"], db.now_str(), wave_id),
         )
         db.bump_version(self.conn)
-        rules.rebuild_snapshots(self.conn)
+        rules.schedule_rebuild_snapshots([row["biz_date"]])
         db.audit(self.conn, self.user, self.client_ip(), "waves.delete", row["wave_no"], row["biz_date"])
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
@@ -432,7 +432,7 @@ class DataMixin:
              self.user["id"], db.now_str()),
         )
         db.bump_version(self.conn)
-        rules.rebuild_snapshots(self.conn)
+        rules.schedule_rebuild_snapshots([date])
         db.audit(
             self.conn, self.user, self.client_ip(), "order.override", "%s/%s" % (date, group_no),
             json.dumps(
@@ -452,7 +452,7 @@ class DataMixin:
             "DELETE FROM order_overrides WHERE biz_date=? AND group_no=?", (date, group_no)
         )
         db.bump_version(self.conn)
-        rules.rebuild_snapshots(self.conn)
+        rules.schedule_rebuild_snapshots([date])
         db.audit(self.conn, self.user, self.client_ip(), "order.reset", "%s/%s" % (date, group_no), "")
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})

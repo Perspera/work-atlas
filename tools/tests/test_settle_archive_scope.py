@@ -202,9 +202,9 @@ def test_r3_r4_per_warehouse_match_mismatch_and_finalize_gate():
         assert not any("R3_labor_archive_vs_fact" in b or "R4_battery_archive_vs_fact" in b
                        for b in blockers_w2), blockers_w2
 
-        # R5 明确 deferred：不计 applicable/passed，不伪造通过
+        # R5 已进入分仓对账范围：无快照的仓日明确标 not_applicable，不伪造通过
         r5 = _check(res_w2, "R5_pms_metric_daily")
-        assert r5["deferred"] is True and r5["ok"] is None and r5["out_of_scope"] is False, r5
+        assert r5["not_applicable"] is True and r5["ok"] is None and not r5.get("deferred") and r5["out_of_scope"] is False, r5
 
         # 再次重跑同仓日：归档重算/对账幂等，不因重跑改变行数
         res3 = engine.run_settle(conn, WH1, D, trigger="manual", operator="tester",

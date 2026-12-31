@@ -62,9 +62,12 @@ COL = {
     "brand": 44,
 }
 
+DEFAULT_WAREHOUSE = "WMWHSE1"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS pms_line (
   line_key     TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   export_date  TEXT NOT NULL,
   sheet        TEXT,
   brand        TEXT,
@@ -122,12 +125,13 @@ CREATE TABLE IF NOT EXISTS pms_newpart (
 
 -- 指标趋势（每天一个快照，明细表整表替换后历史只能从这里取）
 CREATE TABLE IF NOT EXISTS pms_metric_daily (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   stat_month TEXT NOT NULL,
   stat_date  TEXT NOT NULL,
   metric     TEXT NOT NULL,
   denom      INTEGER,
   numer      INTEGER,
-  PRIMARY KEY (stat_month, stat_date, metric)
+  PRIMARY KEY (warehouse_code, stat_month, stat_date, metric)
 );
 """
 
@@ -276,7 +280,7 @@ def _days_between(start, end):
 
 # ---------------------------------------------------------------- 解析
 
-def parse_file(path, export_date):
+def parse_file(path, export_date, warehouse_code=None):
     """流式解析一个派单监控表.xlsx，yield dict 行。"""
     rows = 0
     for sheet, row_no, cells in iter_sheet_rows(path):
@@ -310,10 +314,14 @@ def parse_file(path, export_date):
                 str(row_no),
             ]
         )
+        wh_code = str(warehouse_code or DEFAULT_WAREHOUSE).strip() or DEFAULT_WAREHOUSE
+        if wh_code != DEFAULT_WAREHOUSE:
+            key_src = wh_code + "|" + key_src
         line_key = hashlib.sha1(key_src.encode("utf-8")).hexdigest()
         rows += 1
         yield {
             "line_key": line_key,
+            "warehouse_code": wh_code,
             "export_date": export_date,
             "sheet": sheet,
             "brand": (cells.get(COL["brand"]) or "").strip() or None,
@@ -486,16 +494,19 @@ def discover_source(config, today=None):
 # ---------------------------------------------------------------- 本机上传
 
 
-def upload_target(config, day=None):
-    """上传文件的落点：<upload>/<YYYY>年/<M>月/<M月D日>/派单监控表.xlsx。"""
+def upload_target(config, day=None, warehouse_code=None):
+    """上传文件的落点：<upload>/[<warehouse_code>/]<YYYY>年/<M>月/<M月D日>/派单监控表.xlsx。"""
     day = day or biz_today(config).isoformat()
     y, m, d = (int(x) for x in day.split("-"))
-    return os.path.join(
-        upload_root(config), "%04d年" % y, "%d月" % m, "%d月%d日" % (m, d), TARGET_FILE
-    )
+    parts = [upload_root(config)]
+    wh_code = str(warehouse_code or "").strip()
+    if wh_code:
+        parts.append(wh_code)
+    parts.extend(["%04d年" % y, "%d月" % m, "%d月%d日" % (m, d), TARGET_FILE])
+    return os.path.join(*parts)
 
 
-def save_upload(config, raw, day=None):
+def save_upload(config, raw, day=None, warehouse_code=None):
     """保存页面直传的 xlsx（只写本机 upload 根），返回落盘路径。"""
     if not raw:
         raise ValueError("上传的文件是空的")
@@ -506,7 +517,7 @@ def save_upload(config, raw, day=None):
             handle.namelist()
     except zipfile.BadZipFile:
         raise ValueError("文件不是有效的 xlsx（压缩包损坏）")
-    target = upload_target(config, day)
+    target = upload_target(config, day, warehouse_code=warehouse_code)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     tmp = "%s.tmp-%d" % (target, os.getpid())
     try:
@@ -588,12 +599,46 @@ def prune_uploads(config, keep_days=None):
 
 # ---------------------------------------------------------------- 入库
 
+def _migrate_pms_warehouse_scope(conn):
+    """幂等升级旧库 pms_line / pms_metric_daily 补 warehouse_code 与复合主键。"""
+    line_cols = {r[1] for r in conn.execute("PRAGMA table_info(pms_line)")}
+    if line_cols and "warehouse_code" not in line_cols:
+        conn.execute("ALTER TABLE pms_line ADD COLUMN warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    conn.execute("UPDATE pms_line SET warehouse_code='WMWHSE1' WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pms_line_wh_submit ON pms_line(warehouse_code, submit_date)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pms_line_wh_export ON pms_line(warehouse_code, export_date)")
+    daily_info = list(conn.execute("PRAGMA table_info(pms_metric_daily)"))
+    if daily_info:
+        pk_cols = [r[1] for r in sorted([x for x in daily_info if x[5] > 0], key=lambda x: x[5])]
+        if "warehouse_code" not in pk_cols:
+            has_wh = any(r[1] == "warehouse_code" for r in daily_info)
+            wh_expr = "COALESCE(NULLIF(TRIM(warehouse_code),''), 'WMWHSE1')" if has_wh else "'WMWHSE1'"
+            conn.executescript(
+                "DROP TABLE IF EXISTS pms_metric_daily_new;"
+                "CREATE TABLE pms_metric_daily_new ("
+                "  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',"
+                "  stat_month TEXT NOT NULL,"
+                "  stat_date TEXT NOT NULL,"
+                "  metric TEXT NOT NULL,"
+                "  denom INTEGER,"
+                "  numer INTEGER,"
+                "  PRIMARY KEY (warehouse_code, stat_month, stat_date, metric)"
+                ");"
+                "INSERT OR REPLACE INTO pms_metric_daily_new "
+                "(warehouse_code, stat_month, stat_date, metric, denom, numer) "
+                "SELECT " + wh_expr + ", stat_month, stat_date, metric, denom, numer FROM pms_metric_daily;"
+                "DROP TABLE pms_metric_daily;"
+                "ALTER TABLE pms_metric_daily_new RENAME TO pms_metric_daily;"
+            )
+
+
 def ensure_schema(conn):
     conn.executescript(SCHEMA)
+    _migrate_pms_warehouse_scope(conn)
 
 
 LINE_COLUMNS = [
-    "line_key", "export_date", "sheet", "brand", "dealer_code", "dealer_name",
+    "line_key", "warehouse_code", "export_date", "sheet", "brand", "dealer_code", "dealer_name",
     "region", "sale_org", "order_no", "submit_date", "order_type", "part_code",
     "part_name", "qty", "amount", "buyer", "is_satisfied", "satisfy_mode",
     "satisfy_time", "satisfy_qty", "bo_qty", "bo_time", "close_qty",
@@ -601,7 +646,7 @@ LINE_COLUMNS = [
 ]
 
 
-def _stage_rows(path, export_date, stage_path):
+def _stage_rows(path, export_date, stage_path, warehouse_code=None):
     """事务外解析整份导出到 JSONL 暂存，返回行数。
 
     解析一份 60MB 的 PMS 导出要几十秒（还要应对 inlineStr、重复列名），
@@ -609,19 +654,20 @@ def _stage_rows(path, export_date, stage_path):
     """
     total = 0
     with open(stage_path, "w", encoding="utf-8", newline="\n") as fh:
-        for row in parse_file(path, export_date):
+        for row in parse_file(path, export_date, warehouse_code=warehouse_code):
             fh.write(json.dumps([row[c] for c in LINE_COLUMNS], ensure_ascii=False))
             fh.write("\n")
             total += 1
     return total
 
 
-def _replace_from_stage(conn, stage_path, source_path, export_date, insert, chunk=2000):
-    """调用方已开着事务：清空 pms_line → 分块灌入暂存行 → 写 pms_meta。"""
+def _replace_from_stage(conn, stage_path, source_path, export_date, insert, chunk=2000, warehouse_code=None):
+    """调用方已开着事务：按 warehouse_code 分区清空 pms_line → 分块灌入暂存行 → 写 pms_meta。"""
+    wh_code = str(warehouse_code or DEFAULT_WAREHOUSE).strip() or DEFAULT_WAREHOUSE
     total = 0
     buf = []
     with open(stage_path, "r", encoding="utf-8") as fh:
-        conn.execute("DELETE FROM pms_line")
+        conn.execute("DELETE FROM pms_line WHERE warehouse_code = ?", (wh_code,))
         for line in fh:
             line = line.strip()
             if not line:
@@ -643,14 +689,16 @@ def _replace_from_stage(conn, stage_path, source_path, export_date, insert, chun
     conn.execute(
         "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('line_count', ?)", (str(total),)
     )
-    conn.execute(
-        "INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('loaded_at', ?)",
-        (datetime.now().strftime("%Y-%m-%d %H:%M:%S"),),
-    )
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn.execute("INSERT OR REPLACE INTO pms_meta (k, v) VALUES ('loaded_at', ?)", (now_str,))
+    conn.execute("INSERT OR REPLACE INTO pms_meta (k, v) VALUES (?, ?)", ("export_date:" + wh_code, export_date))
+    conn.execute("INSERT OR REPLACE INTO pms_meta (k, v) VALUES (?, ?)", ("source_file:" + wh_code, source_path))
+    conn.execute("INSERT OR REPLACE INTO pms_meta (k, v) VALUES (?, ?)", ("line_count:" + wh_code, str(total)))
+    conn.execute("INSERT OR REPLACE INTO pms_meta (k, v) VALUES (?, ?)", ("loaded_at:" + wh_code, now_str))
     return total
 
 
-def load_file(conn, path, export_date, chunk=2000):
+def load_file(conn, path, export_date, chunk=2000, warehouse_code=None):
     """整表替换：先清空 pms_line，再灌入本次导出（库内 = 最近一次导出状态）。
 
     写锁窗口只有真正的替换阶段（秒级）：解析先落到 DATA_DIR 下的临时 JSONL，
@@ -665,11 +713,14 @@ def load_file(conn, path, export_date, chunk=2000):
     fd, stage_path = tempfile.mkstemp(prefix="pms_stage_", suffix=".jsonl", dir=db.DATA_DIR)
     os.close(fd)
     try:
-        total = _stage_rows(path, export_date, stage_path)
+        wh_code = str(warehouse_code or DEFAULT_WAREHOUSE).strip() or DEFAULT_WAREHOUSE
+        total = _stage_rows(path, export_date, stage_path, warehouse_code=wh_code)
 
         def _apply():
             with db.transaction(conn):
-                return _replace_from_stage(conn, stage_path, path, export_date, insert, chunk)
+                return _replace_from_stage(
+                    conn, stage_path, path, export_date, insert, chunk, warehouse_code=wh_code
+                )
 
         db.retry_locked(_apply, label="PMS 入库")
     finally:
@@ -943,38 +994,51 @@ def _stamp(path):
         return ""
 
 
-def scan(conn, config, force=False, src_db=None):
-    """检查是否有更新的导出，有则整表重灌。返回状态 dict。"""
+def scan(conn, config, force=False, src_db=None, warehouse_code=None, upload_path=None, export_date=None):
+    """检查是否有更新的导出，有则按 warehouse_code 分区重灌。返回状态 dict。"""
     ensure_schema(conn)
     seed_dimensions(conn, src_db)
-    picked = discover_source(config)
+    wh_code = str(warehouse_code or DEFAULT_WAREHOUSE).strip() or DEFAULT_WAREHOUSE
+    if upload_path:
+        picked = {
+            "export_date": export_date or biz_today(config).isoformat(),
+            "path": upload_path,
+            "source": "upload",
+            "kind": "upload",
+        }
+    else:
+        picked = discover_source(config)
     if not picked:
         return {
             "skipped": True,
             "reason": "未找到派单监控表（Z 盘当天文件夹或本机上传）",
             "export_date": None,
+            "warehouse_code": wh_code,
             "changed": False,
         }
-    export_date, path = picked["export_date"], picked["path"]
+    exp_date, path = picked["export_date"], picked["path"]
     stamp = _stamp(path)
-    changed = stamp != meta(conn, "source_stamp", "")
-    current = meta(conn, "export_date")
-    if not force and not changed and current == export_date and meta(conn, "line_count", "0") != "0":
-        return {"skipped": True, "reason": "已是最新", "export_date": export_date, "changed": False}
+    stamp_key = "source_stamp:" + wh_code
+    changed = stamp != meta(conn, stamp_key, meta(conn, "source_stamp", ""))
+    current = meta(conn, "export_date:" + wh_code, meta(conn, "export_date"))
+    if not force and not changed and current == exp_date and meta(conn, "line_count:" + wh_code, meta(conn, "line_count", "0")) != "0":
+        return {"skipped": True, "reason": "已是最新", "export_date": exp_date, "warehouse_code": wh_code, "changed": False}
     started = datetime.now()
     try:
-        total = load_file(conn, path, export_date)
+        total = load_file(conn, path, exp_date, warehouse_code=wh_code)
     except Exception as exc:  # noqa: BLE001
         set_meta(conn, "last_error", "%s: %s" % (type(exc).__name__, exc))
         raise
     seconds = (datetime.now() - started).total_seconds()
     set_meta(conn, "last_error", "")
     set_meta(conn, "source_stamp", stamp)
+    set_meta(conn, stamp_key, stamp)
     set_meta(conn, "source_kind", "upload" if picked["source"] == "upload" else "z")
     return {
         "skipped": False,
         "changed": changed,
-        "export_date": export_date,
+        "export_date": exp_date,
+        "warehouse_code": wh_code,
         "path": path,
         "source": picked["source"],
         "kind": picked["kind"],

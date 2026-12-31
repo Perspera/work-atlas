@@ -8,7 +8,7 @@
 - finalize 阶段：R2（同仓同日存在 daily_archive 时与 fact 对账；无档案为不适用）、
   R3（同仓同日存在 labor_archive 时与按仓现算人效归档行对账；无档案为不适用）、
   R4（同仓同日存在 battery_daily_archive 时与按仓现算电池已确认行对账；无档案为不适用）、
-  R5（PMS 整表链路无仓库维度，记为 deferred 待业务确认归集口径，不伪造通过）、
+  R5（同仓同日存在 pms_metric_daily 时按仓对账；无快照为不适用）、
   R6（实时跨仓可加总对账）、FINALIZE_live_reconcile（finalize 当刻现算 vs 当前事实）、
   FINALIZE_source_stability（发运/入库来源在最近 2 个完整自然日内无写入的观察窗）、
   FINALIZE_source_window（业务日已走出仍生效的源取数窗口且来源已静默）；
@@ -286,6 +286,94 @@ def _check_battery_archive(conn, warehouse_code, biz_date):
     return _check("R4_battery_archive_vs_fact", ok, detail, stage="finalize")
 
 
+def _check_pms_metric_daily(conn, warehouse_code, biz_date):
+    """R5：同仓同日存在 pms_metric_daily 快照时按仓对账；无快照为不适用。
+
+    - 若 pms_line 中该仓当前保留的导出日正好等于 biz_date，则按 v_pms_calc 现算四项核心指标
+      （regular_hq / regular_kc / newpart / bo）与 pms_metric_daily 逐项核对 (denom, numer)；
+    - 若 pms_line 中该仓已滚动到更新日期，则校验快照完整性（四项指标齐全且 0 <= numer <= denom）。
+    - 无快照的仓日明确记为 not_applicable（与 R2/R3/R4 一致），不伪造通过。
+    """
+    from backend.collect import pms_ingest
+    from backend.domain import metrics
+
+    has_daily = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pms_metric_daily'"
+    ).fetchone()
+    if not has_daily:
+        return _check(
+            "R5_pms_metric_daily", True,
+            "no pms_metric_daily table -> not applicable",
+            not_applicable=True, stage="finalize",
+        )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(pms_metric_daily)")}
+    if "warehouse_code" not in cols:
+        pms_ingest.ensure_schema(conn)
+    rows = [dict(r) for r in conn.execute(
+        "SELECT metric, denom, numer FROM pms_metric_daily "
+        "WHERE warehouse_code=? AND stat_date=?",
+        (warehouse_code, biz_date),
+    ).fetchall()]
+    has_line = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pms_line'"
+    ).fetchone()
+    src_lines = 0
+    if has_line:
+        line_cols = {r[1] for r in conn.execute("PRAGMA table_info(pms_line)")}
+        if "warehouse_code" in line_cols:
+            src_lines = int(conn.execute(
+                "SELECT COUNT(*) AS c FROM pms_line WHERE warehouse_code=? AND export_date=?",
+                (warehouse_code, biz_date),
+            ).fetchone()["c"] or 0)
+    if not rows:
+        return _check(
+            "R5_pms_metric_daily", True,
+            "no pms_metric_daily rows for %s/%s -> not applicable (source_lines=%d)"
+            % (warehouse_code, biz_date, src_lines),
+            not_applicable=True, stage="finalize",
+        )
+    expected_metrics = ("regular_hq", "regular_kc", "newpart", "bo")
+    stored = {
+        str(r["metric"]): (int(r["denom"] or 0), int(r["numer"] or 0))
+        for r in rows
+    }
+    missing = [m for m in expected_metrics if m not in stored]
+    mismatches = []
+    if src_lines > 0:
+        try:
+            computed = metrics.compute_daily_metrics(conn, biz_date, warehouse_code=warehouse_code)
+        except Exception as exc:
+            return _check(
+                "R5_pms_metric_daily", False,
+                "error recomputing source: %s: %s" % (type(exc).__name__, exc),
+                stage="finalize",
+            )
+        for m in expected_metrics:
+            if m in stored and stored[m] != computed.get(m):
+                mismatches.append("%s:%s!=%s" % (m, stored[m], computed.get(m)))
+        mode = "live_reconcile"
+    else:
+        for m in expected_metrics:
+            if m in stored:
+                denom, numer = stored[m]
+                if denom < 0 or numer < 0 or numer > denom:
+                    mismatches.append("%s:invalid(%d/%d)" % (m, numer, denom))
+        mode = "snapshot_integrity"
+    ok = not missing and not mismatches
+    detail = (
+        "warehouse=%s mode=%s source_lines=%d snapshot_rows=%d missing=%s mismatches=%s"
+        % (
+            warehouse_code,
+            mode,
+            src_lines,
+            len(rows),
+            ",".join(missing) or "none",
+            ",".join(mismatches) or "none",
+        )
+    )
+    return _check("R5_pms_metric_daily", ok, detail, stage="finalize")
+
+
 def build_checks(conn, warehouse_code, biz_date, revision, day_metrics, person_rows,
                  prev_day_total=0, prev_person_total=0):
     """对当前日结 fact 做可验证的对账（settle 阶段），并登记 finalize/cleanup/范围外项。"""
@@ -315,13 +403,7 @@ def build_checks(conn, warehouse_code, biz_date, revision, day_metrics, person_r
     checks.append(_check_daily_archive(conn, warehouse_code, biz_date, stored_order))
     checks.append(_check_labor_archive(conn, warehouse_code, biz_date))
     checks.append(_check_battery_archive(conn, warehouse_code, biz_date))
-    checks.append(_check(
-        "R5_pms_metric_daily", None,
-        "deferred: pms_line / v_pms_calc / pms_metric_daily 无仓库维度，PMS 为独立整表替换链路；"
-        "按仓对账口径需业务确认（最小方案：PMS 源增加仓/分公司字段后按仓落档），"
-        "当前不伪造匹配、不纳入 finalize 认证",
-        deferred=True, stage="finalize",
-    ))
+    checks.append(_check_pms_metric_daily(conn, warehouse_code, biz_date))
     # R8 订单侧空数据保护：源数据从有到无时不允许把已有非零订单事实覆盖成全 0。
     prev_order = conn.execute(
         "SELECT lines, groups FROM fact_order_day WHERE warehouse_code=? AND biz_date=? AND revision<>? "
@@ -657,7 +739,7 @@ def finalize_blockers(conn, warehouse_code, biz_date, today=None, now=None):
     R6 跨仓可加总、现算只读对账、来源稳定观察窗（连续 2 个完整自然日无写入）、
     已走出仍生效的源窗口且来源静默全部通过；业务日至少落后入库尾期 5 天。
     R3/R4（有档案的仓日）在 settle run 的 checks 中按仓对账，差异会并入 checks.ok 并
-    在此拦 finalize；无档案为不适用。R5 因 PMS 无仓库维度记为 deferred，待业务拍板。
+    在此拦 finalize；无档案为不适用。R5（有 PMS 分仓快照的仓日）在 settle run 的 checks 中按仓对账，差异会并入 checks.ok 并在此拦 finalize；无快照为不适用。
     R7 在 cleanup 单独执行——本函数放行不等于允许删除任何原始行。
     """
     return _finalize_evaluation(conn, warehouse_code, biz_date, today=today, now=now)[0]

@@ -5,17 +5,18 @@
 传入 with_amount 控制（无权限时整段不返回，而不是前端隐藏）。
 """
 import json
+import threading
 from datetime import date, datetime, timedelta
 
 from backend.core import cache
 from backend.core import db
 
 # 人效聚合结果缓存：键里带 db.get_version，数据一变就换键（见 backend/core/cache.py）。
-_LABOR_STATS_CACHE = cache.TtlCache(ttl=30.0, maxsize=256)
-_PREV_DATE_CACHE = cache.TtlCache(ttl=60.0, maxsize=128)
-_LABOR_SUMMARY_CACHE = cache.TtlCache(ttl=30.0, maxsize=128)
+_LABOR_STATS_CACHE = cache.TtlCache(ttl=300.0, maxsize=256)
+_PREV_DATE_CACHE = cache.TtlCache(ttl=300.0, maxsize=128)
+_LABOR_SUMMARY_CACHE = cache.TtlCache(ttl=300.0, maxsize=128)
 # 区间「天 × 人 × 工种」原始记录缓存：周/月/季度汇总常共用同一区间，跨周期复用。
-_LABOR_RECORDS_CACHE = cache.TtlCache(ttl=30.0, maxsize=8)
+_LABOR_RECORDS_CACHE = cache.TtlCache(ttl=300.0, maxsize=8)
 
 BASE_LINES = """
 SELECT s.id AS line_id,
@@ -2757,21 +2758,25 @@ def _settled_snapshot_dates(conn):
     return {r["biz_date"] for r in rows if r["biz_date"]}
 
 
-def rebuild_snapshots(conn, window_days=None):
-    """只刷新热窗口内、尚未日结的业务日快照（M2：避免 DELETE 旧原始行后被重算成 0/残值）。"""
-    try:
-        days = int(window_days or REBUILD_WINDOW_DAYS)
-    except (TypeError, ValueError):
-        days = REBUILD_WINDOW_DAYS
-    cutoff = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
+def rebuild_snapshots(conn, window_days=None, biz_dates=None):
+    """只刷新热窗口内、尚未日结的业务日快照（M2：避免 DELETE 旧原始行后被重算成 0/残值）。
+    传入 biz_dates 时仅重算指定日期（仍跳过已日结日期），避免单日写操作触发全窗口重算。"""
     settled = _settled_snapshot_dates(conn)
-    dates = [
-        r["biz_date"]
-        for r in conn.execute(
-            "SELECT DISTINCT biz_date FROM wave_registry WHERE deleted_at IS NULL ORDER BY biz_date"
-        )
-        if r["biz_date"] and r["biz_date"] >= cutoff and r["biz_date"] not in settled
-    ]
+    if biz_dates is not None:
+        dates = sorted({str(d).strip() for d in biz_dates if d and str(d).strip() not in settled})
+    else:
+        try:
+            days = int(window_days or REBUILD_WINDOW_DAYS)
+        except (TypeError, ValueError):
+            days = REBUILD_WINDOW_DAYS
+        cutoff = (date.today() - timedelta(days=max(1, days) - 1)).isoformat()
+        dates = [
+            r["biz_date"]
+            for r in conn.execute(
+                "SELECT DISTINCT biz_date FROM wave_registry WHERE deleted_at IS NULL ORDER BY biz_date"
+            )
+            if r["biz_date"] and r["biz_date"] >= cutoff and r["biz_date"] not in settled
+        ]
     for biz_date in dates:
         k = kpi(conn, biz_date, None, True)
         conn.execute(
@@ -2786,6 +2791,63 @@ def rebuild_snapshots(conn, window_days=None):
             ),
         )
     return dates
+
+
+_SNAP_LOCK = threading.Lock()
+_SNAP_PENDING_DATES = set()
+_SNAP_ALL = False
+_SNAP_TIMER = None
+_SNAP_DONE = threading.Event()
+_SNAP_DONE.set()
+
+
+def _run_scheduled_snapshots():
+    global _SNAP_ALL, _SNAP_TIMER
+    with _SNAP_LOCK:
+        dates = None if _SNAP_ALL else sorted(_SNAP_PENDING_DATES)
+        _SNAP_PENDING_DATES.clear()
+        _SNAP_ALL = False
+        _SNAP_TIMER = None
+    conn = None
+    try:
+        conn = db.connect()
+        rebuild_snapshots(conn, biz_dates=dates)
+        conn.commit()
+    except Exception:  # noqa: BLE001 - 后台快照刷新失败不阻断主请求
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        with _SNAP_LOCK:
+            if not _SNAP_PENDING_DATES and not _SNAP_ALL and _SNAP_TIMER is None:
+                _SNAP_DONE.set()
+
+
+def schedule_rebuild_snapshots(biz_dates=None, delay=0.3):
+    """防抖合并并异步刷新每日快照，避免波次/订单组写接口同步重算阻塞写锁。"""
+    global _SNAP_ALL, _SNAP_TIMER
+    with _SNAP_LOCK:
+        if biz_dates is None:
+            _SNAP_ALL = True
+        else:
+            for d in biz_dates:
+                if d:
+                    _SNAP_PENDING_DATES.add(str(d).strip())
+        _SNAP_DONE.clear()
+        if _SNAP_TIMER is not None:
+            _SNAP_TIMER.cancel()
+        timer = threading.Timer(max(0.01, float(delay)), _run_scheduled_snapshots)
+        timer.daemon = True
+        _SNAP_TIMER = timer
+        timer.start()
+
+
+def wait_scheduled_snapshots(timeout=5.0):
+    """等待当前排队的异步快照刷新完成（供测试与平滑退出使用）。"""
+    return _SNAP_DONE.wait(timeout)
 
 
 # ---------------------------------------------------------------- 单量表矩阵

@@ -703,6 +703,44 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
 
 
+def warmup_caches_once(db_path=None):
+    """启动后一次性低优先级预热核心聚合缓存，缓解重启/发版后首屏冷启动长尾。"""
+    conn = None
+    try:
+        conn = db.connect(db_path) if db_path else db.connect()
+        today = rules.default_biz_date(conn)
+        try:
+            rules.biz_dates(conn)
+            rules.data_range(conn)
+        except Exception:
+            pass
+        try:
+            rules.labor_stats(conn, today, None, with_amount=True)
+        except Exception:
+            pass
+        try:
+            from backend.domain import inbound_board
+            inbound_board.build_board(conn, anchor=today)
+        except Exception:
+            pass
+        try:
+            from backend.domain import metrics
+            has_pms = conn.execute("SELECT 1 FROM pms_line LIMIT 1").fetchone()
+            if has_pms:
+                metrics.summary(conn)
+        except Exception:
+            pass
+        log_line("启动缓存预热完成（biz_date=%s）" % today)
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def wal_keeper_loop(interval=15.0):
     """后台收敛 WAL：连接关闭了 commit 自动 checkpoint（wal_autocheckpoint=0），
     由这里定期 PASSIVE checkpoint，大事务的 commit 不必顺带做 WAL 回写。
@@ -842,6 +880,7 @@ def main(argv):
     thread = threading.Thread(target=scanner_loop, name="scanner", daemon=True)
     thread.start()
     threading.Thread(target=wal_keeper_loop, name="wal-keeper", daemon=True).start()
+    threading.Thread(target=warmup_caches_once, name="cache-warmup", daemon=True).start()
     try:
         from backend.settlement import nightly as settle_nightly
 

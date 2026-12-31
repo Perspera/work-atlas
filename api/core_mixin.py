@@ -66,7 +66,11 @@ def _meta_scope_key(conn, user, perms_set):
     selected = str((user or {}).get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
     if selected:
         return ("warehouse", selected)
-    if "action.users.manage" in perms_set:
+    uid = user.get("id") if isinstance(user, dict) else None
+    if uid is not None:
+        if warehouses.is_hq_user(conn, uid):
+            return ("hq",)
+    elif "scope.all_warehouses" in perms_set or "action.users.manage" in perms_set:
         return ("hq",)
     try:
         codes = warehouses.effective_warehouse_codes(conn, user)

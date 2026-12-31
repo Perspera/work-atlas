@@ -170,10 +170,17 @@ def get_user_branch_id(conn, user_id):
 
 
 def is_hq_user(conn, user_id):
-    """管理员/总部角色看全国：沿用现有 action.users.manage 授权口径。"""
+    """总部全国视野判定：优先看 scope.all_warehouses（显式 deny 一定非总部），
+    未配置该权限项时兼容存量仅持有 action.users.manage 的总部账号。"""
     from backend.core import auth
 
-    return bool(auth.is_admin(conn, int(user_id)))
+    uid = int(user_id)
+    eff = auth.effective_permissions(conn, uid)
+    if "scope.all_warehouses" in eff:
+        return True
+    if auth.is_perm_explicitly_denied(conn, uid, "scope.all_warehouses"):
+        return False
+    return "action.users.manage" in eff
 
 
 def enabled_warehouse_codes(conn):

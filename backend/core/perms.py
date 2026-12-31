@@ -72,6 +72,7 @@ PERMISSIONS = [
 
     # 字段与数据
     ("field.amount", "字段", "查看金额", "金额（元/万元）相关指标"),
+    ("scope.all_warehouses", "字段", "查看全部仓库（总部）", "跨分公司查看并切换全部启用仓库"),
 ]
 
 PERM_CODES = [p[0] for p in PERMISSIONS]
@@ -81,7 +82,12 @@ PERM_TITLE = {p[0]: p[2] for p in PERMISSIONS}
 # 角色预设（只是新建用户时的勾选模板）
 PRESETS = {
     "admin": set(PERM_CODES),
+    "branch_admin": set(PERM_CODES) - {
+        "scope.all_warehouses",
+        "action.settle.reopen",
+    },
     "editor": set(PERM_CODES) - {
+        "scope.all_warehouses",
         "page.users",
         "page.audit",
         "action.users.manage",
@@ -122,7 +128,16 @@ PRESETS = {
     },
 }
 
-ROLE_TITLES = {"admin": "管理员", "editor": "登记员", "viewer": "只读"}
+PRESET_DENY = {
+    "branch_admin": {"scope.all_warehouses"},
+}
+
+ROLE_TITLES = {
+    "admin": "管理员",
+    "branch_admin": "分公司管理员",
+    "editor": "登记员",
+    "viewer": "只读",
+}
 
 # 维度 -> 事实表列（后端白名单，禁止拼接任意列名）
 DIMENSIONS = {
@@ -152,3 +167,7 @@ METRICS = {
 
 def preset_codes(role):
     return sorted(PRESETS.get(role or "viewer", PRESETS["viewer"]))
+
+
+def preset_deny_codes(role):
+    return sorted(PRESET_DENY.get(role or "", ()))

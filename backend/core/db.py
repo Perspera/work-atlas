@@ -1518,6 +1518,24 @@ def _migrate(conn):
     except sqlite3.Error:
         pass
 
+    # 总部全国视野权限解耦（方案 A）：一次性给存量管理员/管理员组补授 scope.all_warehouses。
+    # 仅执行一次，避免后续新建的分公司管理员（显式 deny scope.all_warehouses）被误升权。
+    try:
+        if get_meta(conn, "scope_all_warehouses_v1") != "1":
+            conn.execute(
+                "INSERT OR IGNORE INTO user_permissions(user_id, perm_code, effect) "
+                "SELECT user_id, 'scope.all_warehouses', 'allow' FROM user_permissions "
+                "WHERE perm_code='action.users.manage' AND effect='allow'"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO group_permissions(group_id, perm_code, effect) "
+                "SELECT group_id, 'scope.all_warehouses', 'allow' FROM group_permissions "
+                "WHERE perm_code='action.users.manage' AND effect='allow'"
+            )
+            set_meta(conn, "scope_all_warehouses_v1", "1")
+    except sqlite3.Error:
+        pass
+
     # 预警模板：模板里配置的预警时间即实际提醒时间（绝对时间，不再按下班时间换算）。
     # 历史行没有 warn_time，统一补 17:00；此后以配置值为准。
     _ensure_column(conn, "alert_template_lines", "warn_time", "TEXT")

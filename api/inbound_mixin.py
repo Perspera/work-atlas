@@ -41,6 +41,10 @@ class InboundMixin:
         warehouse = warehouses.get_warehouse(self.conn, code)
         if not warehouse or not int(warehouse.get("enabled") or 0):
             raise ApiError(400, "仓库不存在或已停用")
+        if self.conn is not None and not warehouses.is_hq_user(self.conn, self.user["id"]):
+            visible = set(warehouses.effective_warehouse_codes(self.conn, self.user))
+            if code not in visible:
+                raise ApiError(403, "无权配置其他仓库的预警阈值")
         return code, warehouse
 
     def api_inbound_alert_config(self, _match, _query):
