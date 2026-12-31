@@ -847,9 +847,14 @@ def warmup_caches_once(db_path=None):
             rules.labor_stats(conn, today, None, with_amount=True)
         except Exception:
             pass
+        # 入库总览：预建规范行物化表 + 预热快照汇总缓存，避免重启后首位访问者硬吃冷算
         try:
-            from backend.domain import inbound_board
-            inbound_board.build_board(conn, anchor=today)
+            from backend.domain import inbound_data, inbound_flow, warehouses
+            inbound_data.ensure_canonical(conn)
+            codes = warehouses.enabled_warehouse_codes(conn)
+            if codes:
+                names = {w["code"]: (w.get("name") or w["code"]) for w in warehouses.list_warehouses(conn)}
+                inbound_flow.build_flow_cached(conn, codes, today, warehouse_names=names)
         except Exception:
             pass
         try:

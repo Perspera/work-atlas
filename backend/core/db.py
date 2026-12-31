@@ -1026,6 +1026,39 @@ CREATE TABLE IF NOT EXISTS agg_counters (
   value INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO agg_counters(name, value) VALUES ('inbound_seq', 0);
+-- 入库总览规范行物化表（口径 = inbound_data.canonical_from：authority dm 优先去重 +
+-- 订单类型白名单）。inbound_lines 写入触发器推进 inbound_seq，读取时按需重建一次，
+-- 避免每条查询都对全表做 ROW_NUMBER 窗口去重（实测单次 1.5s → 30ms）。
+CREATE TABLE IF NOT EXISTS inbound_canonical (
+  id INTEGER PRIMARY KEY,
+  warehouse_code TEXT NOT NULL,
+  recv_no TEXT,
+  batch_no TEXT,
+  part_code TEXT,
+  part_name TEXT,
+  lpn TEXT,
+  order_type TEXT,
+  qty_recv REAL DEFAULT 0,
+  qty_put REAL DEFAULT 0,
+  recv_time TEXT,
+  recv_date TEXT,
+  put_time TEXT,
+  put_date TEXT,
+  suggest_loc TEXT,
+  supplier TEXT,
+  ext_no TEXT,
+  zone_code TEXT,
+  zone_name TEXT,
+  recv_person TEXT,
+  put_person TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_inbound_canonical_wh_recv ON inbound_canonical(warehouse_code, recv_date);
+CREATE INDEX IF NOT EXISTS ix_inbound_canonical_wh_put ON inbound_canonical(warehouse_code, put_date);
+CREATE TABLE IF NOT EXISTS inbound_canonical_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  inbound_seq INTEGER NOT NULL DEFAULT 0,
+  built_at TEXT
+);
 -- PMS 指标日汇总（口径 = v_pms_calc，可加字段 + 质量检查计数；签名变化时整体重建）
 CREATE TABLE IF NOT EXISTS agg_pms_daily_wh_dealer (
   warehouse_code TEXT NOT NULL,

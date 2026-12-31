@@ -383,7 +383,7 @@ def _run_refresh_inbound(conn, biz_date):
     conn.execute("DELETE FROM main.%s WHERE biz_date = ?" % INBOUND_HOURLY, (biz_date,))
 
     recv_from, recv_params = inbound_data.canonical_from(
-        codes, "l.recv_date = ?", [biz_date], table="main.inbound_lines"
+        codes, "l.recv_date = ?", [biz_date], table="main.inbound_lines", conn=conn
     )
     rows = conn.execute(
         "SELECT l.warehouse_code AS wh, COUNT(*) AS lines, "
@@ -414,6 +414,7 @@ def _run_refresh_inbound(conn, biz_date):
         "l.recv_date IN (SELECT DISTINCT recv_date FROM main.inbound_lines WHERE put_date = ?)",
         [biz_date],
         table="main.inbound_lines",
+        conn=conn,
     )
     rows = conn.execute(
         "SELECT l.warehouse_code AS wh, COUNT(*) AS lines, "
@@ -502,6 +503,12 @@ def _ensure_inbound(conn, biz_date):
     ).fetchone()
     sig = _inbound_price_sig(conn)
     if dirty is not None or state is None or str(state["price_sig"] or "") != sig:
+        # 规范行物化表先独立事务重建，避免和日/小时汇总刷新挤在同一个写事务里
+        try:
+            from backend.domain import inbound_data
+            inbound_data.ensure_canonical(conn)
+        except Exception:  # noqa: BLE001 - 物化失败时 refresh 内部回退窗口 SQL
+            pass
         refresh_inbound(conn, biz_date)
     return True
 

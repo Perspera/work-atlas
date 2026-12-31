@@ -66,25 +66,7 @@ def _day(value):
 # 读取辅助
 # ---------------------------------------------------------------------------
 def _load_parts(conn):
-    prices = {}
-    names = {}
-    try:
-        rows = conn.execute("SELECT sku, COALESCE(price, 0), part_name FROM part_master").fetchall()
-    except sqlite3.Error:
-        try:
-            rows = conn.execute("SELECT sku, COALESCE(price, 0) FROM part_master").fetchall()
-        except sqlite3.Error:
-            rows = []
-    for row in rows:
-        sku = str(row[0] or "").strip()
-        if not sku:
-            continue
-        try:
-            prices[sku] = float(row[1] or 0.0)
-        except (TypeError, ValueError):
-            prices[sku] = 0.0
-        names[sku] = str(row[2] or "") if len(row) > 2 else ""
-    return prices, names
+    return inbound_data.load_part_maps(conn)
 
 
 def _load_eta(conn, codes):
@@ -645,7 +627,9 @@ def _pending_overdue_rows(conn, codes, anchor, ref_now, thr):
     out = []
     if not codes:
         return out
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    from_sql, base_params = inbound_data.canonical_from(
+        codes, "l.recv_date <= ?", [anchor], conn=conn
+    )
     sql = (
         "SELECT l.warehouse_code, l.recv_date, l.recv_no, l.part_code, l.part_name, l.suggest_loc, "
         "l.qty_recv, l.qty_put, COALESCE(p.price, 0) AS price, l.ext_no, l.zone_code, l.zone_name "
@@ -712,23 +696,31 @@ def _daily_series(conn, codes, anchor):
     recv = {}
     put = {}
     if codes:
-        from_sql, base_params = inbound_data.canonical_from(codes)
+        recv_from, recv_params = inbound_data.canonical_from(
+            codes, "l.recv_date BETWEEN ? AND ?", [month_from, anchor], conn=conn
+        )
+        put_from, put_params = inbound_data.canonical_from(
+            codes,
+            "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date BETWEEN ? AND ?)",
+            [month_from, anchor],
+            conn=conn,
+        )
         try:
             for row in conn.execute(
                     "SELECT l.recv_date AS d, COUNT(*) AS lines, "
                     "COALESCE(SUM(COALESCE(l.qty_recv, 0)), 0) AS qty, "
                     "COALESCE(SUM(COALESCE(l.qty_recv, 0) * COALESCE(p.price, 0)), 0) AS amount "
                     "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-                    "WHERE l.recv_date BETWEEN ? AND ? GROUP BY l.recv_date" % from_sql,
-                    base_params + [month_from, anchor]):
+                    "WHERE l.recv_date BETWEEN ? AND ? GROUP BY l.recv_date" % recv_from,
+                    recv_params + [month_from, anchor]):
                 recv[str(row[0] or "")] = (int(row[1] or 0), float(row[2] or 0.0), float(row[3] or 0.0))
             for row in conn.execute(
                     "SELECT l.put_date AS d, COUNT(*) AS lines, "
                     "COALESCE(SUM(COALESCE(l.qty_put, 0)), 0) AS qty, "
                     "COALESCE(SUM(COALESCE(l.qty_put, 0) * COALESCE(p.price, 0)), 0) AS amount "
                     "FROM %s LEFT JOIN part_master p ON p.sku = TRIM(l.part_code) "
-                    "WHERE l.put_date BETWEEN ? AND ? GROUP BY l.put_date" % from_sql,
-                    base_params + [month_from, anchor]):
+                    "WHERE l.put_date BETWEEN ? AND ? GROUP BY l.put_date" % put_from,
+                    put_params + [month_from, anchor]):
                 put[str(row[0] or "")] = (int(row[1] or 0), float(row[2] or 0.0), float(row[3] or 0.0))
         except sqlite3.Error:
             pass
@@ -756,7 +748,9 @@ def _received_by_source(conn, codes, anchor):
     month_from = anchor[:8] + "01"
     if not codes:
         return []
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    from_sql, base_params = inbound_data.canonical_from(
+        codes, "l.recv_date BETWEEN ? AND ?", [month_from, anchor], conn=conn
+    )
     try:
         rows = conn.execute(
             "SELECT l.order_type, COALESCE(l.ext_no, '') AS ext_no, "

@@ -161,12 +161,13 @@ def _live_metrics(conn, codes, biz_date):
         return _round_metrics(total), by_wh
 
     recv_from, recv_params = inbound_data.canonical_from(
-        codes, "l.recv_date = ?", [biz_date]
+        codes, "l.recv_date = ?", [biz_date], conn=conn
     )
     put_from, put_params = inbound_data.canonical_from(
         codes,
         "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date = ?)",
         [biz_date],
+        conn=conn,
     )
     try:
         recv_rows = conn.execute(
@@ -264,12 +265,13 @@ def _month_metrics(conn, codes, date_from, date_to):
         if cached is not None:
             return cached
     recv_from, recv_params = inbound_data.canonical_from(
-        codes, "l.recv_date BETWEEN ? AND ?", [date_from, date_to]
+        codes, "l.recv_date BETWEEN ? AND ?", [date_from, date_to], conn=conn
     )
     put_from, put_params = inbound_data.canonical_from(
         codes,
         "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date BETWEEN ? AND ?)",
         [date_from, date_to],
+        conn=conn,
     )
     recv = conn.execute(
         "SELECT COUNT(*) AS lines, "
@@ -339,12 +341,13 @@ def _hourly(conn, codes, biz_date):
             )
         return [buckets[h] for h in range(24)]
     recv_from, recv_params = inbound_data.canonical_from(
-        codes, "l.recv_date = ?", [biz_date]
+        codes, "l.recv_date = ?", [biz_date], conn=conn
     )
     put_from, put_params = inbound_data.canonical_from(
         codes,
         "l.recv_date IN (SELECT DISTINCT recv_date FROM inbound_lines WHERE put_date = ?)",
         [biz_date],
+        conn=conn,
     )
     recv_rows = conn.execute(
         "SELECT substr(l.recv_time, 12, 2) AS hh, COUNT(*) AS lines, "
@@ -436,7 +439,9 @@ def _pending_snapshot(conn, codes, anchor):
         if cached is not None:
             cached["snapshot_at"] = db.now_str()
             return cached
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    from_sql, base_params = inbound_data.canonical_from(
+        codes, "l.recv_date <= ?", [anchor], conn=conn
+    )
     use_zone = {"zone_code", "zone_name"}.issubset(_inbound_columns(conn))
     if use_zone:
         rows = conn.execute(
@@ -573,7 +578,14 @@ def pending_rows(conn, user, zone=None, recv_date=None, limit=50, offset=0, anch
     }
     if not codes:
         return out
-    from_sql, base_params = inbound_data.canonical_from(codes)
+    filters = ["l.recv_date <= ?"]
+    filter_params = [anchor]
+    if recv_date:
+        filters.append("l.recv_date = ?")
+        filter_params.append(recv_date)
+    from_sql, base_params = inbound_data.canonical_from(
+        codes, " AND ".join(filters), filter_params, conn=conn
+    )
     where = "COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?"
     params = list(base_params) + [anchor]
     zone_key = str(zone or "").strip()

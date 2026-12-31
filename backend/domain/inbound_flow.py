@@ -93,18 +93,11 @@ def _in_clause(values):
 
 
 def _load_prices(conn):
-    prices = {}
     try:
-        for row in conn.execute("SELECT sku, price FROM part_master"):
-            sku = str(row[0] or "").strip()
-            if sku:
-                try:
-                    prices[sku] = float(row[1] or 0.0)
-                except (TypeError, ValueError):
-                    prices[sku] = 0.0
-    except sqlite3.Error:
-        pass
-    return prices
+        from backend.domain.inbound_data import load_part_maps
+        return load_part_maps(conn)[0]
+    except Exception:  # noqa: BLE001 - 极简测试库缺表时按空映射处理
+        return {}
 
 
 def _warehouse_names(conn):
