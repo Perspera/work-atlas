@@ -34,7 +34,8 @@ class DmSyncMixin:
         if self.headers.get("X-DM-Token") is not None:
             self._dm_machine_token_ok()
             return
-        self.require("action.scan")
+        # 后台会话查看 DM 批次/状态涉及全仓数据与令牌管理，仅总部管理员可用。
+        self._wh_require_admin()
 
     def _dm_ensure_conn(self):
         if self.conn is None:
@@ -320,11 +321,11 @@ class DmSyncMixin:
 
     # ------------------------------------------------------------ 管理接口（会话 + 权限）
     def api_dm_sync_token_get(self, _match, _query):
-        self.require("action.scan")
+        self._wh_require_admin()
         self.json_out(dm_token.status(self.conn))
 
     def api_dm_sync_token_rotate(self, _match, _query):
-        self.require("action.scan")
+        self._wh_require_admin()
         result = dm_token.rotate(self.conn)
         db.audit(self.conn, self.user, self.client_ip(), "dm_sync.token.rotate", "DM同步令牌",
                  "created_at=%s" % result.get("created_at"))

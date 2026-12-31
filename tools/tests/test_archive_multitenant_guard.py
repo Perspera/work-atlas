@@ -54,8 +54,8 @@ def main():
             (d, "W11", "2026-12-26 08:00:00"),
         )
         conn.execute(
-            "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?,?,?)",
-            (d, "W22", "2026-12-26 08:00:00"),
+            "INSERT INTO wave_registry(biz_date, wave_no, warehouse_code, created_at) VALUES(?,?,?,?)",
+            (d, "W22", "WMWHSE2", "2026-12-26 08:00:00"),
         )
         add_line(conn, "WMWHSE1", "W11", "G11", 100.0)
         add_line(conn, "WMWHSE1", "W11", "G11", 50.0)

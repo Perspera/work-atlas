@@ -73,7 +73,18 @@ PERMISSIONS = [
     # 字段与数据
     ("field.amount", "字段", "查看金额", "金额（元/万元）相关指标"),
     ("scope.all_warehouses", "字段", "查看全部仓库（总部）", "跨分公司查看并切换全部启用仓库"),
+    ("scope.plan.global", "字段", "分仓调拨计划全局", "跨分公司查看/编制全部分仓调拨计划（未配置仓库映射前仅显式授权账号可用）"),
 ]
+
+# 分仓调拨计划暂为总部/计划中心全局工具：普通分公司预设不默认授予。
+PLAN_PERMS = {
+    "page.plan",
+    "action.plan.upload",
+    "action.plan.run",
+    "action.plan.override",
+    "action.plan.params",
+    "action.plan.no_transfer",
+}
 
 PERM_CODES = [p[0] for p in PERMISSIONS]
 PERM_GROUP = {p[0]: p[1] for p in PERMISSIONS}
@@ -84,10 +95,14 @@ PRESETS = {
     "admin": set(PERM_CODES),
     "branch_admin": set(PERM_CODES) - {
         "scope.all_warehouses",
+        "scope.plan.global",
+        "action.scan",
         "action.settle.reopen",
-    },
+    } - PLAN_PERMS,
     "editor": set(PERM_CODES) - {
         "scope.all_warehouses",
+        "scope.plan.global",
+        "action.scan",
         "page.users",
         "page.audit",
         "action.users.manage",
@@ -99,12 +114,11 @@ PRESETS = {
         "action.alerts.manage",
         "action.screen.config",
         "action.labor.groups",
-    },
+    } - PLAN_PERMS,
     "viewer": {
         "page.overview",
         "page.volume",
         "page.metrics",
-        "page.plan",
         "page.labor",
         "page.alerts",
         "page.screen",
@@ -129,7 +143,9 @@ PRESETS = {
 }
 
 PRESET_DENY = {
-    "branch_admin": {"scope.all_warehouses"},
+    "branch_admin": {"scope.all_warehouses", "scope.plan.global"},
+    "editor": {"scope.plan.global"},
+    "viewer": {"scope.plan.global"},
 }
 
 ROLE_TITLES = {

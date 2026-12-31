@@ -363,6 +363,7 @@ class PlanMixin:
         return self.json_out({"ok": True, "count": count})
 
     def api_plan_run_export(self, match, query):
+        self.require("page.plan")
         self.require("action.export")
         run_id = _int(match.group(1))
         fmt = (_q(query, "fmt", "xlsx") or "xlsx").lower()
@@ -567,6 +568,7 @@ class PlanMixin:
         return self.json_out({"ok": True, **result})
 
     def api_plan_no_transfer_export(self, _match, _query):
+        self.require("page.plan")
         self.require("action.export")
         content, filename = export.no_transfer_export(self.conn)
         quoted = urllib.parse.quote(filename)

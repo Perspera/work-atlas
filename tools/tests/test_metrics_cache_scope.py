@@ -85,6 +85,22 @@ def main():
 
         # 最小库：meta 用于 db.get_version/bump_version；pms_* 由 ensure_schema 建。
         conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("CREATE TABLE group_members (group_id INTEGER, user_id INTEGER)")
+        conn.execute("CREATE TABLE group_permissions (group_id INTEGER, perm_code TEXT, effect TEXT)")
+        conn.execute("CREATE TABLE user_permissions (user_id INTEGER, perm_code TEXT, effect TEXT)")
+        conn.execute(
+            "INSERT INTO user_permissions(user_id, perm_code, effect) "
+            "VALUES(1, 'scope.all_warehouses', 'allow')"
+        )
+        conn.execute(
+            "CREATE TABLE wh_warehouse (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT, "
+            "name TEXT, schema_name TEXT, enabled INTEGER DEFAULT 1, priority INTEGER, "
+            "branch_id INTEGER, created_at TEXT, updated_at TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO wh_warehouse(code, name, schema_name, enabled, priority) "
+            "VALUES('WMWHSE1', '默认仓', 'wmwhse1', 1, 1)"
+        )
         pms_ingest.ensure_schema(conn)
         insert_line(conn, "L1", "D1", "经销商一", "P1", 10, 10)
         pms_ingest.set_meta(conn, "export_date", "2026-11-22")

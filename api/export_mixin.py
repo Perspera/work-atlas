@@ -4,6 +4,7 @@
 from backend.domain import battery
 from backend.archives import battery_archive
 from backend.core import db
+from backend.core import warehouses as wh
 from backend import exporting
 from backend import export_jobs
 import os
@@ -178,6 +179,7 @@ class ExportMixin:
             month_from=month_from,
             month_to=month_to,
             q=(query.get("q") or [""])[0].strip(),
+            include_history=True,
         )
         scope = "%s ~ %s" % (month_from or "最早", month_to or "最新")
         self._table_export("动力电池月度统计", "动力电池月度统计", header, rows,

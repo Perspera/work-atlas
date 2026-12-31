@@ -45,10 +45,11 @@ def main():
         db._local.conn = None
         conn = db.init_db()
         D = "2026-12-30"
-        for w in ("W1", "W2"):
+        for w, wh in (("W1", "WMWHSE1"), ("W2", "WMWHSE2")):
             conn.execute(
-                "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?, ?, ?)",
-                (D, w, db.now_str()),
+                "INSERT INTO wave_registry(biz_date, wave_no, warehouse_code, created_at) "
+                "VALUES(?, ?, ?, ?)",
+                (D, w, wh, db.now_str()),
             )
         # W1 三组：G1 两行（一行已拣已出，一行未作业）、G2 一行、无组号行不计入组
         _row(conn, D, "W1", "G1", "WMWHSE1", wms_no="S1", line_no="1",

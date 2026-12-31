@@ -5,12 +5,14 @@ from backend.domain import battery
 from backend.domain import rules
 from backend.archives import battery_archive
 from backend.core import db
+from backend.core import warehouses as wh
 import json
 import os
 import re
 import tempfile
 
 from api.runtime import HUB, ApiError
+from api.data_mixin import _resolve_target_warehouse
 
 
 class BatteryMixin:
@@ -50,7 +52,10 @@ class BatteryMixin:
     def api_battery_unconfirm(self, _match, _query):
         self.require("action.battery.manage")
         items = self._battery_items(self.read_json())
-        result = battery.unconfirm(self.conn, items)
+        result = battery.unconfirm(
+            self.conn, items,
+            warehouse_codes=wh.effective_warehouse_codes(self.conn, self.user),
+        )
         db.audit(self.conn, self.user, self.client_ip(), "battery.unconfirm", "",
                  json.dumps(result, ensure_ascii=False))
         HUB.broadcast(db.get_version(self.conn))
@@ -58,6 +63,8 @@ class BatteryMixin:
 
     def api_battery_parts_import(self, _match, _query):
         self.require("action.battery.manage")
+        if not wh.is_hq_user(self.conn, self.user["id"]):
+            raise ApiError(403, "仅总部管理员可导入动力电池备件编码")
         raw = self.read_body()
         if not raw:
             raise ApiError(400, "没有内容")
@@ -85,6 +92,7 @@ class BatteryMixin:
             month_from=(query.get("from") or [""])[0].strip(),
             month_to=(query.get("to") or [""])[0].strip(),
             q=(query.get("q") or [""])[0].strip(),
+            include_history=True,
         ))
 
     def api_battery_monthly_series(self, _match, query):
@@ -92,7 +100,9 @@ class BatteryMixin:
         code = (query.get("code") or [""])[0].strip()
         if not code:
             raise ApiError(400, "缺少编码")
-        self.json_out(battery.monthly_series(self.conn, code))
+        self.json_out(battery.monthly_series(
+            self.conn, code, include_history=True
+        ))
 
     def api_battery_history(self, _match, _query):
         self.require("page.battery")
@@ -103,12 +113,17 @@ class BatteryMixin:
         raw = self.read_body(limit=32 * 1024 * 1024)
         if not raw:
             raise ApiError(400, "没有内容")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(_query.get("warehouse_code") or [""])[0]
+        )
         suffix = ".xlsx" if raw[:4] == b"PK\x03\x04" else ".csv"
         tmp = tempfile.NamedTemporaryFile(prefix="battery_history_", suffix=suffix, delete=False)
         try:
             tmp.write(raw)
             tmp.close()
-            result = battery.import_history(self.conn, tmp.name, source_name="页面导入")
+            result = battery.import_history(
+                self.conn, tmp.name, source_name="页面导入", warehouse_code=target_wh
+            )
         except ValueError as exc:
             raise ApiError(400, str(exc))
         except Exception as exc:  # noqa: BLE001
@@ -119,7 +134,7 @@ class BatteryMixin:
             except OSError:
                 pass
         db.audit(self.conn, self.user, self.client_ip(), "battery.history.import", "",
-                 json.dumps(result, ensure_ascii=False))
+                 json.dumps({"warehouse_code": target_wh, **result}, ensure_ascii=False))
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True, **result})
 
@@ -139,12 +154,15 @@ class BatteryMixin:
         full = str(body.get("dealer_full") or "").strip()
         if not full:
             raise ApiError(400, "缺少经销商全称")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         try:
-            result = battery.save_dealer_map(self.conn, body)
+            result = battery.save_dealer_map(self.conn, body, warehouse_code=target_wh)
         except ValueError as exc:
             raise ApiError(400, str(exc))
         db.audit(self.conn, self.user, self.client_ip(), "battery.address.save", full,
-                 json.dumps(body, ensure_ascii=False))
+                 json.dumps({"warehouse_code": target_wh, **body}, ensure_ascii=False))
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True, **result})
 

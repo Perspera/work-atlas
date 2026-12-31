@@ -466,15 +466,34 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
         self.require_login()
 
+        # 默认口令/临时口令必须先改密，避免公网暴露时长期使用弱口令。
+        # 先于仓库头校验：新账号首次登录时浏览器可能残留上一个账号的
+        # X-Warehouse-Code（且未绑定分公司时可见仓为空），若先校验仓库头，
+        # 唯一允许的改密/登出接口也会被 403 卡死。
+        must_change_pwd = bool(self.user["pwd_is_default"] or self.user["must_change_pwd"])
+        if must_change_pwd and path not in ("/api/logout", "/api/change-password"):
+            raise ApiError(428, "请先修改初始密码")
+
+        # 分仓调拨计划尚未建立与 16 仓/分公司的归属映射：仅总部或显式授予
+        # scope.plan.global 的计划账号可访问，避免分公司账号看到别家计划数据。
+        if path.startswith("/api/plan/"):
+            if not (
+                warehouses.is_hq_user(self.conn, self.user["id"])
+                or "scope.plan.global" in self.perms
+            ):
+                raise ApiError(403, "分仓调拨计划仅总部/已授权的计划账号可用")
+
         # 按仓库切换：前端在请求头带上当前选择的仓库编码（X-Warehouse-Code）。
         # 只能缩小到当前账号本来就有权限的启用仓；空/缺省=不切换（保持原有范围）。
-        selected_wh = str(self.headers.get("X-Warehouse-Code") or "").strip()
-        if selected_wh:
-            allowed = warehouses.effective_warehouse_codes(self.conn, self.user)
-            if selected_wh not in allowed:
-                raise ApiError(403, "无权访问所选仓库：%s" % selected_wh)
-            self.user = dict(self.user)
-            self.user["selected_warehouse"] = selected_wh
+        # 改密/登出不读写业务数据，忽略该头，避免旧账号残留的仓库选择阻断认证流程。
+        if path not in ("/api/logout", "/api/change-password"):
+            selected_wh = str(self.headers.get("X-Warehouse-Code") or "").strip()
+            if selected_wh:
+                allowed = warehouses.effective_warehouse_codes(self.conn, self.user)
+                if selected_wh not in allowed:
+                    raise ApiError(403, "无权访问所选仓库：%s" % selected_wh)
+                self.user = dict(self.user)
+                self.user["selected_warehouse"] = selected_wh
 
         # M3 统一仓库范围：在每个已登录的 API 请求连接上安装 TEMP VIEW，
         # 让 ShipLines / 入库行以及依赖它们的规则、组件、导出自动经过同一范围入口。
@@ -488,11 +507,6 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
         except Exception as exc:
             log_line("安装仓库范围视图失败：%s" % exc)
             raise ApiError(500, "仓库数据范围加载失败")
-
-        # 默认口令/临时口令必须先改密，避免公网暴露时长期使用弱口令
-        if self.user["pwd_is_default"] or self.user["must_change_pwd"]:
-            if path not in ("/api/logout", "/api/change-password"):
-                raise ApiError(428, "请先修改初始密码")
 
         if method in MUTATING and self.headers.get("X-Dashboard-Client") != "1":
             raise ApiError(403, "缺少客户端标识，拒绝写操作")
@@ -869,7 +883,8 @@ def warmup_caches_once(db_path=None):
         try:
             from backend.domain import widgets as widgets_domain
             row = conn.execute(
-                "SELECT layout_json FROM dashboards WHERE page_key='overview' AND owner_user_id IS NULL"
+                "SELECT layout_json FROM dashboards WHERE page_key='overview' AND owner_user_id IS NULL "
+                "AND warehouse_code='WMWHSE1'"
             ).fetchone()
             if row and row["layout_json"]:
                 layout = json.loads(row["layout_json"])

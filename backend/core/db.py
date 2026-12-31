@@ -157,25 +157,30 @@ CREATE TABLE IF NOT EXISTS wave_registry (
   created_by INTEGER,
   created_at TEXT,
   updated_by INTEGER,
-  updated_at TEXT
+  updated_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_wave ON wave_registry(biz_date, wave_no);
 
 -- 候选波次备注（尚未登记时先记下来，登记时带入 wave_registry.note）
 CREATE TABLE IF NOT EXISTS wave_candidate_notes (
-  wave_no TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  wave_no TEXT NOT NULL,
   note TEXT,
   updated_by INTEGER,
-  updated_at TEXT
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, wave_no)
 );
 
--- 经销商主数据（可在线维护）
+-- 经销商主数据（按仓库隔离维护）
 CREATE TABLE IF NOT EXISTS dealer_map (
-  full_name TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  full_name TEXT NOT NULL,
   short_name TEXT,
   region TEXT,
   route TEXT,
-  updated_at TEXT
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, full_name)
 );
 
 -- 动力电池登记：订单组 + 备件编码的确认状态（业务数值实时从 ship_lines 取）
@@ -201,9 +206,10 @@ CREATE TABLE IF NOT EXISTS battery_parts (
   updated_at TEXT
 );
 
--- 动力电池经销商地址映射（来自 dealers.xlsx 的「动力电池」sheet）
+-- 动力电池经销商地址映射（按仓库隔离，来自 dealers.xlsx 的「动力电池」sheet）
 CREATE TABLE IF NOT EXISTS battery_dealer_map (
-  dealer_full TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  dealer_full TEXT NOT NULL,
   dealer_short TEXT,
   zone TEXT,
   doc_type TEXT,
@@ -212,10 +218,12 @@ CREATE TABLE IF NOT EXISTS battery_dealer_map (
   carrier TEXT,
   dest_city TEXT,
   address TEXT,
-  updated_at TEXT
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, dealer_full)
 );
--- 动力电池历史登记表（月度统计用；与实时 ship_lines 按「单号+编码」去重，实时优先）
+-- 动力电池历史登记表（按仓库隔离；与实时 ship_lines 按「单号+编码」去重，实时优先）
 CREATE TABLE IF NOT EXISTS battery_sales_history (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   order_no TEXT NOT NULL,
   part_code TEXT NOT NULL,
   reg_date TEXT,
@@ -233,7 +241,7 @@ CREATE TABLE IF NOT EXISTS battery_sales_history (
   address TEXT,
   source_file TEXT,
   imported_at TEXT,
-  PRIMARY KEY(order_no, part_code)
+  PRIMARY KEY(warehouse_code, order_no, part_code)
 );
 CREATE INDEX IF NOT EXISTS ix_battery_history_month ON battery_sales_history(reg_date);
 CREATE INDEX IF NOT EXISTS ix_battery_conf_date ON battery_confirmations(order_date);
@@ -361,7 +369,7 @@ CREATE TABLE IF NOT EXISTS login_attempts (
   ok INTEGER
 );
 
--- 看板布局
+-- 看板布局（按仓库隔离）
 CREATE TABLE IF NOT EXISTS dashboards (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
@@ -370,7 +378,8 @@ CREATE TABLE IF NOT EXISTS dashboards (
   is_default INTEGER DEFAULT 0,
   layout_json TEXT,
   version INTEGER DEFAULT 1,
-  updated_at TEXT
+  updated_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1'
 );
 
 -- 订单组级覆盖（按业务日生效，不动源数据）
@@ -378,6 +387,7 @@ CREATE TABLE IF NOT EXISTS order_overrides (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   biz_date TEXT NOT NULL,
   group_no TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   route_override TEXT,
   region_override TEXT,
   assign_override TEXT,
@@ -388,7 +398,7 @@ CREATE TABLE IF NOT EXISTS order_overrides (
   include_flag INTEGER NOT NULL DEFAULT 1,   -- 1=计入本波次，0=已移出
   updated_by INTEGER,
   updated_at TEXT,
-  UNIQUE(biz_date, group_no)
+  UNIQUE(biz_date, warehouse_code, group_no)
 );
 
 -- 每日订单组存档快照（与 daily_snapshot 的聚合指标区分开）
@@ -416,27 +426,32 @@ CREATE TABLE IF NOT EXISTS daily_archive (
 );
 CREATE INDEX IF NOT EXISTS ix_archive_date ON daily_archive(biz_date, seq);
 
--- 线路预警设置：每条线路一个固定截止时间（HH:MM）
+-- 线路预警设置（按仓库隔离）：每条线路一个固定截止时间（HH:MM）
 CREATE TABLE IF NOT EXISTS route_settings (
-  route TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  route TEXT NOT NULL,
   deadline TEXT,
   enabled INTEGER NOT NULL DEFAULT 1,
-  updated_at TEXT
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, route)
 );
 
--- 线路负责人（一个线路可多个账号）
+-- 线路负责人（按仓库隔离，一个线路可多个账号）
 CREATE TABLE IF NOT EXISTS route_owners (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   route TEXT NOT NULL,
   user_id INTEGER NOT NULL,
-  PRIMARY KEY (route, user_id)
+  PRIMARY KEY(warehouse_code, route, user_id)
 );
 
--- 预警时间模板：一套模板 = 若干条「线路 → 提前分钟」设置（route='' 为兜底）
+-- 预警时间模板（按仓库隔离）：一套模板 = 若干条「线路 → 提前分钟」设置（route='' 为兜底）
 CREATE TABLE IF NOT EXISTS alert_templates (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL UNIQUE,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  name TEXT NOT NULL,
   is_default INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT
+  updated_at TEXT,
+  UNIQUE(warehouse_code, name)
 );
 
 CREATE TABLE IF NOT EXISTS alert_template_lines (
@@ -447,19 +462,21 @@ CREATE TABLE IF NOT EXISTS alert_template_lines (
   PRIMARY KEY (template_id, route)
 );
 
--- 仓库每日下班时间与选用的预警模板（下班时间每天可变）
+-- 仓库每日下班时间与选用的预警模板（按仓库隔离；下班时间每天可变）
 CREATE TABLE IF NOT EXISTS warehouse_shifts (
   biz_date TEXT NOT NULL,
   warehouse TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   off_time TEXT,
   template_id INTEGER,
   updated_at TEXT,
-  PRIMARY KEY (biz_date, warehouse)
+  PRIMARY KEY (biz_date, warehouse, warehouse_code)
 );
 
--- 站内通知 / 预警消息
+-- 站内通知 / 预警消息（按仓库隔离）
 CREATE TABLE IF NOT EXISTS notifications (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
   user_id INTEGER,
   kind TEXT DEFAULT 'route_overdue',   -- route_due_soon | route_overdue
   level TEXT,                          -- info | warn | danger
@@ -473,7 +490,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 CREATE INDEX IF NOT EXISTS ix_notifications_user ON notifications(user_id, read_at, id DESC);
 
--- 人工校正工时（按人 × 工种 × 天 覆盖自动计算的有效小时）
+-- 人工校正工时（按仓库 × 人 × 工种 × 天 覆盖自动计算的有效小时）
 CREATE TABLE IF NOT EXISTS labor_adjust (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   biz_date TEXT NOT NULL,
@@ -483,7 +500,8 @@ CREATE TABLE IF NOT EXISTS labor_adjust (
   note TEXT,
   updated_by INTEGER,
   updated_at TEXT,
-  UNIQUE(biz_date, person, role)
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  UNIQUE(biz_date, person, role, warehouse_code)
 );
 
 -- 人工作业量每日归档（按作业日期 × 人 × 工种）
@@ -508,27 +526,30 @@ CREATE TABLE IF NOT EXISTS labor_archive (
 );
 CREATE INDEX IF NOT EXISTS ix_labor_archive_date ON labor_archive(biz_date, role, rows DESC);
 
--- 全局休息时段（用于人效工时扣除）
+-- 按仓库休息时段（用于人效工时扣除）
 CREATE TABLE IF NOT EXISTS work_breaks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   start_time TEXT NOT NULL,          -- HH:MM
   end_time TEXT NOT NULL,            -- HH:MM
   enabled INTEGER NOT NULL DEFAULT 1,
   note TEXT,
-  updated_at TEXT
+  updated_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1'
 );
 
--- 人工作业量人员分组：一人只能归一个组（pick=拣货组 / check=复核组 / receive=收货组 / flexible=机动组）
+-- 人工作业量人员分组（按仓库隔离）：一人只能归一个组
 CREATE TABLE IF NOT EXISTS labor_group_members (
-  person TEXT PRIMARY KEY,           -- 与 ship_lines / inbound_lines 的作业人一致
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  person TEXT NOT NULL,              -- 与 ship_lines / inbound_lines 的作业人一致
   group_key TEXT NOT NULL,           -- pick | check | receive | flexible
   note TEXT,
   created_by INTEGER,
-  created_at TEXT
+  created_at TEXT,
+  PRIMARY KEY(warehouse_code, person)
 );
 CREATE INDEX IF NOT EXISTS ix_labor_group_members_group ON labor_group_members(group_key);
 
--- 人工作业量备注：按 日期 × 人 一格，只做手工说明，不参与计算
+-- 人工作业量备注（按仓库隔离）：按 日期 × 人 一格，只做手工说明，不参与计算
 CREATE TABLE IF NOT EXISTS labor_remarks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   biz_date TEXT NOT NULL,
@@ -536,7 +557,8 @@ CREATE TABLE IF NOT EXISTS labor_remarks (
   note TEXT,
   updated_by INTEGER,
   updated_at TEXT,
-  UNIQUE(biz_date, person)
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  UNIQUE(biz_date, person, warehouse_code)
 );
 
 -- 入库收货/上架跟踪：一行 = 收货单的一个备件行（同一行同时带收货与上架两段）
@@ -593,11 +615,13 @@ CREATE TABLE IF NOT EXISTS part_master (
   updated_at TEXT
 );
 
--- 库区显示名：只影响展示，不参与分组/筛选口径
+-- 库区显示名：按仓库隔离，只影响展示，不参与分组/筛选口径
 CREATE TABLE IF NOT EXISTS zone_names (
-  zone TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  zone TEXT NOT NULL,
   display_name TEXT NOT NULL,
-  updated_at TEXT
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, zone)
 );
 
 -- 扫描文件归档：每个源文件路径只保留最新一版（原文件副本 + 行数据快照）
@@ -1107,7 +1131,8 @@ BEGIN
                     AND d.biz_date = COALESCE(NULLIF(NEW.biz_date,''), SUBSTR(COALESCE(NEW.order_date,''),1,10)));
   INSERT INTO agg_dirty(table_name, biz_date)
   SELECT 'ship_kpi', wr.biz_date FROM wave_registry wr
-  WHERE wr.wave_no = NEW.wave_no AND wr.deleted_at IS NULL AND wr.biz_date <> ''
+  WHERE wr.wave_no = NEW.wave_no AND wr.warehouse_code = NEW.warehouse_code
+    AND wr.deleted_at IS NULL AND wr.biz_date <> ''
     AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = wr.biz_date);
 END;
 CREATE TRIGGER trg_agg_ship_upd AFTER UPDATE ON ship_lines
@@ -1125,6 +1150,7 @@ BEGIN
   INSERT INTO agg_dirty(table_name, biz_date)
   SELECT 'ship_kpi', wr.biz_date FROM wave_registry wr
   WHERE (wr.wave_no = OLD.wave_no OR wr.wave_no = NEW.wave_no)
+    AND (wr.warehouse_code = OLD.warehouse_code OR wr.warehouse_code = NEW.warehouse_code)
     AND wr.deleted_at IS NULL AND wr.biz_date <> ''
     AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = wr.biz_date);
 END;
@@ -1137,7 +1163,8 @@ BEGIN
                     AND d.biz_date = COALESCE(NULLIF(OLD.biz_date,''), SUBSTR(COALESCE(OLD.order_date,''),1,10)));
   INSERT INTO agg_dirty(table_name, biz_date)
   SELECT 'ship_kpi', wr.biz_date FROM wave_registry wr
-  WHERE wr.wave_no = OLD.wave_no AND wr.deleted_at IS NULL AND wr.biz_date <> ''
+  WHERE wr.wave_no = OLD.wave_no AND wr.warehouse_code = OLD.warehouse_code
+    AND wr.deleted_at IS NULL AND wr.biz_date <> ''
     AND NOT EXISTS (SELECT 1 FROM agg_dirty d WHERE d.table_name='ship_kpi' AND d.biz_date = wr.biz_date);
 END;
 CREATE TRIGGER trg_agg_wave_ins AFTER INSERT ON wave_registry
@@ -1232,24 +1259,26 @@ INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '5');
 # 避免 9 万行明细逐行重算视图（线上实测 59 秒 -> 76 毫秒）。
 DEALER_LOOKUP_DDL = """
 CREATE TABLE IF NOT EXISTS dealer_lookup (
-  key        TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  key        TEXT NOT NULL,
   short_name TEXT,
   region     TEXT,
-  route      TEXT
+  route      TEXT,
+  PRIMARY KEY(warehouse_code, key)
 );
 """
 
 DEALER_LOOKUP_REFRESH = """
 DELETE FROM dealer_lookup;
-INSERT INTO dealer_lookup(key, short_name, region, route)
-SELECT key, short_name, region, route FROM (
-  SELECT key, short_name, region, route,
-         ROW_NUMBER() OVER (PARTITION BY key ORDER BY prio, full_name) AS rn
+INSERT INTO dealer_lookup(warehouse_code, key, short_name, region, route)
+SELECT warehouse_code, key, short_name, region, route FROM (
+  SELECT warehouse_code, key, short_name, region, route,
+         ROW_NUMBER() OVER (PARTITION BY warehouse_code, key ORDER BY prio, full_name) AS rn
   FROM (
-    SELECT full_name AS key, short_name, region, route, 0 AS prio, full_name
+    SELECT warehouse_code, full_name AS key, short_name, region, route, 0 AS prio, full_name
       FROM dealer_map WHERE full_name IS NOT NULL AND full_name <> ''
     UNION ALL
-    SELECT short_name AS key, short_name, region, route, 1 AS prio, full_name
+    SELECT warehouse_code, short_name AS key, short_name, region, route, 1 AS prio, full_name
       FROM dealer_map WHERE short_name IS NOT NULL AND short_name <> ''
   )
 ) WHERE rn = 1;
@@ -1620,7 +1649,8 @@ def refresh_dealer_lookup(conn):
     try:
         old_rows = [
             tuple(r) for r in conn.execute(
-                "SELECT key, short_name, region, route FROM main.dealer_lookup ORDER BY key"
+                "SELECT warehouse_code, key, short_name, region, route FROM main.dealer_lookup "
+                "ORDER BY warehouse_code, key"
             ).fetchall()
         ]
     except sqlite3.Error:
@@ -1629,7 +1659,8 @@ def refresh_dealer_lookup(conn):
     try:
         new_rows = [
             tuple(r) for r in conn.execute(
-                "SELECT key, short_name, region, route FROM main.dealer_lookup ORDER BY key"
+                "SELECT warehouse_code, key, short_name, region, route FROM main.dealer_lookup "
+                "ORDER BY warehouse_code, key"
             ).fetchall()
         ]
     except sqlite3.Error:
@@ -1857,6 +1888,9 @@ def _migrate(conn):
             """
         )
 
+    # 人效配置按仓库隔离（旧数据统一归属 WMWHSE1）。
+    _migrate_labor_config_scope(conn)
+
     # 权限点与导航对齐（v19）：移除已下线的作业进度/趋势，出库归档独立授权。
     try:
         if get_meta(conn, "perm_nav_v2") != "1":
@@ -1929,14 +1963,393 @@ def _migrate(conn):
     except sqlite3.Error:
         pass
 
+    # 经销商映射 / 库区名称 / 查找表按仓库拆分（旧数据统一归属 WMWHSE1）。
+    _migrate_config_scope(conn)
+    # 预警配置（线路设置/负责人/模板/排班/通知）按仓库拆分（旧数据 WMWHSE1）。
+    _migrate_alert_config_scope(conn)
+    # 看板布局按仓库拆分（旧数据 WMWHSE1）。
+    _migrate_dashboard_scope(conn)
+    # 波次登记 / 候选备注 / 订单组覆盖补仓库维度（旧数据统一归属 WMWHSE1）。
+    _migrate_wave_scope(conn)
     # M2 统一账本迁移（仓库维度 / 更新权 / 事实键 / 索引与触发器）。
     # 放在 _migrate 末尾，保证沿用旧测试脚手架（executescript(SCHEMA); _migrate）的库
     # 也具备完整的新唯一键，而不是只有 _migrate_ledger 单独调用时才升级。
     _migrate_ledger(conn)
+    # 分仓调拨计划全局权限：一次性给存量计划使用者/总部账号补授，后续新账号需显式授权。
+    try:
+        if get_meta(conn, "plan_global_scope_v1") != "1":
+            conn.execute(
+                "INSERT OR IGNORE INTO user_permissions(user_id, perm_code, effect) "
+                "SELECT DISTINCT user_id, 'scope.plan.global', 'allow' FROM user_permissions "
+                "WHERE perm_code IN ('page.plan', 'scope.all_warehouses', 'action.users.manage') "
+                "AND effect='allow'"
+            )
+            set_meta(conn, "plan_global_scope_v1", "1")
+    except sqlite3.Error:
+        pass
     # M3 收尾：旧归档表补仓库维度，旧数据统一归属 WMWHSE1。
     _migrate_archive_scope(conn)
     # DM 批次日窗口时区：保留创建当时生效的 ±HH:MM，历史批次只回填空值。
     _migrate_dm_window_offsets(conn)
+
+
+def _rebuild_table(conn, table, ddl, indexes=None):
+    """按新 DDL 重建表并原样复制同名列，缺失列走新表默认值（幂等迁移用）。"""
+    tmp = table + "__wh_new"
+    with transaction(conn):
+        conn.execute("DROP TABLE IF EXISTS %s" % tmp)
+        conn.execute(ddl.format(tmp=tmp))
+        old_cols = _table_columns(conn, table)
+        new_cols = _table_columns(conn, tmp)
+        copy_cols = [c for c in old_cols if c in new_cols]
+        cols_sql = ", ".join(copy_cols)
+        conn.execute(
+            "INSERT INTO %s (%s) SELECT %s FROM %s" % (tmp, cols_sql, cols_sql, table)
+        )
+        conn.execute("DROP TABLE %s" % table)
+        conn.execute("ALTER TABLE %s RENAME TO %s" % (tmp, table))
+        for index_sql in indexes or []:
+            conn.execute(index_sql)
+
+
+def _migrate_dashboard_scope(conn):
+    """看板布局按仓库隔离（旧数据统一归属 WMWHSE1）。"""
+    _ensure_column(conn, "dashboards", "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    conn.execute(
+        "UPDATE dashboards SET warehouse_code='WMWHSE1' "
+        "WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_dashboards_wh_page "
+        "ON dashboards(warehouse_code, page_key, owner_user_id)"
+    )
+
+
+def _migrate_alert_config_scope(conn):
+    """预警配置按仓库隔离（旧数据统一归属 WMWHSE1）。"""
+    _ensure_column(conn, "notifications", "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    conn.execute(
+        "UPDATE notifications SET warehouse_code='WMWHSE1' "
+        "WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''"
+    )
+    specs = [
+        (
+            "route_settings",
+            """CREATE TABLE {tmp} (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  route TEXT NOT NULL,
+  deadline TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, route)
+)""",
+            [],
+        ),
+        (
+            "route_owners",
+            """CREATE TABLE {tmp} (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  route TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  PRIMARY KEY(warehouse_code, route, user_id)
+)""",
+            [],
+        ),
+        (
+            "alert_templates",
+            """CREATE TABLE {tmp} (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  name TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT,
+  UNIQUE(warehouse_code, name)
+)""",
+            [],
+        ),
+        (
+            "warehouse_shifts",
+            """CREATE TABLE {tmp} (
+  biz_date TEXT NOT NULL,
+  warehouse TEXT NOT NULL,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  off_time TEXT,
+  template_id INTEGER,
+  updated_at TEXT,
+  PRIMARY KEY (biz_date, warehouse, warehouse_code)
+)""",
+            [],
+        ),
+    ]
+    for table, ddl, indexes in specs:
+        cols = _table_columns(conn, table)
+        if cols and "warehouse_code" not in cols:
+            _rebuild_table(conn, table, ddl, indexes)
+
+
+def _migrate_labor_config_scope(conn):
+    """人效配置按仓库隔离：休息时段/名单/校正/备注补 warehouse_code（旧数据 WMWHSE1）。"""
+    _ensure_column(conn, "work_breaks", "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    conn.execute(
+        "UPDATE work_breaks SET warehouse_code='WMWHSE1' "
+        "WHERE warehouse_code IS NULL OR TRIM(warehouse_code)=''"
+    )
+    specs = [
+        (
+            "labor_group_members",
+            """CREATE TABLE {tmp} (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  person TEXT NOT NULL,
+  group_key TEXT NOT NULL,
+  note TEXT,
+  created_by INTEGER,
+  created_at TEXT,
+  PRIMARY KEY(warehouse_code, person)
+)""",
+            [
+                "CREATE INDEX IF NOT EXISTS ix_labor_group_members_group "
+                "ON labor_group_members(group_key)",
+            ],
+        ),
+        (
+            "labor_adjust",
+            """CREATE TABLE {tmp} (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  biz_date TEXT NOT NULL,
+  person TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'all',
+  hours REAL,
+  note TEXT,
+  updated_by INTEGER,
+  updated_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  UNIQUE(biz_date, person, role, warehouse_code)
+)""",
+            [],
+        ),
+        (
+            "labor_remarks",
+            """CREATE TABLE {tmp} (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  biz_date TEXT NOT NULL,
+  person TEXT NOT NULL,
+  note TEXT,
+  updated_by INTEGER,
+  updated_at TEXT,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  UNIQUE(biz_date, person, warehouse_code)
+)""",
+            [],
+        ),
+    ]
+    for table, ddl, indexes in specs:
+        cols = _table_columns(conn, table)
+        if cols and "warehouse_code" not in cols:
+            _rebuild_table(conn, table, ddl, indexes)
+    legacy = get_meta(conn, "labor_gap_minutes")
+    if legacy is not None and get_meta(conn, "labor_gap_minutes:WMWHSE1") is None:
+        set_meta(conn, "labor_gap_minutes:WMWHSE1", legacy)
+
+
+def _migrate_config_scope(conn):
+    """经销商映射 / 库区显示名 / 经销商查找表按仓库拆分（旧数据归属 WMWHSE1）。"""
+    cols = _table_columns(conn, "dealer_map")
+    if cols and "warehouse_code" not in cols:
+        with transaction(conn):
+            conn.execute("ALTER TABLE dealer_map RENAME TO dealer_map_old")
+            conn.execute(
+                "CREATE TABLE dealer_map ("
+                " warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',"
+                " full_name TEXT NOT NULL,"
+                " short_name TEXT,"
+                " region TEXT,"
+                " route TEXT,"
+                " updated_at TEXT,"
+                " PRIMARY KEY(warehouse_code, full_name))"
+            )
+            conn.execute(
+                "INSERT INTO dealer_map(warehouse_code, full_name, short_name, region, route, updated_at) "
+                "SELECT 'WMWHSE1', full_name, short_name, region, route, updated_at FROM dealer_map_old"
+            )
+            conn.execute("DROP TABLE dealer_map_old")
+
+    cols = _table_columns(conn, "zone_names")
+    if cols and "warehouse_code" not in cols:
+        with transaction(conn):
+            conn.execute("ALTER TABLE zone_names RENAME TO zone_names_old")
+            conn.execute(
+                "CREATE TABLE zone_names ("
+                " warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',"
+                " zone TEXT NOT NULL,"
+                " display_name TEXT NOT NULL,"
+                " updated_at TEXT,"
+                " PRIMARY KEY(warehouse_code, zone))"
+            )
+            conn.execute(
+                "INSERT INTO zone_names(warehouse_code, zone, display_name, updated_at) "
+                "SELECT 'WMWHSE1', zone, display_name, updated_at FROM zone_names_old"
+            )
+            conn.execute("DROP TABLE zone_names_old")
+
+    row = conn.execute(
+        "SELECT type FROM sqlite_master WHERE type='table' AND name='dealer_lookup'"
+    ).fetchone()
+    if row:
+        cols = _table_columns(conn, "dealer_lookup")
+        if "warehouse_code" not in cols:
+            conn.execute("DROP TABLE dealer_lookup")
+            conn.executescript(DEALER_LOOKUP_DDL)
+            refresh_dealer_lookup(conn)
+
+    # 动力电池地址映射 / 历史登记表升级为带仓库维度的复合主键。
+    specs = [
+        (
+            "battery_dealer_map",
+            """CREATE TABLE {tmp} (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  dealer_full TEXT NOT NULL,
+  dealer_short TEXT,
+  zone TEXT,
+  doc_type TEXT,
+  freight_free TEXT,
+  region TEXT,
+  carrier TEXT,
+  dest_city TEXT,
+  address TEXT,
+  updated_at TEXT,
+  PRIMARY KEY(warehouse_code, dealer_full)
+)""",
+            [],
+        ),
+        (
+            "battery_sales_history",
+            """CREATE TABLE {tmp} (
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  order_no TEXT NOT NULL,
+  part_code TEXT NOT NULL,
+  reg_date TEXT,
+  year_label TEXT,
+  dealer_full TEXT,
+  part_name TEXT,
+  lines INTEGER DEFAULT 0,
+  amount REAL DEFAULT 0,
+  zone TEXT,
+  doc_type TEXT,
+  freight_free TEXT,
+  region TEXT,
+  carrier TEXT,
+  dest_city TEXT,
+  address TEXT,
+  source_file TEXT,
+  imported_at TEXT,
+  PRIMARY KEY(warehouse_code, order_no, part_code)
+)""",
+            [
+                "CREATE INDEX IF NOT EXISTS ix_battery_history_month "
+                "ON battery_sales_history(reg_date)",
+            ],
+        ),
+    ]
+    for table, ddl, indexes in specs:
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone():
+            continue
+        if "warehouse_code" in _pk_columns(conn, table):
+            continue
+        tmp = table + "__wh_new"
+        with transaction(conn):
+            conn.execute("DROP TABLE IF EXISTS %s" % tmp)
+            conn.execute(ddl.format(tmp=tmp))
+            old_cols = _table_columns(conn, table)
+            new_cols = _table_columns(conn, tmp)
+            copy_cols = [c for c in old_cols if c in new_cols]
+            cols_sql = ", ".join(copy_cols)
+            conn.execute(
+                "INSERT INTO %s (%s) SELECT %s FROM %s" % (tmp, cols_sql, cols_sql, table)
+            )
+            conn.execute("DROP TABLE %s" % table)
+            conn.execute("ALTER TABLE %s RENAME TO %s" % (tmp, table))
+            for index_sql in indexes:
+                conn.execute(index_sql)
+
+
+def _migrate_wave_scope(conn):
+    """波次登记、候选备注、订单组覆盖补仓库维度（旧数据归属 WMWHSE1）。"""
+    _ensure_column(conn, "wave_registry", "warehouse_code", "TEXT NOT NULL DEFAULT 'WMWHSE1'")
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='ux_wave'"
+    ).fetchone()
+    old_sql = str(row["sql"] or "") if row else ""
+    if row and "warehouse_code" not in old_sql:
+        conn.execute("DROP INDEX IF EXISTS ux_wave")
+        conn.execute(
+            "CREATE UNIQUE INDEX ux_wave ON wave_registry(biz_date, warehouse_code, wave_no)"
+        )
+    elif not row:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_wave "
+            "ON wave_registry(biz_date, warehouse_code, wave_no)"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS ix_wave_reg_wh_date_active "
+        "ON wave_registry(warehouse_code, biz_date, deleted_at, wave_no)"
+    )
+
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(wave_candidate_notes)")}
+    if cols and "warehouse_code" not in cols:
+        conn.executescript(
+            """
+            ALTER TABLE wave_candidate_notes RENAME TO wave_candidate_notes_old;
+            CREATE TABLE wave_candidate_notes (
+              warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+              wave_no TEXT NOT NULL,
+              note TEXT,
+              updated_by INTEGER,
+              updated_at TEXT,
+              PRIMARY KEY(warehouse_code, wave_no)
+            );
+            INSERT INTO wave_candidate_notes(warehouse_code, wave_no, note, updated_by, updated_at)
+              SELECT 'WMWHSE1', wave_no, note, updated_by, updated_at
+              FROM wave_candidate_notes_old;
+            DROP TABLE wave_candidate_notes_old;
+            """
+        )
+
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(order_overrides)")}
+    if cols and "warehouse_code" not in cols:
+        conn.executescript(
+            """
+            ALTER TABLE order_overrides RENAME TO order_overrides_old;
+            CREATE TABLE order_overrides (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              biz_date TEXT NOT NULL,
+              group_no TEXT NOT NULL,
+              warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+              route_override TEXT,
+              region_override TEXT,
+              assign_override TEXT,
+              dealer_override TEXT,
+              lines_override INTEGER,
+              amount_override REAL,
+              note TEXT,
+              include_flag INTEGER NOT NULL DEFAULT 1,
+              updated_by INTEGER,
+              updated_at TEXT,
+              UNIQUE(biz_date, warehouse_code, group_no)
+            );
+            INSERT INTO order_overrides(id, biz_date, group_no, warehouse_code, route_override,
+              region_override, assign_override, dealer_override, lines_override, amount_override,
+              note, include_flag, updated_by, updated_at)
+              SELECT id, biz_date, group_no, 'WMWHSE1', route_override,
+                region_override, assign_override, dealer_override, lines_override, amount_override,
+                note, include_flag, updated_by, updated_at
+              FROM order_overrides_old;
+            DROP TABLE order_overrides_old;
+            """
+        )
+        # 重建表会连带删除 agg 触发器，重放 SCHEMA 幂等补回。
+        conn.executescript(SCHEMA)
 
 
 def _migrate_dm_window_offsets(conn):

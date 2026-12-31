@@ -66,27 +66,29 @@ WITH cand AS (
   GROUP BY s.order_date, s.group_no, s.part_code, %s
 ),
 dealer_keys AS (
-  SELECT c.dealer_full AS dealer_full,
+  SELECT c.dealer_full AS dealer_full, c.warehouse_code AS warehouse_code,
          MAX(dm.short_name) AS short_name
   FROM cand c
-  LEFT JOIN dealer_map dm ON dm.full_name = c.dealer_full
-  GROUP BY c.dealer_full
+  LEFT JOIN dealer_map dm
+         ON dm.full_name = c.dealer_full AND dm.warehouse_code = c.warehouse_code
+  GROUP BY c.dealer_full, c.warehouse_code
 ),
 dealer_matched AS (
-  SELECT k.dealer_full AS dealer_full,
+  SELECT k.dealer_full AS dealer_full, k.warehouse_code AS warehouse_code,
          b.dealer_full AS map_dealer_full,
          ROW_NUMBER() OVER (
-           PARTITION BY k.dealer_full
+           PARTITION BY k.dealer_full, k.warehouse_code
            ORDER BY (b.dealer_full = k.dealer_full) DESC, b.dealer_full
          ) AS rn
   FROM dealer_keys k
   JOIN battery_dealer_map b
-    ON b.dealer_full = k.dealer_full
+    ON b.warehouse_code = k.warehouse_code
+   AND (b.dealer_full = k.dealer_full
     OR (k.short_name IS NOT NULL AND k.short_name <> '' AND b.dealer_short = k.short_name)
-    OR (k.short_name IS NOT NULL AND k.short_name <> '' AND b.dealer_full = k.short_name)
+    OR (k.short_name IS NOT NULL AND k.short_name <> '' AND b.dealer_full = k.short_name))
 ),
 dealer_pick AS (
-  SELECT dealer_full, map_dealer_full FROM dealer_matched WHERE rn = 1
+  SELECT dealer_full, warehouse_code, map_dealer_full FROM dealer_matched WHERE rn = 1
 )
 SELECT c.*,
        COALESCE(bp_name.part_name, c.line_part_name, '-') AS part_name,
@@ -97,9 +99,12 @@ SELECT c.*,
        cf.reg_date, cf.confirmed_at
 FROM cand c
 %s
-LEFT JOIN dealer_map dm ON dm.full_name = c.dealer_full
-LEFT JOIN dealer_pick pk ON pk.dealer_full = c.dealer_full
-LEFT JOIN battery_dealer_map d ON d.dealer_full = pk.map_dealer_full
+LEFT JOIN dealer_map dm
+       ON dm.full_name = c.dealer_full AND dm.warehouse_code = c.warehouse_code
+LEFT JOIN dealer_pick pk
+       ON pk.dealer_full = c.dealer_full AND pk.warehouse_code = c.warehouse_code
+LEFT JOIN battery_dealer_map d
+       ON d.dealer_full = pk.map_dealer_full AND d.warehouse_code = c.warehouse_code
 LEFT JOIN battery_confirmations cf
        ON cf.order_date = c.order_date AND cf.group_no = c.group_no
       AND cf.part_code = c.part_code AND %s
@@ -246,7 +251,11 @@ def confirm(conn, items, user_id):
     return {"confirmed": confirmed, "skipped": skipped}
 
 
-def unconfirm(conn, items):
+def unconfirm(conn, items, warehouse_codes=None):
+    """取消确认。warehouse_codes 为当前账号可见仓列表（None=旧调用不限，仅内部/测试用）。"""
+    allowed = None
+    if warehouse_codes is not None:
+        allowed = {str(c).strip() for c in warehouse_codes if str(c or "").strip()}
     removed = 0
     conf_has_wh = _has_column(conn, "battery_confirmations", "warehouse_code")
     for item in items or []:
@@ -255,26 +264,49 @@ def unconfirm(conn, items):
             continue
         wanted = str(item.get("warehouse_code") or "").strip()
         if wanted and conf_has_wh:
+            if allowed is not None and wanted not in allowed:
+                continue
             cur = conn.execute(
                 "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? "
                 "AND part_code=? AND warehouse_code=?",
                 (order_date, group_no, part_code, wanted),
             )
         else:
-            cur = conn.execute(
-                "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? AND part_code=?",
-                (order_date, group_no, part_code),
-            )
+            if allowed is not None:
+                if not allowed:
+                    continue
+                if conf_has_wh:
+                    marks = ",".join("?" * len(allowed))
+                    cur = conn.execute(
+                        "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? "
+                        "AND part_code=? AND warehouse_code IN (%s)" % marks,
+                        [order_date, group_no, part_code] + sorted(allowed),
+                    )
+                else:
+                    if "WMWHSE1" not in allowed:
+                        continue
+                    cur = conn.execute(
+                        "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? "
+                        "AND part_code=?",
+                        (order_date, group_no, part_code),
+                    )
+            else:
+                cur = conn.execute(
+                    "DELETE FROM battery_confirmations WHERE order_date=? AND group_no=? "
+                    "AND part_code=?",
+                    (order_date, group_no, part_code),
+                )
         removed += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
     if removed:
         db.bump_version(conn)
     return {"removed": removed}
 
 
-def save_dealer_map(conn, payload):
+def save_dealer_map(conn, payload, warehouse_code="WMWHSE1"):
     full = str((payload or {}).get("dealer_full") or "").strip()
     if not full:
         raise ValueError("缺少经销商全称")
+    warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
     now = db.now_str()
     values = {
         "dealer_short": str(payload.get("dealer_short") or "").strip(),
@@ -287,8 +319,9 @@ def save_dealer_map(conn, payload):
         "address": str(payload.get("address") or "").strip(),
     }
     conn.execute(
-        "INSERT INTO battery_dealer_map(dealer_full, dealer_short, zone, doc_type, freight_free, region, carrier, dest_city, address, updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dealer_full) DO UPDATE SET "
+        "INSERT INTO battery_dealer_map(warehouse_code, dealer_full, dealer_short, zone, doc_type, "
+        "freight_free, region, carrier, dest_city, address, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(warehouse_code, dealer_full) DO UPDATE SET "
         "dealer_short=COALESCE(NULLIF(excluded.dealer_short,''), battery_dealer_map.dealer_short), "
         "zone=COALESCE(NULLIF(excluded.zone,''), battery_dealer_map.zone), "
         "doc_type=COALESCE(NULLIF(excluded.doc_type,''), battery_dealer_map.doc_type), "
@@ -298,11 +331,13 @@ def save_dealer_map(conn, payload):
         "dest_city=COALESCE(NULLIF(excluded.dest_city,''), battery_dealer_map.dest_city), "
         "address=COALESCE(NULLIF(excluded.address,''), battery_dealer_map.address), "
         "updated_at=excluded.updated_at",
-        (full, values["dealer_short"], values["zone"], values["doc_type"], values["freight_free"],
-         values["region"], values["carrier"], values["dest_city"], values["address"], now),
+        (warehouse_code, full, values["dealer_short"], values["zone"], values["doc_type"],
+         values["freight_free"], values["region"], values["carrier"], values["dest_city"],
+         values["address"], now),
     )
     db.bump_version(conn)
-    return {"dealer_full": full, "dealer_short": values["dealer_short"], "address": values["address"]}
+    return {"dealer_full": full, "dealer_short": values["dealer_short"],
+            "address": values["address"], "warehouse_code": warehouse_code}
 
 
 def dealer_lookup(conn, q="", limit=100):
@@ -377,9 +412,10 @@ HISTORY_HEADERS = {
 }
 
 HISTORY_UPSERT = (
-    "INSERT INTO battery_sales_history(order_no, part_code, reg_date, year_label, dealer_full, part_name, "
-    "lines, amount, zone, doc_type, freight_free, region, carrier, dest_city, address, source_file, imported_at) "
-    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(order_no, part_code) DO UPDATE SET "
+    "INSERT INTO battery_sales_history(warehouse_code, order_no, part_code, reg_date, year_label, "
+    "dealer_full, part_name, lines, amount, zone, doc_type, freight_free, region, carrier, dest_city, "
+    "address, source_file, imported_at) "
+    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(warehouse_code, order_no, part_code) DO UPDATE SET "
     "reg_date=excluded.reg_date, year_label=excluded.year_label, dealer_full=excluded.dealer_full, "
     "part_name=excluded.part_name, lines=excluded.lines, amount=excluded.amount, zone=excluded.zone, "
     "doc_type=excluded.doc_type, freight_free=excluded.freight_free, region=excluded.region, "
@@ -449,12 +485,16 @@ def _norm_reg_date(value, year_label=""):
     return _year_start(year_label)
 
 
-def import_history(conn, path, source_name=""):
-    """导入历史动力电池登记表（xlsx/xlsm/csv），按「单号+编码」upsert。"""
+def import_history(conn, path, source_name="", warehouse_code="WMWHSE1"):
+    """导入历史动力电池登记表（xlsx/xlsm/csv），按仓库+「单号+编码」upsert。"""
     sheets = ingest.read_any(path)
     now = db.now_str()
+    warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
     existing = {(row["order_no"], row["part_code"])
-                for row in conn.execute("SELECT order_no, part_code FROM battery_sales_history")}
+                for row in conn.execute(
+                    "SELECT order_no, part_code FROM battery_sales_history WHERE warehouse_code=?",
+                    (warehouse_code,),
+                )}
     inserted = updated = skipped = 0
     months = set()
     matched = False
@@ -480,7 +520,7 @@ def import_history(conn, path, source_name=""):
                 continue
             reg_date = _norm_reg_date(cell(row, "reg_date"), cell(row, "year_label"))
             conn.execute(HISTORY_UPSERT, (
-                order_no, part_code, reg_date or None, _text(cell(row, "year_label")),
+                warehouse_code, order_no, part_code, reg_date or None, _text(cell(row, "year_label")),
                 _text(cell(row, "dealer_full")), _text(cell(row, "part_name")),
                 int(round(_num(cell(row, "lines"), 0))), _num(cell(row, "amount"), 0),
                 _text(cell(row, "zone")), _text(cell(row, "doc_type")),
@@ -775,9 +815,11 @@ hist AS (
          SUM(COALESCE(h.lines, 0)) AS qty, MAX(h.part_name) AS part_name
   FROM battery_sales_history h
   WHERE h.reg_date IS NOT NULL AND h.reg_date <> '' AND h.part_code <> ''
+    {hist_guard}
     AND NOT EXISTS (
       SELECT 1 FROM ship_lines s
       WHERE s.group_no = h.order_no AND s.part_code = h.part_code
+        AND s.warehouse_code = h.warehouse_code
         AND s.order_date <> '' AND {bf}
     )
   GROUP BY h.part_code, month
@@ -798,7 +840,7 @@ ORDER BY a.part_code, a.month
 """
 
 
-def monthly_table(conn, month_from="", month_to="", q="", today=None):
+def monthly_table(conn, month_from="", month_to="", q="", today=None, include_history=True):
     """编码×月份销售数量透视表：实时 ship_lines 优先，历史表同「单号+编码」不重复计。"""
     bf = _battery_filter(_has_parts(conn))
     where, params = [], []
@@ -809,7 +851,9 @@ def monthly_table(conn, month_from="", month_to="", q="", today=None):
         where.append("a.month <= ?")
         params.append(month_to)
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    sql = MONTHLY_SQL.format(bf=bf, where_sql=where_sql)
+    sql = MONTHLY_SQL.format(
+        bf=bf, where_sql=where_sql, hist_guard=("" if include_history else "AND 0=1")
+    )
     counts, names = {}, {}
     for row in conn.execute(sql, params):
         code = row["part_code"]
@@ -852,12 +896,14 @@ def monthly_table(conn, month_from="", month_to="", q="", today=None):
         "grand_total": round(sum(month_totals.values()), 4),
         "avg_total": avg_stats["avg"],
         "avg_months": avg_stats["months_used"],
-        "history": history_status(conn),
+        "history": history_status(conn) if include_history else {
+            "rows": 0, "codes": 0, "min_month": "", "max_month": "", "imported_at": "",
+        },
         "live": _live_battery_status(conn),
     }
 
 
-def monthly_series(conn, part_code, today=None):
+def monthly_series(conn, part_code, today=None, include_history=True):
     """单个编码近 12 个月月销量、加权月均与未来 3 个月预测。"""
     code = str(part_code or "").strip()
     today = today or date.today()
@@ -879,7 +925,10 @@ def monthly_series(conn, part_code, today=None):
     if not code:
         return base
     bf = _battery_filter(_has_parts(conn))
-    sql = MONTHLY_SQL.format(bf=bf, where_sql=" WHERE a.part_code = ?")
+    sql = MONTHLY_SQL.format(
+        bf=bf, where_sql=" WHERE a.part_code = ?",
+        hist_guard=("" if include_history else "AND 0=1"),
+    )
     counts, name = {}, ""
     for row in conn.execute(sql, [code]):
         month = row["month"] or ""
@@ -909,8 +958,8 @@ def monthly_series(conn, part_code, today=None):
     }
 
 
-def export_monthly(conn, month_from="", month_to="", q=""):
-    data = monthly_table(conn, month_from, month_to, q)
+def export_monthly(conn, month_from="", month_to="", q="", include_history=True):
+    data = monthly_table(conn, month_from, month_to, q, include_history=include_history)
     header = ["编码", "名称"] + data["months"] + ["月均（加权）", "合计"]
     rows = []
     for item in data["rows"]:

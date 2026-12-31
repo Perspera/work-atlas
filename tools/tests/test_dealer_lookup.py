@@ -40,6 +40,16 @@ def _new_db():
     conn = sqlite3.connect(os.path.join(tmp, "dashboard.db"), timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.executescript(db.SCHEMA)
+    now = db.now_str()
+    conn.execute(
+        "INSERT INTO wh_warehouse(code, name, schema_name, enabled, priority, created_at, updated_at) "
+        "VALUES('WMWHSE1', '默认仓', 'wmwhse1', 1, 1, ?, ?)",
+        (now, now),
+    )
+    conn.execute(
+        "INSERT INTO user_permissions(user_id, perm_code, effect) "
+        "VALUES(1, 'scope.all_warehouses', 'allow')"
+    )
     return conn
 
 

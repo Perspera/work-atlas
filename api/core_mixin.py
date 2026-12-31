@@ -242,21 +242,31 @@ class CoreMixin:
             if not zone or len(zone) > 20 or len(name) > 30:
                 continue
             cleaned.append((zone, name))
+        from api.data_mixin import _resolve_target_warehouse
+
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=body.get("warehouse_code")
+        )
         with db.transaction(self.conn):
             for zone, name in cleaned:
                 if name:
                     self.conn.execute(
-                        "INSERT INTO zone_names(zone, display_name, updated_at) VALUES(?,?,?) "
-                        "ON CONFLICT(zone) DO UPDATE SET display_name=excluded.display_name, "
-                        "updated_at=excluded.updated_at",
-                        (zone, name, db.now_str()),
+                        "INSERT INTO zone_names(warehouse_code, zone, display_name, updated_at) "
+                        "VALUES(?,?,?,?) "
+                        "ON CONFLICT(warehouse_code, zone) DO UPDATE SET "
+                        "display_name=excluded.display_name, updated_at=excluded.updated_at",
+                        (target_wh, zone, name, db.now_str()),
                     )
                 else:
-                    self.conn.execute("DELETE FROM zone_names WHERE zone=?", (zone,))
+                    self.conn.execute(
+                        "DELETE FROM zone_names WHERE warehouse_code=? AND zone=?",
+                        (target_wh, zone),
+                    )
         db.bump_version(self.conn)
         db.audit(self.conn, self.user, self.client_ip(), "zone_names",
-                 "", json.dumps({z: n for z, n in cleaned}, ensure_ascii=False))
-        self.json_out({"ok": True, "saved": len(cleaned)})
+                 "", json.dumps({"warehouse_code": target_wh,
+                                 "zones": {z: n for z, n in cleaned}}, ensure_ascii=False))
+        self.json_out({"ok": True, "saved": len(cleaned), "warehouse_code": target_wh})
 
     def api_sources(self, _match, _query):
         self.require("page.sources")
@@ -281,7 +291,7 @@ class CoreMixin:
         )
 
     def api_scan(self, _match, _query):
-        self.require("action.scan")
+        self._wh_require_admin()
         before = db.get_version(self.conn)
         try:
             report = ingest.scan(self.conn, CONFIG, force=True, wait=True)

@@ -54,7 +54,13 @@ class InboundMixin:
         except sqlite3.Error:
             raise ApiError(503, "预警阈值配置存储暂不可用")
         try:
-            payload = inbound_alert_config.list_alert_settings(self.conn, sconn)
+            codes = None
+            if self.conn is not None and self.user:
+                try:
+                    codes = warehouses.effective_warehouse_codes(self.conn, self.user)
+                except Exception:  # noqa: BLE001 - 极简测试/无仓库表时回退全部
+                    codes = None
+            payload = inbound_alert_config.list_alert_settings(self.conn, sconn, codes=codes)
         finally:
             sconn.close()
         self.json_out(payload)

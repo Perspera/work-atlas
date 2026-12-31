@@ -74,14 +74,31 @@ def _clean_appearance(raw):
 
 class DashboardMixin:
 
+    def _dash_wh(self, explicit=None):
+        """当前看板/大屏操作对应的仓库：显式参数 > 已选仓库 > 唯一可见仓 > 默认仓。"""
+        code = str(explicit or "").strip()
+        if not code and isinstance(self.user, dict):
+            code = str(self.user.get("selected_warehouse") or "").strip()
+        if code:
+            return code
+        try:
+            codes = warehouses.effective_warehouse_codes(self.conn, self.user)
+        except Exception:  # noqa: BLE001 - 极简测试库可能没有仓库配置表
+            codes = []
+        if codes:
+            return codes[0]
+        return "WMWHSE1"
+
     def api_dashboards(self, _match, _query):
         self.require("page.dashboard")
-        ensure_default_dashboards(self.conn)
-        ensure_user_dashboards(self.conn, self.user["id"])
+        wh = self._dash_wh()
+        ensure_default_dashboards(self.conn, wh)
+        ensure_user_dashboards(self.conn, self.user["id"], wh)
         rows = self.conn.execute(
-            "SELECT * FROM dashboards WHERE page_key IS NULL AND (owner_user_id IS NULL OR owner_user_id=?) "
+            "SELECT * FROM dashboards WHERE page_key IS NULL AND warehouse_code=? "
+            "AND (owner_user_id IS NULL OR owner_user_id=?) "
             "ORDER BY (owner_user_id IS NULL) ASC, id",
-            (self.user["id"],),
+            (wh, self.user["id"]),
         ).fetchall()
         self.json_out(
             {
@@ -108,12 +125,13 @@ class DashboardMixin:
         name = (body.get("name") or "我的看板").strip()[:40]
         # 新建时也要走同一套校验/清洗，别让未清洗的 appearance 直接落库
         layout = self._validate_layout(body.get("layout") or {"widgets": []}, limit=60)
+        wh = self._dash_wh(body.get("warehouse_code"))
         cur = self.conn.execute(
-            "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, version, updated_at) "
-            "VALUES(?,?,'private',0,?,1,?)",
-            (name, self.user["id"], json.dumps(layout, ensure_ascii=False), db.now_str()),
+            "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, "
+            "version, updated_at, warehouse_code) VALUES(?,?,'private',0,?,1,?,?)",
+            (name, self.user["id"], json.dumps(layout, ensure_ascii=False), db.now_str(), wh),
         )
-        db.audit(self.conn, self.user, self.client_ip(), "dashboard.create", name, "")
+        db.audit(self.conn, self.user, self.client_ip(), "dashboard.create", name, "wh=%s" % wh)
         self.json_out({"ok": True, "id": cur.lastrowid})
 
     def api_dashboard_update(self, match, _query):
@@ -124,6 +142,8 @@ class DashboardMixin:
             raise ApiError(404, "看板不存在")
         if row["owner_user_id"] != self.user["id"]:
             raise ApiError(403, "只能修改自己的看板")
+        if not warehouses.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权修改其他仓库的看板")
         body = self.read_json()
         layout = body.get("layout")
         if layout is not None:
@@ -149,8 +169,12 @@ class DashboardMixin:
             raise ApiError(404, "看板不存在")
         if row["owner_user_id"] != self.user["id"] and not auth.is_admin(self.conn, self.user["id"]):
             raise ApiError(403, "只能发布自己的看板")
+        if not warehouses.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权发布其他仓库的看板")
+        wh = row["warehouse_code"] or "WMWHSE1"
         exists = self.conn.execute(
-            "SELECT id FROM dashboards WHERE owner_user_id IS NULL AND name=?", (row["name"],)
+            "SELECT id FROM dashboards WHERE owner_user_id IS NULL AND name=? AND warehouse_code=?",
+            (row["name"], wh),
         ).fetchone()
         if exists:
             self.conn.execute(
@@ -160,9 +184,9 @@ class DashboardMixin:
             target = exists["id"]
         else:
             cur = self.conn.execute(
-                "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, version, updated_at) "
-                "VALUES(?,NULL,'shared',0,?,1,?)",
-                (row["name"] + "（公共）", row["layout_json"], db.now_str()),
+                "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, "
+                "version, updated_at, warehouse_code) VALUES(?,NULL,'shared',0,?,1,?,?)",
+                (row["name"] + "（公共）", row["layout_json"], db.now_str(), wh),
             )
             target = cur.lastrowid
         db.audit(self.conn, self.user, self.client_ip(), "dashboard.publish", row["name"], "->%s" % target)
@@ -176,9 +200,12 @@ class DashboardMixin:
             raise ApiError(404, "看板不存在")
         if row["owner_user_id"] != self.user["id"]:
             raise ApiError(403, "只能删除自己的看板")
+        if not warehouses.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权删除其他仓库的看板")
         count = self.conn.execute(
-            "SELECT COUNT(*) AS c FROM dashboards WHERE owner_user_id=? AND page_key IS NULL",
-            (self.user["id"],),
+            "SELECT COUNT(*) AS c FROM dashboards WHERE owner_user_id=? AND page_key IS NULL "
+            "AND warehouse_code=?",
+            (self.user["id"], row["warehouse_code"] or "WMWHSE1"),
         ).fetchone()["c"]
         if (count or 0) <= 1:
             raise ApiError(400, "至少保留一个看板")
@@ -194,6 +221,8 @@ class DashboardMixin:
             raise ApiError(404, "看板不存在")
         if row["owner_user_id"] not in (None, self.user["id"]):
             raise ApiError(403, "无权查看该看板")
+        if not warehouses.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权查看该仓库的看板")
         self.json_out(
             {
                 "id": row["id"],
@@ -210,13 +239,14 @@ class DashboardMixin:
 
     def api_pages(self, _match, _query):
         self.require("page.overview", "page.volume", "page.labor", "page.inbound", "page.dashboard")
-        ensure_page_dashboards(self.conn)
+        wh = self._dash_wh()
+        ensure_page_dashboards(self.conn, wh)
         rows = []
         for item in templates.PAGE_TEMPLATES:
             if templates.page_perm(item["key"]) not in self.perms:
                 continue
-            public = self._page_row(item["key"])
-            personal = self._page_row(item["key"], self.user["id"])
+            public = self._page_row(item["key"], warehouse_code=wh)
+            personal = self._page_row(item["key"], self.user["id"], warehouse_code=wh)
             rows.append(
                 {
                     "key": item["key"],
@@ -237,9 +267,10 @@ class DashboardMixin:
         if key not in PAGE_TEMPLATES:
             raise ApiError(404, "页面不存在")
         self.require(templates.page_perm(key))
-        ensure_page_dashboards(self.conn)
-        public = self._page_row(key)
-        personal = self._page_row(key, self.user["id"])
+        wh = self._dash_wh()
+        ensure_page_dashboards(self.conn, wh)
+        public = self._page_row(key, warehouse_code=wh)
+        personal = self._page_row(key, self.user["id"], warehouse_code=wh)
         source = personal or public
         if not source:
             raise ApiError(404, "该页面还没有默认看板")
@@ -270,11 +301,12 @@ class DashboardMixin:
         target = (body.get("target") or "personal").lower()
         layout = self._validate_layout(body.get("layout") or {})
         layout_json = json.dumps(layout, ensure_ascii=False)
+        wh = self._dash_wh(body.get("warehouse_code"))
         personal_synced = False
         if target == "public":
             if "action.dashboard.publish" not in self.perms:
                 raise ApiError(403, "没有发布公共默认的权限")
-            row = self._page_row(key)
+            row = self._page_row(key, warehouse_code=wh)
             if not row:
                 raise ApiError(404, "公共默认不存在")
             name = (body.get("name") or row["name"])[:40]
@@ -285,7 +317,7 @@ class DashboardMixin:
             # 发布者自己若已有一份「我的布局」，它也优先于公共版；
             # 不同步的话，发布者会一直看到旧界面，误以为「发布没生效」。
             if body.get("sync_personal", True) is not False:
-                personal = self._page_row(key, self.user["id"])
+                personal = self._page_row(key, self.user["id"], warehouse_code=wh)
                 if personal:
                     self.conn.execute(
                         "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
@@ -294,26 +326,28 @@ class DashboardMixin:
                 else:
                     self.conn.execute(
                         "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, "
-                        "version, updated_at, page_key) VALUES(?,?,'private',0,?,1,?,?)",
-                        (name, self.user["id"], layout_json, db.now_str(), key),
+                        "version, updated_at, page_key, warehouse_code) VALUES(?,?,'private',0,?,1,?,?,?)",
+                        (name, self.user["id"], layout_json, db.now_str(), key, wh),
                     )
                 personal_synced = True
-            db.audit(self.conn, self.user, self.client_ip(), "page.publish", key, "v%d" % (row["version"] + 1))
+            db.audit(self.conn, self.user, self.client_ip(), "page.publish", key,
+                     "v%d wh=%s" % (row["version"] + 1, wh))
         else:
-            personal = self._page_row(key, self.user["id"])
+            personal = self._page_row(key, self.user["id"], warehouse_code=wh)
             if personal:
                 self.conn.execute(
                     "UPDATE dashboards SET layout_json=?, version=version+1, updated_at=? WHERE id=?",
                     (layout_json, db.now_str(), personal["id"]),
                 )
             else:
-                public = self._page_row(key)
+                public = self._page_row(key, warehouse_code=wh)
                 self.conn.execute(
                     "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, "
-                    "version, updated_at, page_key) VALUES(?,?,'private',0,?,1,?,?)",
-                    ((public["name"] if public else key), self.user["id"], layout_json, db.now_str(), key),
+                    "version, updated_at, page_key, warehouse_code) VALUES(?,?,'private',0,?,1,?,?,?)",
+                    ((public["name"] if public else key), self.user["id"], layout_json,
+                     db.now_str(), key, wh),
                 )
-            db.audit(self.conn, self.user, self.client_ip(), "page.save", key, "")
+            db.audit(self.conn, self.user, self.client_ip(), "page.save", key, "wh=%s" % wh)
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True, "target": target, "personal_synced": personal_synced})
@@ -323,23 +357,26 @@ class DashboardMixin:
         if key not in PAGE_TEMPLATES:
             raise ApiError(404, "页面不存在")
         self.require("action.dashboard.edit")
+        wh = self._dash_wh()
         self.conn.execute(
-            "DELETE FROM dashboards WHERE page_key=? AND owner_user_id=?", (key, self.user["id"])
+            "DELETE FROM dashboards WHERE page_key=? AND owner_user_id=? AND warehouse_code=?",
+            (key, self.user["id"], wh),
         )
-        db.audit(self.conn, self.user, self.client_ip(), "page.reset", key, "")
+        db.audit(self.conn, self.user, self.client_ip(), "page.reset", key, "wh=%s" % wh)
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
 
     def api_boards(self, _match, _query):
         self.require("page.dashboard")
-        ensure_page_dashboards(self.conn)
+        wh = self._dash_wh()
+        ensure_page_dashboards(self.conn, wh)
         pages = []
         for item in templates.PAGE_TEMPLATES:
             if templates.page_perm(item["key"]) not in self.perms:
                 continue
-            public = self._page_row(item["key"])
-            personal = self._page_row(item["key"], self.user["id"])
+            public = self._page_row(item["key"], warehouse_code=wh)
+            personal = self._page_row(item["key"], self.user["id"], warehouse_code=wh)
             effective = personal or public
             layout = self._layout_of(effective) if effective else {"widgets": []}
             pages.append(
@@ -362,9 +399,10 @@ class DashboardMixin:
         dash_rows = self.conn.execute(
             "SELECT d.*, u.username AS owner_name FROM dashboards d "
             "LEFT JOIN users u ON u.id = d.owner_user_id "
-            "WHERE d.page_key IS NULL AND (d.owner_user_id IS NULL OR d.owner_user_id=?) "
+            "WHERE d.page_key IS NULL AND d.warehouse_code=? "
+            "AND (d.owner_user_id IS NULL OR d.owner_user_id=?) "
             "ORDER BY (d.owner_user_id IS NULL) ASC, d.id",
-            (self.user["id"],),
+            (wh, self.user["id"]),
         ).fetchall()
         dashboards = []
         for row in dash_rows:
@@ -397,14 +435,15 @@ class DashboardMixin:
                 )
             ]
 
-        screen_catalog, _screen_by_id = self._screen_catalog()
+        screen_catalog, _screen_by_id = self._screen_catalog(wh)
         self.json_out(
             {
                 "pages": pages,
                 "dashboards": dashboards,
                 "orphans": orphans,
-                "screen": self._screen_config(),
+                "screen": self._screen_config(wh),
                 "screen_catalog": screen_catalog,
+                "warehouse_code": wh,
                 "can_screen": "action.screen.config" in self.perms,
                 "can_create": "action.dashboard.edit" in self.perms,
                 "can_publish": "action.dashboard.publish" in self.perms,
@@ -418,8 +457,9 @@ class DashboardMixin:
         if key not in PAGE_TEMPLATES:
             raise ApiError(404, "页面不存在")
         self.require(templates.page_perm(key))
-        public = self._page_row(key)
-        personal = self._page_row(key, self.user["id"])
+        wh = self._dash_wh(body.get("warehouse_code"))
+        public = self._page_row(key, warehouse_code=wh)
+        personal = self._page_row(key, self.user["id"], warehouse_code=wh)
         source = personal or public
         if not source:
             raise ApiError(404, "该页面还没有布局")
@@ -427,8 +467,8 @@ class DashboardMixin:
         name = (body.get("name") or (source["name"] + " 副本")).strip()[:40]
         cur = self.conn.execute(
             "INSERT INTO dashboards(name, owner_user_id, visibility, is_default, layout_json, "
-            "version, updated_at) VALUES(?,?,'private',0,?,1,?)",
-            (name, self.user["id"], json.dumps(layout, ensure_ascii=False), db.now_str()),
+            "version, updated_at, warehouse_code) VALUES(?,?,'private',0,?,1,?,?)",
+            (name, self.user["id"], json.dumps(layout, ensure_ascii=False), db.now_str(), wh),
         )
         db.audit(self.conn, self.user, self.client_ip(), "board.copy_from_page", key, name)
         db.bump_version(self.conn)
@@ -451,14 +491,16 @@ class DashboardMixin:
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True, "deleted": ids})
 
-    def api_screen(self, _match, _query):
+    def api_screen(self, _match, query):
         self.require("page.screen")
-        catalog, _by_id = self._screen_catalog()
+        wh = self._dash_wh((query.get("warehouse_code") or [""])[0] if isinstance(query, dict) else None)
+        catalog, _by_id = self._screen_catalog(wh)
         self.json_out(
             {
-                "config": self._screen_config(),
+                "config": self._screen_config(wh),
                 "available": [{"id": e["id"], "title": e["title"]} for e in catalog],
                 "catalog": catalog,
+                "warehouse_code": wh,
                 "can_config": "action.screen.config" in self.perms,
                 "title": db.get_meta(self.conn, "site_title", "单量与作业进度看板"),
             }
@@ -467,21 +509,22 @@ class DashboardMixin:
     def api_screen_save(self, _match, _query):
         self.require("action.screen.config")
         body = self.read_json()
-        catalog, by_id = self._screen_catalog()
+        wh = self._dash_wh((body or {}).get("warehouse_code"))
+        catalog, by_id = self._screen_catalog(wh)
         config = screen_config.sanitize_save(
             body,
-            self._screen_config(),
+            self._screen_config(wh),
             {item_id: entry["layout"] for item_id, entry in by_id.items()},
             known_ids=set(by_id),
         )
-        db.set_meta(self.conn, "screen_config", json.dumps(config, ensure_ascii=False))
+        db.set_meta(self.conn, screen_config.meta_key(wh), json.dumps(config, ensure_ascii=False))
         hidden_total = sum(len(item["hidden"]) for item in config["items"])
-        detail = "%d 页 / 隐藏 %d 个组件 / 声音=%s / 刷新 %ds" % (
-            len(config["items"]), hidden_total, config["audio"]["mode"],
+        detail = "仓库=%s %d 页 / 隐藏 %d 个组件 / 声音=%s / 刷新 %ds" % (
+            wh, len(config["items"]), hidden_total, config["audio"]["mode"],
             config["refresh_seconds"],
         )
         db.audit(self.conn, self.user, self.client_ip(), "screen.config", "大屏", detail)
-        self.json_out({"ok": True, "config": config, "catalog": catalog})
+        self.json_out({"ok": True, "config": config, "catalog": catalog, "warehouse_code": wh})
 
     def api_screen_data(self, _match, query):
         self.require("page.screen")
@@ -493,8 +536,9 @@ class DashboardMixin:
             ).fetchone()
             dates = rules.biz_dates(self.conn)
             date = today if registered_today or not dates else dates[0]["biz_date"]
-        config = self._screen_config()
-        _catalog, by_id = self._screen_catalog()
+        wh = self._dash_wh((query.get("warehouse_code") or [""])[0] if isinstance(query, dict) else None)
+        config = self._screen_config(wh)
+        _catalog, by_id = self._screen_catalog(wh)
         items = []
         for entry in config["items"]:
             found = by_id.get(entry["id"])
@@ -746,13 +790,17 @@ class DashboardMixin:
                 row["amount"] = None
         self.json_out(data)
 
-    def _page_row(self, key, user_id=None):
+    def _page_row(self, key, user_id=None, warehouse_code=None):
+        wh = warehouse_code or self._dash_wh()
         if user_id is None:
             return self.conn.execute(
-                "SELECT * FROM dashboards WHERE page_key=? AND owner_user_id IS NULL", (key,)
+                "SELECT * FROM dashboards WHERE page_key=? AND owner_user_id IS NULL "
+                "AND warehouse_code=?",
+                (key, wh),
             ).fetchone()
         return self.conn.execute(
-            "SELECT * FROM dashboards WHERE page_key=? AND owner_user_id=?", (key, user_id)
+            "SELECT * FROM dashboards WHERE page_key=? AND owner_user_id=? AND warehouse_code=?",
+            (key, user_id, wh),
         ).fetchone()
 
     def _validate_layout(self, layout, limit=80):
@@ -778,21 +826,23 @@ class DashboardMixin:
         except (ValueError, TypeError):
             return {"widgets": []}
 
-    def _screen_config(self):
-        return screen_config.load(self.conn)
+    def _screen_config(self, warehouse_code=None):
+        return screen_config.load(self.conn, warehouse_code or self._dash_wh())
 
-    def _screen_catalog(self):
-        """大屏可播放清单：公共页面看板 + 公共专题看板，附带每页的组件清单。
+    def _screen_catalog(self, warehouse_code=None):
+        """大屏可播放清单：公共页面看板 + 公共专题看板（按仓库），附带每页的组件清单。
 
         返回 (catalog, by_id)：
           catalog 只带 id/title/kind/widgets，可直接下发给配置界面；
           by_id 额外带 layout（完整布局），供保存时裁剪 hidden、下发给大屏。
         """
+        wh = warehouse_code or self._dash_wh()
         titles = {item["key"]: item["name"] for item in templates.PAGE_TEMPLATES}
         rows = self.conn.execute(
             "SELECT id, name, page_key, layout_json FROM dashboards "
-            "WHERE owner_user_id IS NULL "
-            "ORDER BY (page_key IS NULL) ASC, id"
+            "WHERE owner_user_id IS NULL AND warehouse_code=? "
+            "ORDER BY (page_key IS NULL) ASC, id",
+            (wh,),
         ).fetchall()
         catalog = []
         by_id = {}

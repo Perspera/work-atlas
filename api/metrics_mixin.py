@@ -9,6 +9,7 @@ import urllib.parse
 from datetime import date
 
 from api.runtime import CONFIG, HUB, ApiError, log_line
+from api.data_mixin import _resolve_target_warehouse
 from backend.collect import pms_ingest
 from backend.core import db, warehouses as wh
 from backend.domain import metrics
@@ -122,8 +123,9 @@ class MetricsMixin:
 
     def api_metrics_summary(self, _match, _query):
         self.require("page.metrics")
-        self._metrics_ensure()
         wh_codes, scope_key = self._metrics_scope()
+        if wh_codes is None:
+            self._metrics_ensure()
         slot = "hit" if scope_key == "all" else scope_key
         day = metrics.data_date(self.conn, warehouse_codes=wh_codes)
         # loaded_at 由采集写入：后台线程重新采集（不 bump version）时也能让缓存失效。
@@ -166,7 +168,7 @@ class MetricsMixin:
         )
 
     def api_metrics_scan(self, _match, _query):
-        self.require("page.metrics")
+        self._wh_require_admin()
         try:
             report = metrics.scan(self.conn, CONFIG, force=True)
         except Exception as exc:  # noqa: BLE001
@@ -198,7 +200,7 @@ class MetricsMixin:
         半自动模式（PMS 登录要人工验证码，服务端导出又慢）：系统只负责
         「发现文件 → 入库 → 重算」，下载动作由人工在 PMS 里完成。
         """
-        self.require("page.metrics")
+        self._wh_require_admin()
         try:
             report = metrics.scan(self.conn, CONFIG, force=False)
         except Exception as exc:  # noqa: BLE001
@@ -313,6 +315,8 @@ class MetricsMixin:
     def api_metrics_newpart_import(self, _match, _query):
         """上传新品明细 CSV/XLSX：整表替换清单并记清单月份。"""
         self.require("action.metrics.newpart_import")
+        if not wh.is_hq_user(self.conn, self.user["id"]):
+            raise ApiError(403, "仅总部管理员可导入新品清单")
         raw = self.read_body(limit=32 * 1024 * 1024)
         if not raw:
             raise ApiError(400, "没有内容")
@@ -374,20 +378,22 @@ class MetricsMixin:
     # ---------------------------------------------------------- 经销商负责人
     _DEALER_UNIVERSE = (
         "WITH seen AS ("
-        "  SELECT dealer_code, MAX(dealer_name) AS dealer_name, COUNT(*) AS lines"
+        "  SELECT warehouse_code, dealer_code, MAX(dealer_name) AS dealer_name, COUNT(*) AS lines"
         "  FROM pms_line WHERE export_date = (SELECT MAX(export_date) FROM pms_line)"
-        "  GROUP BY dealer_code"
+        "  GROUP BY warehouse_code, dealer_code"
         "), uni AS ("
-        "  SELECT s.dealer_code,"
+        "  SELECT s.warehouse_code AS warehouse_code, s.dealer_code,"
         "         COALESCE(NULLIF(TRIM(o.dealer_name),''), s.dealer_name) AS dealer_name,"
         "         o.region_group AS region_group, o.owner AS owner, s.lines AS lines"
-        "  FROM seen s LEFT JOIN pms_dealer_owner o ON o.dealer_code = s.dealer_code"
+        "  FROM seen s LEFT JOIN pms_dealer_owner o"
+        "    ON o.warehouse_code = s.warehouse_code AND o.dealer_code = s.dealer_code"
         "  UNION ALL"
-        "  SELECT o.dealer_code, o.dealer_name, o.region_group, o.owner, 0 AS lines"
+        "  SELECT o.warehouse_code, o.dealer_code, o.dealer_name, o.region_group, o.owner, 0 AS lines"
         "  FROM pms_dealer_owner o"
         # 不能用 NOT IN：seen 里的 dealer_code 允许为 NULL，一旦有 NULL 分组，
         # NOT IN 对所有不匹配的行返回 UNKNOWN，这个分支会整片变空。
-        "  WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.dealer_code = o.dealer_code)"
+        "  WHERE NOT EXISTS (SELECT 1 FROM seen s"
+        "    WHERE s.warehouse_code = o.warehouse_code AND s.dealer_code = o.dealer_code)"
         ") "
     )
 
@@ -406,30 +412,33 @@ class MetricsMixin:
         if cached and cached[0] == key:
             return cached[1]
         if wh_codes is None:
-            sql = self._DEALER_UNIVERSE + "SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
+            sql = (
+                self._DEALER_UNIVERSE
+                + "SELECT warehouse_code, dealer_code, dealer_name, region_group, owner, lines FROM uni"
+            )
             params = []
         else:
             wh_clause, wh_params = metrics._wh_clause(wh_codes)
+            # 非总部范围只返回本账号可见仓里出现过的经销商，避免 UNION 全量
+            # pms_dealer_owner 泄露其他分公司的经销商/负责人映射。
             sql = (
                 "WITH seen AS ("
-                "  SELECT dealer_code, MAX(dealer_name) AS dealer_name, COUNT(*) AS lines"
+                "  SELECT warehouse_code, dealer_code, MAX(dealer_name) AS dealer_name, COUNT(*) AS lines"
                 "  FROM pms_line WHERE " + wh_clause +
                 "  AND export_date = (SELECT MAX(export_date) FROM pms_line WHERE " + wh_clause + ")"
-                "  GROUP BY dealer_code"
+                "  GROUP BY warehouse_code, dealer_code"
                 "), uni AS ("
-                "  SELECT s.dealer_code,"
+                "  SELECT s.warehouse_code AS warehouse_code, s.dealer_code,"
                 "         COALESCE(NULLIF(TRIM(o.dealer_name),''), s.dealer_name) AS dealer_name,"
                 "         o.region_group AS region_group, o.owner AS owner, s.lines AS lines"
-                "  FROM seen s LEFT JOIN pms_dealer_owner o ON o.dealer_code = s.dealer_code"
-                "  UNION ALL"
-                "  SELECT o.dealer_code, o.dealer_name, o.region_group, o.owner, 0 AS lines"
-                "  FROM pms_dealer_owner o"
-                "  WHERE NOT EXISTS (SELECT 1 FROM seen s WHERE s.dealer_code = o.dealer_code)"
-                ") SELECT dealer_code, dealer_name, region_group, owner, lines FROM uni"
+                "  FROM seen s LEFT JOIN pms_dealer_owner o"
+                "    ON o.warehouse_code = s.warehouse_code AND o.dealer_code = s.dealer_code"
+                ") SELECT warehouse_code, dealer_code, dealer_name, region_group, owner, lines FROM uni"
             )
             params = wh_params + wh_params
         rows = [
             {
+                "warehouse_code": r["warehouse_code"],
                 "dealer_code": r["dealer_code"],
                 "dealer_name": r["dealer_name"],
                 "region_group": r["region_group"],
@@ -509,20 +518,23 @@ class MetricsMixin:
             }
         )
 
-    def _metrics_dealer_upsert(self, body):
+    def _metrics_dealer_upsert(self, body, warehouse_code="WMWHSE1"):
         code = (body.get("dealer_code") or "").strip()
         if not code:
             raise ApiError(400, "缺少经销商编码")
+        warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
         self.conn.execute(
-            "INSERT INTO pms_dealer_owner (dealer_code, dealer_name, region_group, owner, updated_at) "
-            "VALUES (?,?,?,?,datetime('now')) "
-            "ON CONFLICT(dealer_code) DO UPDATE SET "
+            "INSERT INTO pms_dealer_owner "
+            "(warehouse_code, dealer_code, dealer_name, region_group, owner, updated_at) "
+            "VALUES (?,?,?,?,?,datetime('now')) "
+            "ON CONFLICT(warehouse_code, dealer_code) DO UPDATE SET "
             "dealer_name=COALESCE(NULLIF(excluded.dealer_name,''), pms_dealer_owner.dealer_name), "
             # region_group 按传入值原样落库：两个调用方都显式传值（批量路径传的是现值），
             # 留 COALESCE 的话界面上清空区域组会静默失效。
             "region_group=excluded.region_group, "
             "owner=excluded.owner, updated_at=excluded.updated_at",
             (
+                warehouse_code,
                 code,
                 (body.get("dealer_name") or "").strip(),
                 (body.get("region_group") or "").strip(),
@@ -533,14 +545,19 @@ class MetricsMixin:
     def api_metrics_dealer_save(self, _match, _query):
         self.require("action.metrics.dealer_map")
         body = self.read_json() or {}
-        self._metrics_dealer_upsert(body)
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
+        self._metrics_dealer_upsert(body, warehouse_code=target_wh)
         db.audit(
             self.conn,
             self.user,
             self.client_ip(),
             "metrics.dealer.save",
             str(body.get("dealer_code") or ""),
-            "owner=%s" % ((body.get("owner") or "").strip() or "未分配"),
+            "warehouse=%s owner=%s" % (
+                target_wh, (body.get("owner") or "").strip() or "未分配"
+            ),
         )
         # 映射会改变 v_pms_calc 的 owner_name，summary 缓存必须立即失效
         _SUMMARY_CACHE.clear()
@@ -548,7 +565,7 @@ class MetricsMixin:
         _ESCAPE_AGG_CACHE.clear()
         _invalidate_dealer_cache()
         HUB.broadcast(db.get_version(self.conn))
-        return self.json_out({"ok": True})
+        return self.json_out({"ok": True, "warehouse_code": target_wh})
 
     def api_metrics_dealer_bulk(self, _match, _query):
         """批量改负责人：按勾选的经销商（或整个区域组）一次性写入。"""
@@ -560,7 +577,13 @@ class MetricsMixin:
         codes = [str(item).strip() for item in (body.get("codes") or []) if str(item).strip()]
         if not codes and not region:
             raise ApiError(400, "请先勾选经销商，或指定要批量处理的区域组")
-        universe = self._metrics_dealer_universe()
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
+        universe = [
+            row for row in self._metrics_dealer_universe()
+            if (row.get("warehouse_code") or "WMWHSE1") == target_wh
+        ]
         if codes:
             wanted = set(codes)
             rows = [row for row in universe if row["dealer_code"] in wanted]
@@ -585,7 +608,8 @@ class MetricsMixin:
                         "dealer_name": row["dealer_name"],
                         "region_group": row["region_group"],
                         "owner": owner,
-                    }
+                    },
+                    warehouse_code=target_wh,
                 )
         db.audit(
             self.conn,
@@ -593,7 +617,9 @@ class MetricsMixin:
             self.client_ip(),
             "metrics.dealer.bulk",
             region or "codes=%d" % len(codes),
-            "owner=%s updated=%d" % (owner or "未分配", len(rows)),
+            "warehouse=%s owner=%s updated=%d" % (
+                target_wh, owner or "未分配", len(rows)
+            ),
         )
         _SUMMARY_CACHE.clear()
         _ESCAPE_CACHE.clear()
@@ -614,8 +640,9 @@ class MetricsMixin:
 
     def api_metrics_escape(self, _match, _query):
         self.require("page.metrics")
-        self._metrics_ensure()
         wh_codes, scope_key = self._metrics_scope()
+        if wh_codes is None:
+            self._metrics_ensure()
         slot = "hit" if scope_key == "all" else scope_key
         key = self._escape_key(wh_codes)
         cached = _ESCAPE_CACHE.get(slot)
@@ -628,8 +655,9 @@ class MetricsMixin:
     def api_metrics_escape_agg(self, _match, query):
         """未拦截明细的合并汇总：按经销商 / 备件 / 满足方式 / 金额维度。"""
         self.require("page.metrics")
-        self._metrics_ensure()
         wh_codes, scope_key = self._metrics_scope()
+        if wh_codes is None:
+            self._metrics_ensure()
         dim = (query.get("dim") or ["dealer"])[0].strip()
         if dim not in ("dealer", "part", "mode", "amount"):
             raise ApiError(400, "未知的汇总维度：%s" % dim)

@@ -18,6 +18,21 @@ _LABOR_SUMMARY_CACHE = cache.TtlCache(ttl=300.0, maxsize=128)
 # 区间「天 × 人 × 工种」原始记录缓存：周/月/季度汇总常共用同一区间，跨周期复用。
 _LABOR_RECORDS_CACHE = cache.TtlCache(ttl=300.0, maxsize=8)
 
+
+def conn_scope_key(conn):
+    """当前请求连接上的仓库范围指纹（从 TEMP VIEW 解析，供进程内缓存隔离用）。"""
+    try:
+        from backend.domain import rollup
+
+        codes = rollup._scope_warehouse_codes(conn)
+    except Exception:  # noqa: BLE001 - 无法判断时按全局/账号隔离保守处理
+        return "unknown"
+    if codes is None:
+        return "all"
+    if not codes:
+        return "none"
+    return "codes:" + ",".join(sorted(codes))
+
 BASE_LINES = """
 SELECT s.id AS line_id,
        s.order_date, s.wave_no,
@@ -48,11 +63,13 @@ SELECT s.id AS line_id,
        t.status AS tms_status, t.carrier AS tms_carrier,
        wr.note AS wave_note, wr.id AS wave_reg_id
 FROM ship_lines s
-LEFT JOIN dealer_lookup m ON m.key = s.dealer_full
+LEFT JOIN dealer_lookup m ON m.key = s.dealer_full AND m.warehouse_code = s.warehouse_code
 LEFT JOIN wave_registry wr
        ON wr.wave_no = s.wave_no AND wr.biz_date = ? AND wr.deleted_at IS NULL
+      AND wr.warehouse_code = s.warehouse_code
 LEFT JOIN order_overrides ov
        ON ov.biz_date = ? AND ov.group_no = COALESCE(NULLIF(s.group_no, ''), 'NOGROUP-' || s.wms_no)
+      AND ov.warehouse_code = s.warehouse_code
 LEFT JOIN (
        SELECT wave_no, MAX(status) AS status, MAX(carrier) AS carrier
        FROM tms_status GROUP BY wave_no
@@ -118,7 +135,10 @@ FILTERABLE = (
 def zone_name_map(conn):
     """库区代码 → 中文显示名；只用于展示，不参与筛选/分组。"""
     try:
-        rows = conn.execute("SELECT zone, display_name FROM zone_names").fetchall()
+        rows = conn.execute(
+            "SELECT zone, display_name FROM zone_names "
+            "ORDER BY (warehouse_code <> 'WMWHSE1'), warehouse_code"
+        ).fetchall()
     except Exception:
         return {}
     return {
@@ -264,7 +284,7 @@ def groups_sql(conn, biz_date, user_id=None, filters=None, include_excluded=Fals
     line_sql = "SELECT f.* FROM (%s) f WHERE COALESCE(TRIM(f.group_no_raw), '') <> ''" % line_sql
     sql = """
 SELECT group_no,
-       MAX(warehouse_code) AS warehouse_code,
+       warehouse_code,
        MAX(wave_no) AS wave_no,
        MAX(dealer_short) AS dealer_short,
        MAX(dealer_full) AS dealer_full,
@@ -319,7 +339,7 @@ SELECT group_no,
        CASE WHEN MIN(wave_time) <> '' AND MAX(out_time) <> ''
             THEN (julianday(MAX(out_time)) - julianday(MIN(wave_time))) * 24.0 END AS cycle_h
 FROM (%s)
-GROUP BY group_no
+GROUP BY warehouse_code, group_no
 """ % line_sql
     return sql, params
 
@@ -360,17 +380,21 @@ def pending_waves(conn, biz_date):
     """已登记但当前发运表里还没有数据的波次。"""
     rows = conn.execute(
         "SELECT w.wave_no FROM wave_registry w WHERE w.biz_date=? AND w.deleted_at IS NULL "
-        "AND NOT EXISTS (SELECT 1 FROM ship_lines s WHERE s.wave_no = w.wave_no) "
+        "AND NOT EXISTS (SELECT 1 FROM ship_lines s WHERE s.wave_no = w.wave_no "
+        "AND s.warehouse_code = w.warehouse_code) "
         "ORDER BY w.id",
         (biz_date,),
     ).fetchall()
     return [r["wave_no"] for r in rows]
 
 
-def wave_has_data(conn, wave_no):
-    return bool(
-        conn.execute("SELECT 1 FROM ship_lines WHERE wave_no=? LIMIT 1", (wave_no,)).fetchone()
-    )
+def wave_has_data(conn, wave_no, warehouse_code=None):
+    sql = "SELECT 1 FROM ship_lines WHERE wave_no=?"
+    params = [wave_no]
+    if warehouse_code is not None:
+        sql += " AND warehouse_code=?"
+        params.append(warehouse_code)
+    return bool(conn.execute(sql + " LIMIT 1", params).fetchone())
 
 
 # 不需要组波登记的库区（整波都不出现时才排除该波次）
@@ -400,17 +424,20 @@ def wave_candidates(conn):
         params = list(zones)
     rows = conn.execute(
         "SELECT c.*, COALESCE(n.note,'') AS note FROM ("
-        "SELECT wave_no, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
+        "SELECT wave_no, warehouse_code, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
         "COALESCE(SUM(amount),0) AS amount, MIN(wave_time) AS wave_time, "
         "MIN(order_date) AS order_date, MAX(status) AS status "
         "FROM ship_lines WHERE wave_no IS NOT NULL "
         "   AND NOT EXISTS (SELECT 1 FROM wave_registry w "
-        "                   WHERE w.wave_no = ship_lines.wave_no AND w.deleted_at IS NULL) "
-        "GROUP BY wave_no "
+        "                   WHERE w.wave_no = ship_lines.wave_no "
+        "                     AND w.warehouse_code = ship_lines.warehouse_code "
+        "                     AND w.deleted_at IS NULL) "
+        "GROUP BY wave_no, warehouse_code "
         "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
         "   AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
         + excluded +
         ") c LEFT JOIN wave_candidate_notes n ON n.wave_no = c.wave_no "
+        "  AND n.warehouse_code = c.warehouse_code "
         "ORDER BY c.wave_no DESC",
         params,
     ).fetchall()
@@ -540,11 +567,13 @@ SELECT s.id AS line_id, s.order_date, s.wave_no,
        s.zone, s.doc_type, s.amount,
        s.pick_person, s.check_person, s.pick_time, s.check_time
 FROM ship_lines s
-LEFT JOIN dealer_lookup m ON m.key = s.dealer_full
+LEFT JOIN dealer_lookup m ON m.key = s.dealer_full AND m.warehouse_code = s.warehouse_code
 LEFT JOIN wave_registry wr
        ON wr.wave_no = s.wave_no AND wr.biz_date = {date_key} AND wr.deleted_at IS NULL
+      AND wr.warehouse_code = s.warehouse_code
 LEFT JOIN order_overrides ov
        ON ov.biz_date = {date_key} AND ov.group_no = COALESCE(NULLIF(s.group_no, ''), 'NOGROUP-' || s.wms_no)
+      AND ov.warehouse_code = s.warehouse_code
 WHERE {where}
 """
 
@@ -561,13 +590,30 @@ WORK_KINDS = ("pick", "check", "receive", "putaway")
 WORK_KIND_TITLE = {"pick": "拣货", "check": "复核", "receive": "收货", "putaway": "上架"}
 
 
-def labor_roster_map(conn):
-    """人员名单映射 {person: 组} 与是否已配置。
+def _labor_wh(conn, warehouse_code=None):
+    """解析人效配置所属仓库：显式参数 > 当前连接范围唯一仓；多仓/不限返回 None。"""
+    if warehouse_code:
+        return str(warehouse_code).strip()
+    key = conn_scope_key(conn)
+    if key.startswith("codes:"):
+        codes = [c for c in key[6:].split(",") if c]
+        if len(codes) == 1:
+            return codes[0]
+    return None
+
+
+def labor_roster_map(conn, warehouse_code=None):
+    """人员名单映射 {person: 组} 与是否已配置（按仓库）。
 
     一人只归一个组（pick/check/receive/flexible）；名单为空表示未配置（不按作业记录猜分组）。
     """
+    sql = "SELECT person, group_key FROM labor_group_members"
+    params = []
+    if warehouse_code:
+        sql += " WHERE warehouse_code=?"
+        params.append(str(warehouse_code).strip())
     mapping = {}
-    for row in conn.execute("SELECT person, group_key FROM labor_group_members"):
+    for row in conn.execute(sql, params):
         person = str(row["person"] or "").strip()
         group = str(row["group_key"] or "").strip()
         if person and group in LABOR_GROUPS:
@@ -575,9 +621,9 @@ def labor_roster_map(conn):
     return mapping, bool(mapping)
 
 
-def labor_person_candidates(conn):
+def labor_person_candidates(conn, warehouse_code=None):
     """数据中出现过的姓名 + 拣/复/收/上作业行数 + 最近作业日 + 当前分组。"""
-    mapping, _ = labor_roster_map(conn)
+    mapping, _ = labor_roster_map(conn, warehouse_code=warehouse_code)
     sql = """
         SELECT TRIM(person) AS person,
                SUM(pick_rows) AS pick_rows, SUM(check_rows) AS check_rows,
@@ -639,10 +685,11 @@ def labor_person_candidates(conn):
     return result
 
 
-def labor_roster_update(conn, groups, user_id=None):
-    """整体替换名单（一人一组，四组不得重叠）。返回各组人数。"""
+def labor_roster_update(conn, groups, user_id=None, warehouse_code="WMWHSE1"):
+    """整体替换某仓名单（一人一组，四组不得重叠）。返回各组人数。"""
     if not isinstance(groups, dict):
         raise ValueError("参数格式不正确")
+    warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
     cleaned = {}
     for role in LABOR_GROUPS:
         items = groups.get(role) or []
@@ -677,13 +724,14 @@ def labor_roster_update(conn, groups, user_id=None):
         raise ValueError("同一人只能归一个组：" + "、".join(sorted(set(overlap))[:5]))
     now = db.now_str()
     with db.transaction(conn):
-        conn.execute("DELETE FROM labor_group_members")
+        conn.execute("DELETE FROM labor_group_members WHERE warehouse_code=?", (warehouse_code,))
         for role in LABOR_GROUPS:
             for name in cleaned[role]:
                 conn.execute(
-                    "INSERT INTO labor_group_members(person, group_key, created_by, created_at) "
-                    "VALUES(?,?,?,?)",
-                    (name, role, user_id, now),
+                    "INSERT INTO labor_group_members"
+                    "(warehouse_code, person, group_key, created_by, created_at) "
+                    "VALUES(?,?,?,?,?)",
+                    (warehouse_code, name, role, user_id, now),
                 )
     return {role: len(cleaned[role]) for role in LABOR_GROUPS}
 
@@ -722,16 +770,21 @@ def work_lines_sql(conn, biz_date, user_id=None, role="pick", filters=None,
     return sql, params
 
 
-def work_break_ranges(conn, biz_date):
-    """把全局休息时段展开成当天的 (开始, 结束) datetime 列表。"""
+def work_break_ranges(conn, biz_date, warehouse_code=None):
+    """把休息时段展开成当天的 (开始, 结束) datetime 列表（按仓库，相同区间去重）。"""
     try:
         base = datetime.strptime(biz_date, "%Y-%m-%d")
     except (TypeError, ValueError):
         return []
+    sql = "SELECT start_time, end_time FROM work_breaks WHERE enabled=1"
+    params = []
+    if warehouse_code:
+        sql += " AND warehouse_code=?"
+        params.append(str(warehouse_code).strip())
+    sql += " ORDER BY start_time"
     ranges = []
-    for row in conn.execute(
-        "SELECT start_time, end_time FROM work_breaks WHERE enabled=1 ORDER BY start_time"
-    ):
+    seen = set()
+    for row in conn.execute(sql, params):
         try:
             sh, sm = str(row["start_time"]).split(":")[:2]
             eh, em = str(row["end_time"]).split(":")[:2]
@@ -739,15 +792,18 @@ def work_break_ranges(conn, biz_date):
             end = base.replace(hour=int(eh), minute=int(em), second=0)
         except (ValueError, AttributeError):
             continue
-        if end <= start:
+        if end <= start or (start, end) in seen:
             continue
+        seen.add((start, end))
         ranges.append((start, end))
     return ranges
 
 
-def labor_gap_minutes(conn):
+def labor_gap_minutes(conn, warehouse_code=None):
+    wh = _labor_wh(conn, warehouse_code)
+    key = ("labor_gap_minutes:" + wh) if wh else "labor_gap_minutes"
     try:
-        return max(1, min(240, int(db.get_meta(conn, "labor_gap_minutes") or 30)))
+        return max(1, min(240, int(db.get_meta(conn, key) or 30)))
     except (TypeError, ValueError):
         return 30
 
@@ -790,29 +846,34 @@ def inbound_day_stats(conn, biz_date, warehouse_code=None):
     return out
 
 
-def labor_remarks_map(conn, biz_date):
-    """当天每人的备注 {person: {note, updated_at}}。"""
+def labor_remarks_map(conn, biz_date, warehouse_code=None):
+    """当天每人的备注 {person: {note, updated_at}}（按仓库）。"""
+    sql = "SELECT person, note, updated_at FROM labor_remarks WHERE biz_date=?"
+    params = [biz_date]
+    if warehouse_code:
+        sql += " AND warehouse_code=?"
+        params.append(str(warehouse_code).strip())
     return {
         str(row["person"]): {"note": row["note"] or "", "updated_at": row["updated_at"]}
-        for row in conn.execute(
-            "SELECT person, note, updated_at FROM labor_remarks WHERE biz_date=?", (biz_date,)
-        )
+        for row in conn.execute(sql, params)
     }
 
 
-def labor_remark_set(conn, biz_date, person, note, user_id=None):
-    """写/删备注（空备注=删除）。返回是否还保留备注。"""
+def labor_remark_set(conn, biz_date, person, note, user_id=None, warehouse_code="WMWHSE1"):
+    """写/删某仓备注（空备注=删除）。返回是否还保留备注。"""
+    warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
     note = str(note or "").strip()[:200]
     if not note:
         conn.execute(
-            "DELETE FROM labor_remarks WHERE biz_date=? AND person=?", (biz_date, person)
+            "DELETE FROM labor_remarks WHERE biz_date=? AND person=? AND warehouse_code=?",
+            (biz_date, person, warehouse_code),
         )
         return False
     conn.execute(
-        "INSERT INTO labor_remarks(biz_date, person, note, updated_by, updated_at) "
-        "VALUES(?,?,?,?,?) ON CONFLICT(biz_date, person) DO UPDATE SET "
+        "INSERT INTO labor_remarks(biz_date, person, note, updated_by, updated_at, warehouse_code) "
+        "VALUES(?,?,?,?,?,?) ON CONFLICT(biz_date, person, warehouse_code) DO UPDATE SET "
         "note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
-        (biz_date, person, note, user_id, db.now_str()),
+        (biz_date, person, note, user_id, db.now_str(), warehouse_code),
     )
     return True
 
@@ -910,10 +971,10 @@ def _advance_work_minutes(cur, need, breaks):
     return cur + timedelta(minutes=need)
 
 
-def _roster_signature(conn):
+def _roster_signature(conn, warehouse_code=None):
     """人员名单指纹：名单变了，只按数据版本失效的缓存也要立刻换键。"""
     try:
-        mapping, _configured = labor_roster_map(conn)
+        mapping, _configured = labor_roster_map(conn, warehouse_code=warehouse_code)
     except Exception:  # noqa: BLE001 - 名单表异常时退回只用数据版本
         return ()
     return tuple(sorted(mapping.items()))
@@ -935,8 +996,8 @@ def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True, in
                                     warehouse_code=warehouse_code)
     key = (
         "labor_stats", biz_date, user_id, bool(apply_roster), bool(include_all),
-        warehouse_code,
-        _roster_signature(conn), db.get_version(conn),
+        warehouse_code, conn_scope_key(conn),
+        _roster_signature(conn, warehouse_code), db.get_version(conn),
     )
     return _LABOR_STATS_CACHE.get_or_compute(
         key,
@@ -1060,7 +1121,7 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
       - 人效 = 行数 ÷ 有效作业小时；人工校正优先
       - 名单已配置时名单外人员进 ungrouped；include_all=True 时名单内零作业人员也返回
     """
-    mapping = roster if roster is not None else labor_roster_map(conn)[0]
+    mapping = roster if roster is not None else labor_roster_map(conn, warehouse_code=warehouse_code)[0]
     configured = bool(mapping)
     allowed = sorted(mapping) if (apply_roster and configured) else None
     allowed_set = set(allowed) if allowed is not None else None
@@ -1090,8 +1151,8 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
         hourly_people.setdefault(hour, {kind: set() for kind in WORK_KINDS})
         return bucket
 
-    gap_cap = labor_gap_minutes(conn)
-    breaks = work_break_ranges(conn, biz_date)
+    gap_cap = labor_gap_minutes(conn, warehouse_code)
+    breaks = work_break_ranges(conn, biz_date, warehouse_code)
     role_group_sets = {}
 
 
@@ -1207,12 +1268,13 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
             bucket[kind + "_people"] = len(sets.get(kind) or ())
 
     adjust = {}
-    if warehouse_code is None:
-        for row in conn.execute(
-            "SELECT person, role, hours FROM labor_adjust WHERE biz_date=? AND hours IS NOT NULL",
-            (biz_date,),
-        ):
-            adjust[(row["person"], row["role"])] = float(row["hours"])
+    adjust_sql = "SELECT person, role, hours FROM labor_adjust WHERE biz_date=? AND hours IS NOT NULL"
+    adjust_params = [biz_date]
+    if warehouse_code:
+        adjust_sql += " AND warehouse_code=?"
+        adjust_params.append(warehouse_code)
+    for row in conn.execute(adjust_sql, adjust_params):
+        adjust[(row["person"], row["role"])] = float(row["hours"])
 
     if include_all:
         # 人员明细页要看到名单内「当天没有作业行」的人；只补名单内人员，避免把
@@ -1293,14 +1355,14 @@ def labor_archive_rows(conn, biz_date, user_id=None, warehouse_code=None):
     return rows
 
 
-def labor_archive_stats(conn, biz_date, roster=None, apply_roster=True):
+def labor_archive_stats(conn, biz_date, roster=None, apply_roster=True, warehouse_code=None):
     """归档口径的人工作业量：结构与 labor_stats 一致（小时趋势为空）。
 
     归档表保存全量人员；页面读取时按名单过滤；数据源归档查看传 apply_roster=False。
     """
-    mapping = roster if roster is not None else labor_roster_map(conn)[0]
+    mapping = roster if roster is not None else labor_roster_map(conn, warehouse_code=warehouse_code)[0]
     configured = bool(mapping)
-    raw_rows = labor_archive_get(conn, biz_date)
+    raw_rows = labor_archive_get(conn, biz_date, warehouse_code=warehouse_code)
     people = {}
     meta = raw_rows[0]["archived_at"] if raw_rows else None
     ungrouped = {
@@ -1370,13 +1432,14 @@ def labor_archive_dates(conn):
     ]
 
 
-def labor_archive_get(conn, biz_date):
-    return [
-        dict(r)
-        for r in conn.execute(
-            "SELECT * FROM labor_archive WHERE biz_date=? ORDER BY role, rows DESC", (biz_date,)
-        )
-    ]
+def labor_archive_get(conn, biz_date, warehouse_code=None):
+    sql = "SELECT * FROM labor_archive WHERE biz_date=?"
+    params = [biz_date]
+    if warehouse_code:
+        sql += " AND warehouse_code=?"
+        params.append(str(warehouse_code).strip())
+    sql += " ORDER BY role, rows DESC"
+    return [dict(r) for r in conn.execute(sql, params)]
 
 
 # ---------------------------------------------------------------- 人工作业量汇总（周/月/季度）
@@ -1423,7 +1486,10 @@ def _labor_records(conn, start, end, user_id=None):
     """
     start_s = start.isoformat() if hasattr(start, "isoformat") else str(start)
     end_s = end.isoformat() if hasattr(end, "isoformat") else str(end)
-    key = ("labor_records", str(db.DB_PATH), start_s, end_s, user_id, db.get_version(conn))
+    key = (
+        "labor_records", str(db.DB_PATH), start_s, end_s, user_id,
+        conn_scope_key(conn), db.get_version(conn),
+    )
     return _LABOR_RECORDS_CACHE.get_or_compute(
         key,
         lambda: _labor_records_compute(conn, start_s, end_s, user_id),
@@ -1747,7 +1813,7 @@ def labor_summary(conn, anchor, period="week", offset=0, user_id=None, with_amou
     """
     key = (
         "labor_summary", anchor, period, offset, user_id, bool(with_amount),
-        _roster_signature(conn), db.get_version(conn),
+        conn_scope_key(conn), _roster_signature(conn), db.get_version(conn),
     )
     return _LABOR_SUMMARY_CACHE.get_or_compute(
         key,
@@ -1897,7 +1963,7 @@ def previous_labor_date(conn, biz_date):
 
     结果按「基准日 + 数据版本」缓存 60 秒：人效页每个“较上一作业日”的 KPI 都会要它。
     """
-    key = ("prev_labor_date", biz_date, db.get_version(conn))
+    key = ("prev_labor_date", biz_date, conn_scope_key(conn), db.get_version(conn))
     return _PREV_DATE_CACHE.get_or_compute(
         key, lambda: _previous_labor_date_uncached(conn, biz_date)
     )
@@ -1922,9 +1988,9 @@ def _previous_labor_date_uncached(conn, biz_date):
 
 
 # ---------------------------------------------------------------- 线路完成情况（预警用）
-def route_completion(conn, biz_date, user_id=None):
+def route_completion(conn, biz_date, user_id=None, warehouse_code=None):
     """按线路的复核完成率（按行数），预警引擎与看板共用。"""
-    gsql, gp = groups_sql(conn, biz_date, user_id)
+    gsql, gp = groups_sql(conn, biz_date, user_id, warehouse_code=warehouse_code)
     rows = conn.execute(
         "SELECT COALESCE(route,'未映射') AS route, COUNT(*) AS groups, "
         "COALESCE(SUM(lines),0) AS lines, COALESCE(SUM(checked),0) AS checked "
@@ -2541,6 +2607,7 @@ def order_groups(conn, biz_date, user_id=None, with_amount=True, mode="live",
                 "seq": offset + idx + 1,
                 "group_no": r["group_no"],
                 "group_no_label": group_label(r["group_no"]),
+                "warehouse_code": r["warehouse_code"],
                 "dealer": r["dealer_short"],
                 "lines": r["lines"],
                 "amount": round(float(r["amount"] or 0), 2) if with_amount else None,

@@ -70,7 +70,7 @@ BO_BASE = (
 )
 
 VIEW_SQL = """
--- v2: pms_line includes warehouse_code
+-- v3: pms_dealer_owner scoped by warehouse_code
 DROP VIEW IF EXISTS v_pms_calc;
 CREATE VIEW v_pms_calc AS
 WITH base AS (
@@ -84,7 +84,8 @@ WITH base AS (
     COALESCE(NULLIF(TRIM(d.region_group),''),'未分配')       AS region_group
   FROM pms_line l
   LEFT JOIN pms_newpart n ON n.part_code = l.part_code
-  LEFT JOIN pms_dealer_owner d ON d.dealer_code = l.dealer_code
+  LEFT JOIN pms_dealer_owner d
+    ON d.dealer_code = l.dealer_code AND d.warehouse_code = l.warehouse_code
 ),
 flagged AS (
   SELECT

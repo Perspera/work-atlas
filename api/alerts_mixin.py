@@ -3,10 +3,12 @@
 
 from backend.domain import alerts
 from backend.core import db
+from backend.core import warehouses as wh
 import re
 from backend.domain import rules
 
 from api.runtime import HUB, ApiError
+from api.data_mixin import _resolve_target_warehouse
 
 
 class AlertsMixin:
@@ -36,8 +38,14 @@ class AlertsMixin:
     def api_alerts_read(self, _match, _query):
         self.require("page.alerts")
         body = self.read_json()
+        selected = str(self.user.get("selected_warehouse") or "").strip()
+        if wh.is_hq_user(self.conn, self.user["id"]) and not selected:
+            codes = None
+        else:
+            codes = wh.effective_warehouse_codes(self.conn, self.user)
         count = alerts.mark_read(
-            self.conn, self.user["id"], ids=body.get("ids") or [], all_users=bool(body.get("all"))
+            self.conn, self.user["id"], ids=body.get("ids") or [], all_users=bool(body.get("all")),
+            warehouse_codes=codes,
         )
         self.json_out(
             {"ok": True, "count": count, "unread": alerts.unread_count(self.conn, self.user["id"])}
@@ -85,11 +93,20 @@ class AlertsMixin:
         )
         users = []
         if "action.alerts.manage" in self.perms:
+            if wh.is_hq_user(self.conn, self.user["id"]):
+                user_rows = self.conn.execute(
+                    "SELECT id, username, display_name FROM users WHERE status='active' ORDER BY id"
+                ).fetchall()
+            else:
+                bid = wh.get_user_branch_id(self.conn, self.user["id"])
+                user_rows = self.conn.execute(
+                    "SELECT id, username, display_name FROM users "
+                    "WHERE status='active' AND branch_id=? ORDER BY id",
+                    (bid,),
+                ).fetchall()
             users = [
                 {"id": r["id"], "username": r["username"], "display_name": r["display_name"]}
-                for r in self.conn.execute(
-                    "SELECT id, username, display_name FROM users WHERE status='active' ORDER BY id"
-                )
+                for r in user_rows
             ]
         self.json_out(
             {
@@ -115,6 +132,30 @@ class AlertsMixin:
         warehouse = (body.get("warehouse") or "").strip()
         if not warehouse:
             raise ApiError(400, "缺少仓库")
+        req_wh = str(body.get("warehouse_code") or "").strip()
+        if req_wh:
+            target_wh = _resolve_target_warehouse(self.conn, self.user, requested=req_wh)
+        else:
+            rows = self.conn.execute(
+                "SELECT DISTINCT warehouse_code FROM ship_lines WHERE warehouse=? "
+                "AND warehouse_code IS NOT NULL AND warehouse_code<>''",
+                (warehouse,),
+            ).fetchall()
+            codes = [
+                r["warehouse_code"] for r in rows
+                if wh.user_can_access_warehouse(self.conn, self.user, r["warehouse_code"])
+            ]
+            if len(codes) == 1:
+                target_wh = codes[0]
+            else:
+                target_wh = _resolve_target_warehouse(self.conn, self.user, requested=None)
+        mapped = self.conn.execute(
+            "SELECT 1 FROM ship_lines WHERE warehouse=? AND warehouse_code=? LIMIT 1",
+            (warehouse, target_wh),
+        ).fetchone()
+        target_info = wh.get_warehouse(self.conn, target_wh) or {}
+        if not mapped and target_info.get("name") != warehouse:
+            raise ApiError(403, "无权配置该仓库的排班")
         off_time = (body.get("off_time") or "").strip()
         if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", off_time):
             raise ApiError(400, "下班时间格式应为 HH:MM")
@@ -125,17 +166,20 @@ class AlertsMixin:
             except (TypeError, ValueError):
                 raise ApiError(400, "模板不正确")
             if not self.conn.execute(
-                "SELECT 1 FROM alert_templates WHERE id=?", (template_id,)
+                "SELECT 1 FROM alert_templates WHERE id=? AND warehouse_code=?",
+                (template_id, target_wh),
             ).fetchone():
                 raise ApiError(400, "模板不存在")
         else:
             template_id = None
-        alerts.save_shift(self.conn, date, warehouse, off_time, template_id)
+        alerts.save_shift(
+            self.conn, date, warehouse, off_time, template_id, warehouse_code=target_wh
+        )
         db.audit(self.conn, self.user, self.client_ip(), "alerts.shift.save", warehouse,
-                 "%s %s %s" % (date, off_time, template_id or ""))
+                 "%s %s %s wh=%s" % (date, off_time, template_id or "", target_wh))
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
-        self.json_out({"ok": True})
+        self.json_out({"ok": True, "warehouse_code": target_wh})
 
     def api_alert_template_save(self, _match, _query):
         self.require("action.alerts.manage")
@@ -163,18 +207,36 @@ class AlertsMixin:
             cleaned.append({"route": route, "warn_time": warn_time})
         if "" not in seen:
             cleaned.append({"route": "", "warn_time": alerts.DEFAULT_WARN_TIME})
+        req_wh = str(body.get("warehouse_code") or "").strip()
+        if req_wh:
+            target_wh = _resolve_target_warehouse(self.conn, self.user, requested=req_wh)
+        elif body.get("id"):
+            row = self.conn.execute(
+                "SELECT warehouse_code FROM alert_templates WHERE id=?",
+                (int(body.get("id")),),
+            ).fetchone()
+            if not row:
+                raise ApiError(400, "模板不存在")
+            target_wh = row["warehouse_code"] or "WMWHSE1"
+            if not wh.user_can_access_warehouse(self.conn, self.user, target_wh):
+                raise ApiError(403, "无权修改该仓库的预警模板")
+        else:
+            target_wh = _resolve_target_warehouse(self.conn, self.user, requested=None)
         try:
             tid = alerts.save_template(self.conn, {
                 "id": body.get("id"),
                 "name": name,
                 "is_default": bool(body.get("is_default")),
                 "lines": cleaned,
-            })
+            }, warehouse_code=target_wh)
+        except ValueError as exc:
+            raise ApiError(400, str(exc))
         except Exception as exc:  # sqlite UNIQUE 等
             if "UNIQUE" in str(exc).upper():
                 raise ApiError(400, "模板名称已存在")
             raise
-        db.audit(self.conn, self.user, self.client_ip(), "alerts.template.save", str(tid), name)
+        db.audit(self.conn, self.user, self.client_ip(), "alerts.template.save", str(tid),
+                 "%s wh=%s" % (name, target_wh))
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True, "id": tid})
@@ -182,7 +244,15 @@ class AlertsMixin:
     def api_alert_template_delete(self, match, _query):
         self.require("action.alerts.manage")
         template_id = int(match.group(1))
-        ok, message = alerts.delete_template(self.conn, template_id)
+        row = self.conn.execute(
+            "SELECT warehouse_code FROM alert_templates WHERE id=?", (template_id,)
+        ).fetchone()
+        target_wh = None
+        if row:
+            target_wh = row["warehouse_code"] or "WMWHSE1"
+            if not wh.user_can_access_warehouse(self.conn, self.user, target_wh):
+                raise ApiError(403, "无权删除该仓库的预警模板")
+        ok, message = alerts.delete_template(self.conn, template_id, warehouse_code=target_wh)
         if not ok:
             raise ApiError(400, message)
         db.audit(self.conn, self.user, self.client_ip(), "alerts.template.delete", str(template_id))
@@ -196,26 +266,47 @@ class AlertsMixin:
         route = (body.get("route") or "").strip()
         if not route:
             raise ApiError(400, "缺少线路")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         enabled = 1 if body.get("enabled", True) else 0
         # 截止时间已改由「仓库下班时间 − 提前分钟」派生；这里只保留启用与负责人
         self.conn.execute(
-            "INSERT INTO route_settings(route, deadline, enabled, updated_at) VALUES(?,?,?,?) "
-            "ON CONFLICT(route) DO UPDATE SET enabled=excluded.enabled, "
+            "INSERT INTO route_settings(warehouse_code, route, deadline, enabled, updated_at) "
+            "VALUES(?,?,?,?,?) "
+            "ON CONFLICT(warehouse_code, route) DO UPDATE SET enabled=excluded.enabled, "
             "updated_at=excluded.updated_at",
-            (route, alerts.default_deadline(route), enabled, db.now_str()),
+            (target_wh, route, alerts.default_deadline(route), enabled, db.now_str()),
         )
         if isinstance(body.get("owners"), list):
-            self.conn.execute("DELETE FROM route_owners WHERE route=?", (route,))
+            owner_ids = []
             for user_id in body["owners"]:
                 try:
-                    self.conn.execute(
-                        "INSERT OR IGNORE INTO route_owners(route, user_id) VALUES(?,?)",
-                        (route, int(user_id)),
-                    )
+                    owner_ids.append(int(user_id))
                 except (TypeError, ValueError):
                     continue
+            if not wh.is_hq_user(self.conn, self.user["id"]):
+                bid = wh.get_user_branch_id(self.conn, self.user["id"])
+                allowed_ids = {
+                    r["id"]
+                    for r in self.conn.execute(
+                        "SELECT id FROM users WHERE branch_id=?", (bid,)
+                    )
+                }
+                if any(uid not in allowed_ids for uid in owner_ids):
+                    raise ApiError(403, "只能指派本分公司账号为预警负责人")
+            self.conn.execute(
+                "DELETE FROM route_owners WHERE warehouse_code=? AND route=?",
+                (target_wh, route),
+            )
+            for user_id in owner_ids:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO route_owners(warehouse_code, route, user_id) "
+                    "VALUES(?,?,?)",
+                    (target_wh, route, user_id),
+                )
         db.audit(self.conn, self.user, self.client_ip(), "alerts.route.save", route,
-                 "enabled=%d" % enabled)
+                 "enabled=%d wh=%s" % (enabled, target_wh))
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})

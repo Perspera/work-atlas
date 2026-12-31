@@ -21,7 +21,18 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _WINDOW_KEYS = ("ship_tracking", "receipt_putaway")
 SCOPE_TABLES = ("ship_lines", "inbound_lines")
 ARCHIVE_TABLES = ("daily_archive", "labor_archive", "battery_daily_archive", "outbound_archive_snapshots")
-READ_SCOPE_TABLES = SCOPE_TABLES + ARCHIVE_TABLES
+# 波次登记/候选备注/订单组覆盖也已带 warehouse_code：只读请求自动挂 TEMP VIEW 过滤；
+# 写接口不走视图（否则会拒绝写入），由 API 层显式校验并写入当前可见仓。
+WAVE_SCOPE_TABLES = ("wave_registry", "wave_candidate_notes", "order_overrides")
+# 按仓库隔离的业务配置表：只读请求自动挂 TEMP VIEW 过滤；写接口显式写入目标仓库。
+CONFIG_SCOPE_TABLES = (
+    "dealer_map", "dealer_lookup", "zone_names",
+    "battery_dealer_map", "battery_sales_history",
+    "labor_group_members", "work_breaks", "labor_adjust", "labor_remarks",
+    "route_settings", "route_owners", "alert_templates", "warehouse_shifts", "notifications",
+    "dashboards",
+)
+READ_SCOPE_TABLES = SCOPE_TABLES + ARCHIVE_TABLES + WAVE_SCOPE_TABLES + CONFIG_SCOPE_TABLES
 
 
 class WarehouseError(ValueError):
@@ -258,6 +269,18 @@ def scope_clause(conn, user, column="warehouse_code", alias=""):
         return " AND 1=0", []
     marks = ",".join("?" * len(codes))
     return " AND %s IN (%s)" % (col, marks), codes
+
+
+def user_can_access_warehouse(conn, user, code):
+    """当前账号是否有权读写指定仓库的数据（写接口逐行校验用）。"""
+    code = str(code or "").strip()
+    if not code or not user or user.get("id") is None:
+        return False
+    uid = int(user["id"])
+    selected = str(user.get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
+    if is_hq_user(conn, uid) and not selected:
+        return True
+    return code in effective_warehouse_codes(conn, user)
 
 
 def user_scope(conn, user):

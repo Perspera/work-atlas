@@ -57,8 +57,10 @@ FROM (
     FROM main.ship_lines s
     INNER JOIN main.wave_registry wr
             ON wr.wave_no = s.wave_no AND wr.biz_date = ? AND wr.deleted_at IS NULL
+           AND wr.warehouse_code = s.warehouse_code
     LEFT JOIN main.order_overrides ov
            ON ov.biz_date = ? AND ov.group_no = COALESCE(NULLIF(s.group_no, ''), 'NOGROUP-' || s.wms_no)
+          AND ov.warehouse_code = s.warehouse_code
   ) f
   WHERE COALESCE(f.include_flag, 1) = 1
     AND COALESCE(TRIM(f.group_no_raw), '') <> ''
@@ -117,9 +119,11 @@ SELECT s.warehouse_code AS warehouse_code,
 FROM main.ship_lines s
 INNER JOIN main.wave_registry wr
         ON wr.wave_no = s.wave_no AND wr.biz_date = ? AND wr.deleted_at IS NULL
+       AND wr.warehouse_code = s.warehouse_code
 LEFT JOIN main.order_overrides ov
        ON ov.biz_date = ? AND ov.group_no = COALESCE(NULLIF(s.group_no, ''), 'NOGROUP-' || s.wms_no)
-LEFT JOIN main.dealer_lookup m ON m.key = s.dealer_full
+      AND ov.warehouse_code = s.warehouse_code
+LEFT JOIN main.dealer_lookup m ON m.key = s.dealer_full AND m.warehouse_code = s.warehouse_code
 WHERE COALESCE(ov.include_flag, 1) = 1
 GROUP BY s.warehouse_code, s.zone, route, s.doc_type, s.status
 """

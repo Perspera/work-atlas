@@ -106,13 +106,15 @@ CREATE TABLE IF NOT EXISTS pms_meta (
   v TEXT
 );
 
--- 经销商负责人映射（初版从一期加工表导入，之后在系统里维护）
+-- 经销商负责人映射（按仓库隔离；初版从一期加工表导入，之后在系统里维护）
 CREATE TABLE IF NOT EXISTS pms_dealer_owner (
-  dealer_code  TEXT PRIMARY KEY,
+  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',
+  dealer_code  TEXT NOT NULL,
   dealer_name  TEXT,
   region_group TEXT,
   owner        TEXT,
-  updated_at   TEXT
+  updated_at   TEXT,
+  PRIMARY KEY(warehouse_code, dealer_code)
 );
 
 -- 新品清单（按月导入，系统记录清单月份）
@@ -633,6 +635,30 @@ def _migrate_pms_warehouse_scope(conn):
                 "SELECT " + wh_expr + ", stat_month, stat_date, metric, denom, numer FROM pms_metric_daily;"
                 "DROP TABLE pms_metric_daily;"
                 "ALTER TABLE pms_metric_daily_new RENAME TO pms_metric_daily;"
+            )
+    owner_info = list(conn.execute("PRAGMA table_info(pms_dealer_owner)"))
+    if owner_info:
+        pk_cols = [r[1] for r in sorted([x for x in owner_info if x[5] > 0], key=lambda x: x[5])]
+        if "warehouse_code" not in pk_cols:
+            has_wh = any(r[1] == "warehouse_code" for r in owner_info)
+            wh_expr = "COALESCE(NULLIF(TRIM(warehouse_code),''), 'WMWHSE1')" if has_wh else "'WMWHSE1'"
+            conn.executescript(
+                "DROP TABLE IF EXISTS pms_dealer_owner_new;"
+                "CREATE TABLE pms_dealer_owner_new ("
+                "  warehouse_code TEXT NOT NULL DEFAULT 'WMWHSE1',"
+                "  dealer_code TEXT NOT NULL,"
+                "  dealer_name TEXT,"
+                "  region_group TEXT,"
+                "  owner TEXT,"
+                "  updated_at TEXT,"
+                "  PRIMARY KEY(warehouse_code, dealer_code)"
+                ");"
+                "INSERT OR REPLACE INTO pms_dealer_owner_new "
+                "(warehouse_code, dealer_code, dealer_name, region_group, owner, updated_at) "
+                "SELECT " + wh_expr + ", dealer_code, dealer_name, region_group, owner, updated_at "
+                "FROM pms_dealer_owner;"
+                "DROP TABLE pms_dealer_owner;"
+                "ALTER TABLE pms_dealer_owner_new RENAME TO pms_dealer_owner;"
             )
 
 

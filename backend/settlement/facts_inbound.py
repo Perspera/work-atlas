@@ -176,13 +176,13 @@ def compute_inbound_person_day(conn, warehouse_code, biz_date):
     from backend.domain import rules  # 延迟导入：复用现有工时/休息时段/校正口径，避免重复实现
 
     data = rules.inbound_day_stats(conn, biz_date, warehouse_code=warehouse_code)
-    gap_cap = rules.labor_gap_minutes(conn)
-    breaks = rules.work_break_ranges(conn, biz_date)
+    gap_cap = rules.labor_gap_minutes(conn, warehouse_code)
+    breaks = rules.work_break_ranges(conn, biz_date, warehouse_code)
     adjust = {}
     for row in conn.execute(
-        "SELECT person, role, hours FROM labor_adjust WHERE biz_date=? AND role IN ('receive','putaway') "
-        "AND hours IS NOT NULL",
-        (biz_date,),
+        "SELECT person, role, hours FROM labor_adjust WHERE biz_date=? AND warehouse_code=? "
+        "AND role IN ('receive','putaway') AND hours IS NOT NULL",
+        (biz_date, warehouse_code),
     ):
         adjust[(str(row["person"] or "").strip(), str(row["role"]))] = float(row["hours"] or 0)
 

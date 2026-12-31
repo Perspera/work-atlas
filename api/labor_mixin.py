@@ -8,6 +8,7 @@ from backend.domain import rules
 from backend.domain import widgets
 
 from api.runtime import HUB, ApiError
+from api.data_mixin import _resolve_target_warehouse
 
 
 class LaborMixin:
@@ -93,13 +94,21 @@ class LaborMixin:
     def api_labor_groups_save(self, _match, _query):
         self.require("action.labor.groups")
         body = self.read_json()
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         try:
-            counts = rules.labor_roster_update(self.conn, body, self.user["id"])
+            counts = rules.labor_roster_update(
+                self.conn, body, self.user["id"], warehouse_code=target_wh
+            )
         except ValueError as exc:
             raise ApiError(400, str(exc))
         db.audit(
             self.conn, self.user, self.client_ip(), "labor.groups", "",
-            " / ".join("%s=%s" % (group, counts[group]) for group in rules.LABOR_GROUPS),
+            "warehouse=%s %s" % (
+                target_wh,
+                " / ".join("%s=%s" % (group, counts[group]) for group in rules.LABOR_GROUPS),
+            ),
         )
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
@@ -136,6 +145,9 @@ class LaborMixin:
     def api_labor_settings_save(self, _match, _query):
         self.require("action.labor.settings")
         body = self.read_json()
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         gap = body.get("gap_minutes")
         if gap is not None:
             try:
@@ -144,7 +156,7 @@ class LaborMixin:
                 raise ApiError(400, "间隔阈值必须是整数分钟")
             if gap < 1 or gap > 240:
                 raise ApiError(400, "间隔阈值应在 1~240 分钟之间")
-            db.set_meta(self.conn, "labor_gap_minutes", str(gap))
+            db.set_meta(self.conn, "labor_gap_minutes:" + target_wh, str(gap))
         breaks = body.get("breaks")
         if isinstance(breaks, list):
             cleaned = []
@@ -161,14 +173,17 @@ class LaborMixin:
                      (item.get("note") or "")[:60])
                 )
             with db.transaction(self.conn):
-                self.conn.execute("DELETE FROM work_breaks")
+                self.conn.execute(
+                    "DELETE FROM work_breaks WHERE warehouse_code=?", (target_wh,)
+                )
                 for row in cleaned:
                     self.conn.execute(
-                        "INSERT INTO work_breaks(start_time, end_time, enabled, note, updated_at) "
-                        "VALUES(?,?,?,?,?)",
-                        (row[0], row[1], row[2], row[3], db.now_str()),
+                        "INSERT INTO work_breaks(warehouse_code, start_time, end_time, enabled, "
+                        "note, updated_at) VALUES(?,?,?,?,?,?)",
+                        (target_wh, row[0], row[1], row[2], row[3], db.now_str()),
                     )
-        db.audit(self.conn, self.user, self.client_ip(), "labor.settings", "", "gap=%s" % gap)
+        db.audit(self.conn, self.user, self.client_ip(), "labor.settings", "",
+                 "warehouse=%s gap=%s" % (target_wh, gap))
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         payload = self._labor_settings_payload()
@@ -202,11 +217,15 @@ class LaborMixin:
             role = "all"
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date) or not person:
             raise ApiError(400, "参数不完整")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         hours = body.get("hours")
         if hours in (None, ""):
             self.conn.execute(
-                "DELETE FROM labor_adjust WHERE biz_date=? AND person=? AND role=?",
-                (date, person, role),
+                "DELETE FROM labor_adjust WHERE biz_date=? AND person=? AND role=? "
+                "AND warehouse_code=?",
+                (date, person, role, target_wh),
             )
             action = "labor.adjust.clear"
         else:
@@ -217,16 +236,17 @@ class LaborMixin:
             if hours < 0 or hours > 24:
                 raise ApiError(400, "工时应在 0~24 小时之间")
             self.conn.execute(
-                "INSERT INTO labor_adjust(biz_date, person, role, hours, note, updated_by, updated_at) "
-                "VALUES(?,?,?,?,?,?,?) ON CONFLICT(biz_date, person, role) DO UPDATE SET "
+                "INSERT INTO labor_adjust(biz_date, person, role, hours, note, updated_by, "
+                "updated_at, warehouse_code) VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(biz_date, person, role, warehouse_code) DO UPDATE SET "
                 "hours=excluded.hours, note=excluded.note, updated_by=excluded.updated_by, "
                 "updated_at=excluded.updated_at",
                 (date, person, role, hours, (body.get("note") or "")[:200],
-                 self.user["id"], db.now_str()),
+                 self.user["id"], db.now_str(), target_wh),
             )
             action = "labor.adjust"
         db.audit(self.conn, self.user, self.client_ip(), action,
-                 "%s %s/%s" % (date, person, role), str(hours))
+                 "%s %s/%s" % (date, person, role), "warehouse=%s hours=%s" % (target_wh, hours))
         db.bump_version(self.conn)
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
@@ -293,10 +313,16 @@ class LaborMixin:
         note = (body.get("note") or "").strip()[:200]
         if not re.match(r"^\d{4}-\d{2}-\d{2}$", date) or not person:
             raise ApiError(400, "参数不完整")
-        saved = rules.labor_remark_set(self.conn, date, person, note, self.user["id"])
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
+        saved = rules.labor_remark_set(
+            self.conn, date, person, note, self.user["id"], warehouse_code=target_wh
+        )
         db.audit(
             self.conn, self.user, self.client_ip(), "labor.remark",
-            "%s %s" % (date, person), "已保存" if saved else "已清空",
+            "%s %s" % (date, person),
+            ("warehouse=%s " % target_wh) + ("已保存" if saved else "已清空"),
         )
         self.json_out({"ok": True, "note": note if saved else ""})
 

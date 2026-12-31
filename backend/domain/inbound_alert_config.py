@@ -183,12 +183,13 @@ def get_warehouse_settings(sconn, warehouse_code):
     }
 
 
-def list_alert_settings(conn, sconn):
-    """返回全部启用仓库的阈值设置（管理员配置弹窗使用）。"""
+def list_alert_settings(conn, sconn, codes=None):
+    """返回启用仓库的阈值设置；传入 codes 时只返回该账号可见仓。"""
     warehouses_out = []
+    allowed = None if codes is None else {str(c).strip() for c in codes if str(c or "").strip()}
     for warehouse in warehouses.list_warehouses(conn, enabled_only=True):
         code = str(warehouse.get("code") or "")
-        if not code:
+        if not code or (allowed is not None and code not in allowed):
             continue
         state = get_warehouse_settings(sconn, code)
         state["warehouse_name"] = warehouse.get("name") or code

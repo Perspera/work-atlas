@@ -215,9 +215,17 @@ def normalize(raw):
     return out
 
 
-def load(conn):
+def meta_key(warehouse_code=None):
+    """大屏配置按仓库隔离：WMWHSE1 兼容旧 meta 键 screen_config。"""
+    code = str(warehouse_code or "").strip()
+    if not code or code == "WMWHSE1":
+        return "screen_config"
+    return "screen_config:" + code
+
+
+def load(conn, warehouse_code=None):
     """读 meta 里的配置并归一；没存过 / 存坏了就返回默认。"""
-    raw = db.get_meta(conn, "screen_config", "")
+    raw = db.get_meta(conn, meta_key(warehouse_code), "")
     parsed = None
     if raw:
         try:

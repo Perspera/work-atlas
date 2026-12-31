@@ -616,6 +616,11 @@ class AdminMixin:
 
         clauses = ["1=1"]
         params = []
+        if not self._is_hq_admin():
+            clauses.append(
+                "COALESCE(user_id, -1) IN (SELECT id FROM users WHERE branch_id=?)"
+            )
+            params.append(self._caller_branch_id())
         if user:
             clauses.append("LOWER(COALESCE(username,'')) LIKE ?")
             params.append("%" + user.lower() + "%")
@@ -662,9 +667,17 @@ class AdminMixin:
         actions = [r["action"] for r in self.conn.execute(
             "SELECT DISTINCT action FROM audit_log WHERE COALESCE(action,'')<>'' ORDER BY action"
         )]
-        users = [r["username"] for r in self.conn.execute(
-            "SELECT DISTINCT username FROM audit_log WHERE COALESCE(username,'')<>'' ORDER BY username"
-        )]
+        if self._is_hq_admin():
+            users = [r["username"] for r in self.conn.execute(
+                "SELECT DISTINCT username FROM audit_log WHERE COALESCE(username,'')<>'' ORDER BY username"
+            )]
+        else:
+            users = [r["username"] for r in self.conn.execute(
+                "SELECT DISTINCT username FROM audit_log WHERE COALESCE(username,'')<>'' "
+                "AND COALESCE(user_id, -1) IN (SELECT id FROM users WHERE branch_id=?) "
+                "ORDER BY username",
+                (self._caller_branch_id(),),
+            )]
         self.json_out(
             {
                 "total": total,
@@ -718,6 +731,11 @@ class AdminMixin:
         only_error = arg("only_error") in ("1", "true", "yes")
         clauses = ["1=1"]
         params = []
+        if not self._is_hq_admin():
+            clauses.append(
+                "COALESCE(user_id, -1) IN (SELECT id FROM users WHERE branch_id=?)"
+            )
+            params.append(self._caller_branch_id())
         if user:
             clauses.append("LOWER(COALESCE(username,'')) LIKE ?")
             params.append("%" + user.lower() + "%")

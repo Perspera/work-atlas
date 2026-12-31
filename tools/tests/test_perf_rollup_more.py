@@ -56,12 +56,23 @@ def main():
         db._local.conn = None
         conn = db.init_db()
         D1, D2 = "2026-12-29", "2026-12-30"
-        conn.execute(
-            "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?, 'W1', ?)",
-            (D1, db.now_str()),
-        )
-        conn.execute("INSERT INTO dealer_map(full_name, short_name, region, route) VALUES('经销商A','经销商A','华南','顺丰速运')")
-        conn.execute("INSERT INTO dealer_map(full_name, short_name, region, route) VALUES('经销商B','经销商B','华南','京东物流')")
+        for wh_code in ("WMWHSE1", "WMWHSE2"):
+            conn.execute(
+                "INSERT INTO wave_registry(biz_date, wave_no, warehouse_code, created_at) "
+                "VALUES(?, 'W1', ?, ?)",
+                (D1, wh_code, db.now_str()),
+            )
+        for wh_code in ("WMWHSE1", "WMWHSE2"):
+            conn.execute(
+                "INSERT INTO dealer_map(warehouse_code, full_name, short_name, region, route) "
+                "VALUES(?, '经销商A', '经销商A', '华南', '顺丰速运')",
+                (wh_code,),
+            )
+            conn.execute(
+                "INSERT INTO dealer_map(warehouse_code, full_name, short_name, region, route) "
+                "VALUES(?, '经销商B', '经销商B', '华南', '京东物流')",
+                (wh_code,),
+            )
         db.refresh_dealer_lookup(conn)
         conn.execute("INSERT INTO part_master(sku, part_name, price) VALUES('P1','零件1', 5.0)")
         conn.execute("INSERT INTO part_master(sku, part_name, price) VALUES('P2','零件2', 10.0)")

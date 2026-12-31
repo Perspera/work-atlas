@@ -1170,9 +1170,48 @@ def _format_value(metric, value):
     return round(float(value), 2)
 
 
+def _scope_warehouse_codes(conn):
+    """当前连接 TEMP VIEW 的仓库范围：None=不限，[]=空集，否则编码列表。"""
+    try:
+        from backend.domain import rollup
+
+        return rollup._scope_warehouse_codes(conn)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ---------------------------------------------------------------- 特殊数据集
-def _trend_series(conn, spec, with_amount):
-    data = rules.trend(conn, 30)
+def _trend_series(conn, spec, with_amount, user_id=None):
+    codes = _scope_warehouse_codes(conn)
+    if codes is None:
+        data = rules.trend(conn, 30)
+    else:
+        # daily_snapshot 无仓库列，非全局范围按当前可见仓逐日现算，避免跨仓趋势泄露。
+        dates = [
+            r["biz_date"]
+            for r in conn.execute(
+                "SELECT biz_date FROM daily_snapshot ORDER BY biz_date DESC LIMIT 30"
+            ).fetchall()
+        ]
+        if not dates:
+            dates = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT DISTINCT substr(order_date,1,10) AS d FROM ship_lines "
+                    "WHERE COALESCE(order_date,'') <> '' ORDER BY d DESC LIMIT 30"
+                ).fetchall()
+            ]
+        dates = list(reversed(dates))
+        kpis = [rules.kpi(conn, d, user_id, with_amount) for d in dates]
+        data = {
+            "dates": dates,
+            "groups": [int(k.get("groups") or 0) for k in kpis],
+            "lines": [int(k.get("lines") or 0) for k in kpis],
+            "amount": [round(float(k.get("amount") or 0) / 10000.0, 2) for k in kpis],
+            "waves": [int(k.get("waves") or 0) for k in kpis],
+            "out_rate": [k.get("out_rate") or 0 for k in kpis],
+            "ship_rate": [k.get("ship_rate") or 0 for k in kpis],
+        }
     dates = data["dates"]
     wanted = [m for m in spec["metrics"] if with_amount or m != "amount"]
     series = []
@@ -1389,7 +1428,7 @@ def _summary_context(context):
 
 def _summary_payload(conn, biz_date, user_id, context, with_amount):
     period, offset = _summary_context(context)
-    key = (biz_date, user_id, bool(with_amount), period, offset)
+    key = (biz_date, user_id, bool(with_amount), period, offset, rules.conn_scope_key(conn))
     now = time.time()
     item = _SUMMARY_CACHE.get(key)
     if item and now - item[0] <= _SUMMARY_CACHE_TTL:
@@ -1412,7 +1451,7 @@ def _summary_payload(conn, biz_date, user_id, context, with_amount):
 def prime_summary_cache(conn, biz_date, user_id, context, with_amount, data):
     """把 /api/labor/summary 已算好的结果塞进组件缓存，避免汇总页重复计算。"""
     period, offset = _summary_context(context)
-    key = (biz_date, user_id, bool(with_amount), period, offset)
+    key = (biz_date, user_id, bool(with_amount), period, offset, rules.conn_scope_key(conn))
     with _SUMMARY_CACHE_LOCK:
         _SUMMARY_CACHE[key] = (time.time(), data)
 
@@ -1777,8 +1816,12 @@ def run(conn, biz_date, user_id, spec, with_amount=True, archive=False, context=
         return data
 
     db_file = _db_file_of(conn)
+    bg_scope = scope
+    if db_file and bg_scope is None:
+        codes = _scope_warehouse_codes(conn)
+        bg_scope = "all" if codes is None else ("codes:" + ",".join(sorted(codes)))
     bg_compute = (
-        (lambda: _run_in_bg_conn(db_file, scope, user_id, _exec))
+        (lambda: _run_in_bg_conn(db_file, bg_scope, user_id, _exec))
         if db_file else None
     )
     use_l2 = bool(db_file) and scope is not None and not archive
@@ -1797,15 +1840,23 @@ def _metrics_escape_data(conn):
     from backend.collect import pms_ingest
     from backend.domain import metrics as metrics_domain
 
+    codes = _scope_warehouse_codes(conn)
+    scope_key = "all" if codes is None else ("none" if not codes else ",".join(sorted(codes)))
+    loaded = pms_ingest.meta(conn, "loaded_at")
+    if codes and len(codes) == 1:
+        loaded = pms_ingest.meta(conn, "loaded_at:" + codes[0]) or (
+            loaded if codes[0] == pms_ingest.DEFAULT_WAREHOUSE else ""
+        )
     # 去掉全局 db.get_version(conn)：DM 增量推进版本与 PMS 无关，避免误杀本地拦截缓存。
     key = (
-        metrics_domain.data_date(conn),
-        pms_ingest.meta(conn, "loaded_at"),
+        scope_key,
+        metrics_domain.data_date(conn, warehouse_codes=codes),
+        loaded,
     )
     cached = _METRICS_ESCAPE_CACHE.get(key)
     if cached is None:
-        cached = metrics_domain.escape_analysis(conn)
-        if len(_METRICS_ESCAPE_CACHE) >= 4:
+        cached = metrics_domain.escape_analysis(conn, warehouse_codes=codes)
+        if len(_METRICS_ESCAPE_CACHE) >= 16:
             _METRICS_ESCAPE_CACHE.clear()
         _METRICS_ESCAPE_CACHE[key] = cached
     return cached
@@ -1881,7 +1932,7 @@ def _run_uncached(conn, biz_date, user_id, spec, with_amount=True, archive=False
     if dataset.startswith("metrics_"):
         return _metrics_series(conn, spec, dataset)
     if dataset == "trend":
-        data = _trend_series(conn, spec, with_amount)
+        data = _trend_series(conn, spec, with_amount, user_id=user_id)
         data["spec"] = spec
         return data
     if dataset == "alerts":
@@ -1948,9 +1999,13 @@ def single_value(conn, biz_date, user_id, spec, with_amount=True, archive=False,
     key = _cache_key("kpi", biz_date, user_id, spec, with_amount, archive,
                      None, context, scope=scope)
     db_file = _db_file_of(conn)
+    bg_scope = scope
+    if db_file and bg_scope is None:
+        codes = _scope_warehouse_codes(conn)
+        bg_scope = "all" if codes is None else ("codes:" + ",".join(sorted(codes)))
     bg_compute = (
         (lambda: _run_in_bg_conn(
-            db_file, scope, user_id,
+            db_file, bg_scope, user_id,
             lambda c: _single_value_uncached(c, biz_date, user_id, spec, with_amount, archive, context),
         ))
         if db_file else None
@@ -1984,7 +2039,7 @@ def _single_value_uncached(conn, biz_date, user_id, spec, with_amount=True, arch
                                   (spec.get("filter") or {}).get("erp_status") or "failed", True, limit=1)
         return {"value": detail.get("total", 0), "metric": "erp_groups", "label": "订单组数", "unit": "组"}
     if dataset == "trend":
-        data = _trend_series(conn, dict(spec, metrics=[metric]), with_amount)
+        data = _trend_series(conn, dict(spec, metrics=[metric]), with_amount, user_id=user_id)
         series = data["series"][0]["values"] if data["series"] else [0]
         return {"value": series[-1] if series else 0, "metric": metric,
                 "label": METRIC_META[metric]["label"], "unit": METRIC_META[metric].get("unit", "")}

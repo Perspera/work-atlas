@@ -1032,13 +1032,14 @@ def _save_file_row(conn, path, size, mtime, kind, rows, status, error, existing,
 
 
 # ---------------------------------------------------------------- 经销商映射
-def _import_dealer_rows(conn, rows, header_idx, mapping):
+def _import_dealer_rows(conn, rows, header_idx, mapping, warehouse_code="WMWHSE1"):
     """把经销商映射行写入 dealer_map，返回占位列表（长度=条数）。
 
     已存在的经销商只覆盖非空字段：空单元格保持原值（简称空时保留原简称，
     区域/线路空时保留原值），与 CSV 导入路径及 README 的口径一致。
     """
     now = db.now_str()
+    warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
     count = 0
     for row in rows[header_idx + 1 :]:
         full = text(row_get(row, mapping, "full_name"))
@@ -1048,7 +1049,8 @@ def _import_dealer_rows(conn, rows, header_idx, mapping):
         region = text(row_get(row, mapping, "region"))
         route = text(row_get(row, mapping, "route"))
         existing = conn.execute(
-            "SELECT short_name, region, route FROM dealer_map WHERE full_name=?", (full,)
+            "SELECT short_name, region, route FROM dealer_map WHERE warehouse_code=? AND full_name=?",
+            (warehouse_code, full),
         ).fetchone()
         if existing:
             new_short = short or existing["short_name"] or full
@@ -1061,30 +1063,32 @@ def _import_dealer_rows(conn, rows, header_idx, mapping):
             ):
                 conn.execute(
                     "UPDATE dealer_map SET short_name=?, region=?, route=?, updated_at=? "
-                    "WHERE full_name=?",
-                    (new_short, new_region, new_route, now, full),
+                    "WHERE warehouse_code=? AND full_name=?",
+                    (new_short, new_region, new_route, now, warehouse_code, full),
                 )
         else:
             conn.execute(
-                "INSERT INTO dealer_map(full_name, short_name, region, route, updated_at) "
-                "VALUES(?,?,?,?,?)",
-                (full, short or full, region or None, route or None, now),
+                "INSERT INTO dealer_map(warehouse_code, full_name, short_name, region, route, updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (warehouse_code, full, short or full, region or None, route or None, now),
             )
         count += 1
     db.refresh_dealer_lookup(conn)
     return [None] * count
 
 
-def _import_battery_dealer_rows(conn, rows, header_idx, mapping):
+def _import_battery_dealer_rows(conn, rows, header_idx, mapping, warehouse_code="WMWHSE1"):
     now = db.now_str()
+    warehouse_code = str(warehouse_code or "WMWHSE1").strip() or "WMWHSE1"
     count = 0
     for row in rows[header_idx + 1:]:
         dealer = text(row_get(row, mapping, "dealer"))
         if not dealer:
             continue
         conn.execute(
-            "INSERT INTO battery_dealer_map(dealer_full, dealer_short, zone, doc_type, freight_free, region, carrier, dest_city, address, updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(dealer_full) DO UPDATE SET "
+            "INSERT INTO battery_dealer_map(warehouse_code, dealer_full, dealer_short, zone, doc_type, "
+            "freight_free, region, carrier, dest_city, address, updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(warehouse_code, dealer_full) DO UPDATE SET "
             "dealer_short=COALESCE(NULLIF(excluded.dealer_short,''), battery_dealer_map.dealer_short), "
             "zone=COALESCE(NULLIF(excluded.zone,''), battery_dealer_map.zone), "
             "doc_type=COALESCE(NULLIF(excluded.doc_type,''), battery_dealer_map.doc_type), "
@@ -1095,6 +1099,7 @@ def _import_battery_dealer_rows(conn, rows, header_idx, mapping):
             "address=COALESCE(NULLIF(excluded.address,''), battery_dealer_map.address), "
             "updated_at=excluded.updated_at",
             (
+                warehouse_code,
                 dealer,
                 text(row_get(row, mapping, "dealer_short")),
                 text(row_get(row, mapping, "zone")),
@@ -1111,26 +1116,28 @@ def _import_battery_dealer_rows(conn, rows, header_idx, mapping):
     return [None] * count
 
 
-def import_dealer_workbook(conn, path):
+def import_dealer_workbook(conn, path, warehouse_code="WMWHSE1"):
     """导入 dealers.xlsx：普通经销商 + 动力电池地址映射。"""
     sheets = read_any(path)
     base = battery = 0
     for _name, rows in sheets:
         hdr, mapping, hits = find_header(rows, DEALER_HEADERS)
         if hdr is not None and "full_name" in mapping:
-            base += len(_import_dealer_rows(conn, rows, hdr, mapping))
+            base += len(_import_dealer_rows(conn, rows, hdr, mapping, warehouse_code=warehouse_code))
             continue
         bhdr, bmapping, bhits = find_header(rows, BATTERY_DEALER_HEADERS)
         if bhdr is not None and "dealer" in bmapping:
             if "zone" not in bmapping:
                 bmapping["zone"] = 1
-            battery += len(_import_battery_dealer_rows(conn, rows, bhdr, bmapping))
+            battery += len(_import_battery_dealer_rows(
+                conn, rows, bhdr, bmapping, warehouse_code=warehouse_code
+            ))
     db.bump_version(conn)
     return {"base": base, "battery": battery, "total": base + battery}
 
 
-def import_dealers(conn, path):
-    result = import_dealer_workbook(conn, path)
+def import_dealers(conn, path, warehouse_code="WMWHSE1"):
+    result = import_dealer_workbook(conn, path, warehouse_code=warehouse_code)
     return result["base"]
 
 
@@ -1344,17 +1351,19 @@ def check(conn):
         print("    %-8s %d" % (item["label"], item["value"]))
 
 
-def register_waves(conn, path, biz_date, user_id=None):
+def register_waves(conn, path, biz_date, user_id=None, warehouse_code="WMWHSE1"):
     with open(path, "r", encoding="utf-8-sig") as fh:
         raw = fh.read()
     waves = [w for w in re.split(r"[\s,，;；]+", raw) if w]
     added = 0
+    warehouse_code = str(warehouse_code or "").strip() or "WMWHSE1"
     for wave in waves:
         cur = conn.execute(
-            "INSERT INTO wave_registry(biz_date, wave_no, created_by, created_at, updated_by, updated_at) "
-            "VALUES(?,?,?,?,?,?) ON CONFLICT(biz_date, wave_no) DO UPDATE SET deleted_at=NULL, "
+            "INSERT INTO wave_registry(biz_date, wave_no, warehouse_code, created_by, created_at, "
+            "updated_by, updated_at) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(biz_date, warehouse_code, wave_no) DO UPDATE SET deleted_at=NULL, "
             "updated_at=excluded.updated_at",
-            (biz_date, wave, user_id, db.now_str(), user_id, db.now_str()),
+            (biz_date, wave, warehouse_code, user_id, db.now_str(), user_id, db.now_str()),
         )
         added += 1 if cur.rowcount else 0
     db.bump_version(conn)

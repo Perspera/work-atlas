@@ -74,10 +74,12 @@ def test_swr_background_refresh_uses_own_conn_and_preserves_scope():
     work, conn, saved = _make_temp_db()
     try:
         D = "2026-12-30"
-        conn.execute(
-            "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?, 'W1', ?)",
-            (D, db.now_str()),
-        )
+        for wh_code in ("WMWHSE1", "WMWHSE2"):
+            conn.execute(
+                "INSERT INTO wave_registry(biz_date, wave_no, warehouse_code, created_at) "
+                "VALUES(?, 'W1', ?, ?)",
+                (D, wh_code, db.now_str()),
+            )
         # 插入两仓发运行：WMWHSE1 1 行，WMWHSE2 2 行
         conn.execute(
             "INSERT INTO ship_lines(biz_date, order_date, wave_no, group_no, warehouse_code, part_code, qty, amount, status) "

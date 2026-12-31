@@ -5,6 +5,7 @@ from backend.archives import archive_refresh
 from backend.archives import source_archive
 from backend.collect import ingest
 from backend.core import db
+from backend.core import warehouses as wh
 import json
 import os
 import re
@@ -23,8 +24,14 @@ UPLOAD_NAME_MAX = 200
 
 class WmsMixin:
 
+    def _wms_require_admin(self):
+        self.require("action.users.manage")
+        user = getattr(self, "user", None)
+        if user is not None and not wh.is_hq_user(self.conn, user["id"]):
+            raise ApiError(403, "仅总部管理员可操作 WMS 自动下载")
+
     def api_wms_download_state(self, _match, query):
-        self.require("page.sources")
+        self._wms_require_admin()
         try:
             tail = int((query.get("tail") or ["200"])[0])
         except ValueError:
@@ -35,7 +42,7 @@ class WmsMixin:
             self._wms_error(exc)
 
     def api_wms_download_config(self, _match, _query):
-        self.require("action.scan")
+        self._wms_require_admin()
         body = self.read_json()
         try:
             config = wms_manage.save_config(body)
@@ -52,7 +59,7 @@ class WmsMixin:
             self._wms_error(exc)
 
     def api_wms_download_run(self, _match, _query):
-        self.require("action.scan")
+        self._wms_require_admin()
         if ingest.legacy_wms_blocked(self.conn):
             raise ApiError(409, "旧 WMS 自动下载已停用：WMWHSE1 已有 DM 权威数据，请改用 DM 同步取数")
         body = self.read_json()
@@ -69,11 +76,11 @@ class WmsMixin:
             self._wms_error(exc)
 
     def api_wms_download_run_state(self, _match, _query):
-        self.require("page.sources")
+        self._wms_require_admin()
         self.json_out({"run": wms_manage.run_status()})
 
     def api_wms_download_stop(self, _match, _query):
-        self.require("action.scan")
+        self._wms_require_admin()
         try:
             result = wms_manage.stop_run()
             db.audit(self.conn, self.user, self.client_ip(), "wms.run.stop", "WMS自动下载", "停止当前运行")
@@ -82,7 +89,7 @@ class WmsMixin:
             self._wms_error(exc)
 
     def api_wms_download_schedule(self, _match, _query):
-        self.require("action.scan")
+        self._wms_require_admin()
         body = self.read_json()
         action = str(body.get("action") or "").strip()
         if action not in ("install", "remove"):
@@ -103,7 +110,7 @@ class WmsMixin:
             self._wms_error(exc)
 
     def api_wms_download_sync(self, _match, _query):
-        self.require("action.scan")
+        self._wms_require_admin()
         try:
             result = wms_manage.sync_now()
             db.audit(self.conn, self.user, self.client_ip(), "wms.sync", "WMS自动下载", "手动补传服务器")
@@ -112,7 +119,7 @@ class WmsMixin:
             self._wms_error(exc)
 
     def api_wms_download_log(self, _match, query):
-        self.require("page.sources")
+        self._wms_require_admin()
         try:
             tail = int((query.get("tail") or ["200"])[0])
         except ValueError:

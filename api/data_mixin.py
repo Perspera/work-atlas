@@ -4,6 +4,7 @@
 from backend.archives import archive
 import csv
 from backend.core import db
+from backend.core import warehouses as wh
 from backend.collect import ingest
 import io
 import json
@@ -138,6 +139,56 @@ def _clean_text(value):
     return text or None
 
 
+def _resolve_target_warehouse(conn, user, requested=None, wave_no=None, group_no=None, date=None):
+    """解析本次写操作的目标仓库：显式参数 > 已选仓库 > 单仓账号 > 数据归属唯一仓。"""
+    allowed = wh.effective_warehouse_codes(conn, user)
+    if not allowed:
+        raise ApiError(403, "当前账号未绑定可见仓库")
+    req = str(requested or "").strip()
+    if req:
+        if req not in allowed:
+            raise ApiError(403, "无权操作所选仓库：%s" % req)
+        return req
+    selected = str((user.get("selected_warehouse") if isinstance(user, dict) else "") or "").strip()
+    if selected:
+        if selected in allowed:
+            return selected
+        raise ApiError(403, "无权操作所选仓库：%s" % selected)
+    codes = []
+    try:
+        if wave_no:
+            rows = conn.execute(
+                "SELECT DISTINCT warehouse_code FROM ship_lines WHERE wave_no=? "
+                "AND warehouse_code IS NOT NULL AND warehouse_code<>''",
+                (str(wave_no),),
+            ).fetchall()
+            codes = sorted({r["warehouse_code"] for r in rows if r["warehouse_code"] in allowed})
+        elif group_no:
+            rows = conn.execute(
+                "SELECT DISTINCT warehouse_code FROM ship_lines WHERE "
+                "COALESCE(NULLIF(group_no, ''), 'NOGROUP-' || wms_no)=? "
+                "AND warehouse_code IS NOT NULL AND warehouse_code<>''",
+                (str(group_no),),
+            ).fetchall()
+            codes = sorted({r["warehouse_code"] for r in rows if r["warehouse_code"] in allowed})
+            if not codes and date:
+                rows = conn.execute(
+                    "SELECT DISTINCT warehouse_code FROM order_overrides "
+                    "WHERE biz_date=? AND group_no=?",
+                    (date, str(group_no)),
+                ).fetchall()
+                codes = sorted({r["warehouse_code"] for r in rows if r["warehouse_code"] in allowed})
+    except Exception:  # noqa: BLE001 - 极简测试库没有这些表时走单仓/选择兜底
+        codes = []
+    if len(codes) == 1:
+        return codes[0]
+    if len(codes) > 1:
+        raise ApiError(400, "该数据在多个仓库存在，请先选择目标仓库")
+    if len(allowed) == 1:
+        return allowed[0]
+    raise ApiError(400, "请先选择目标仓库")
+
+
 class DataMixin:
 
     def api_waves_list(self, _match, query):
@@ -156,6 +207,7 @@ class DataMixin:
                 {
                     "id": r["id"],
                     "wave_no": r["wave_no"],
+                    "warehouse_code": r["warehouse_code"],
                     "note": r["note"],
                     "carrier_override": r["carrier_override"],
                     "created_at": r["created_at"],
@@ -168,7 +220,9 @@ class DataMixin:
                     "out": info.get("out", 0),
                     "rate": info.get("rate", 0.0),
                     "done": info.get("done", False),
-                    "pending": info.get("pending", False) or (not info and not rules.wave_has_data(self.conn, r["wave_no"])),
+                    "pending": info.get("pending", False) or (
+                        not info and not rules.wave_has_data(self.conn, r["wave_no"], r["warehouse_code"])
+                    ),
                     "excluded_all": info.get("excluded_all", False),
                     "tms_status": info.get("tms_status"),
                     "tms_carrier": info.get("tms_carrier"),
@@ -185,6 +239,7 @@ class DataMixin:
             result.append(
                 {
                     "wave_no": r["wave_no"],
+                    "warehouse_code": r.get("warehouse_code") or "",
                     "lines": r["lines"],
                     "groups": r["groups"],
                     "amount": round((r["amount"] or 0) / 10000.0, 2) if self.with_amount() else None,
@@ -210,18 +265,23 @@ class DataMixin:
             raise ApiError(400, "请提供波次号")
         # 登记时可以把候选表里已保存的备注一起带进来；显式传 notes 时以请求为准。
         notes = body.get("notes") if isinstance(body.get("notes"), dict) else {}
-        cand_notes = {
-            r["wave_no"]: r["note"]
-            for r in self.conn.execute("SELECT wave_no, note FROM wave_candidate_notes")
-        }
+        requested_wh = body.get("warehouse_code")
         added, skipped, pending = [], [], []
         for wave in waves:
             if len(wave) > 40 or not re.match(r"^[A-Za-z0-9_.\-]+$", wave):
                 skipped.append({"wave_no": wave, "reason": "波次号格式不正确"})
                 continue
+            try:
+                target_wh = _resolve_target_warehouse(
+                    self.conn, self.user, requested=requested_wh, wave_no=wave
+                )
+            except ApiError as exc:
+                skipped.append({"wave_no": wave, "reason": exc.message})
+                continue
             existing = self.conn.execute(
-                "SELECT id, deleted_at, note FROM wave_registry WHERE biz_date=? AND wave_no=?",
-                (date, wave),
+                "SELECT id, deleted_at, note FROM wave_registry "
+                "WHERE biz_date=? AND warehouse_code=? AND wave_no=?",
+                (date, target_wh, wave),
             ).fetchone()
             if existing and not existing["deleted_at"]:
                 skipped.append({"wave_no": wave, "reason": "该波次已登记"})
@@ -229,28 +289,33 @@ class DataMixin:
             if wave in notes:
                 note = _clean_text(notes.get(wave))
             else:
-                note = cand_notes.get(wave)
+                cand = self.conn.execute(
+                    "SELECT note FROM wave_candidate_notes WHERE warehouse_code=? AND wave_no=?",
+                    (target_wh, wave),
+                ).fetchone()
+                note = cand["note"] if cand is not None else None
                 if note is None and existing:
                     note = existing["note"]
             if existing:
                 self.conn.execute(
-                    "UPDATE wave_registry SET deleted_at=NULL, note=?, updated_by=?, updated_at=? WHERE id=?",
-                    (note, self.user["id"], db.now_str(), existing["id"]),
+                    "UPDATE wave_registry SET deleted_at=NULL, note=?, updated_by=?, updated_at=? "
+                    "WHERE id=? AND warehouse_code=?",
+                    (note, self.user["id"], db.now_str(), existing["id"], target_wh),
                 )
             else:
                 self.conn.execute(
-                    "INSERT INTO wave_registry(biz_date, wave_no, note, created_by, created_at, updated_by, updated_at) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (date, wave, note, self.user["id"], db.now_str(), self.user["id"], db.now_str()),
+                    "INSERT INTO wave_registry(biz_date, warehouse_code, wave_no, note, "
+                    "created_by, created_at, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (date, target_wh, wave, note, self.user["id"], db.now_str(),
+                     self.user["id"], db.now_str()),
                 )
-            added.append(wave)
-            if not rules.wave_has_data(self.conn, wave):
-                pending.append(wave)
-        if added:
-            marks = ",".join("?" * len(added))
             self.conn.execute(
-                "DELETE FROM wave_candidate_notes WHERE wave_no IN (%s)" % marks, added
+                "DELETE FROM wave_candidate_notes WHERE warehouse_code=? AND wave_no=?",
+                (target_wh, wave),
             )
+            added.append(wave)
+            if not rules.wave_has_data(self.conn, wave, target_wh):
+                pending.append(wave)
         self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('data_version','1')")
         db.bump_version(self.conn)
         rules.schedule_rebuild_snapshots([date])
@@ -268,6 +333,8 @@ class DataMixin:
         row = self.conn.execute("SELECT * FROM wave_registry WHERE id=?", (wave_id,)).fetchone()
         if not row:
             raise ApiError(404, "波次登记不存在")
+        if not wh.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权修改该仓库的波次登记")
         body = self.read_json()
         note = _clean_text(body.get("note", row["note"]))
         # 前端编辑弹窗恒提交字符串，留空时应落 NULL 才能回落经销商映射，不能存空串
@@ -275,8 +342,9 @@ class DataMixin:
         if body.get("expected_updated_at") and row["updated_at"] != body["expected_updated_at"]:
             raise ApiError(409, "该波次刚被别人修改，请刷新后再试")
         self.conn.execute(
-            "UPDATE wave_registry SET note=?, carrier_override=?, updated_by=?, updated_at=? WHERE id=?",
-            (note, carrier, self.user["id"], db.now_str(), wave_id),
+            "UPDATE wave_registry SET note=?, carrier_override=?, updated_by=?, updated_at=? "
+            "WHERE id=? AND warehouse_code=?",
+            (note, carrier, self.user["id"], db.now_str(), wave_id, row["warehouse_code"]),
         )
         db.bump_version(self.conn)
         rules.schedule_rebuild_snapshots([row["biz_date"]])
@@ -293,19 +361,25 @@ class DataMixin:
         if len(wave_no) > 40 or not re.match(r"^[A-Za-z0-9_.\-]+$", wave_no):
             raise ApiError(400, "波次号格式不正确")
         body = self.read_json()
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=body.get("warehouse_code"), wave_no=wave_no
+        )
         note = _clean_text(body.get("note"))
         if note is None:
-            self.conn.execute("DELETE FROM wave_candidate_notes WHERE wave_no=?", (wave_no,))
+            self.conn.execute(
+                "DELETE FROM wave_candidate_notes WHERE warehouse_code=? AND wave_no=?",
+                (target_wh, wave_no),
+            )
         else:
             self.conn.execute(
-                "INSERT INTO wave_candidate_notes(wave_no, note, updated_by, updated_at) "
-                "VALUES(?,?,?,?) ON CONFLICT(wave_no) DO UPDATE SET "
+                "INSERT INTO wave_candidate_notes(warehouse_code, wave_no, note, updated_by, updated_at) "
+                "VALUES(?,?,?,?,?) ON CONFLICT(warehouse_code, wave_no) DO UPDATE SET "
                 "note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
-                (wave_no, note, self.user["id"], db.now_str()),
+                (target_wh, wave_no, note, self.user["id"], db.now_str()),
             )
         db.audit(
             self.conn, self.user, self.client_ip(), "waves.candidate_note", wave_no,
-            json.dumps({"note": note}, ensure_ascii=False),
+            json.dumps({"warehouse_code": target_wh, "note": note}, ensure_ascii=False),
         )
         self.json_out({"ok": True, "note": note})
 
@@ -315,9 +389,12 @@ class DataMixin:
         row = self.conn.execute("SELECT * FROM wave_registry WHERE id=?", (wave_id,)).fetchone()
         if not row:
             raise ApiError(404, "波次登记不存在")
+        if not wh.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权删除该仓库的波次登记")
         self.conn.execute(
-            "UPDATE wave_registry SET deleted_at=?, updated_by=?, updated_at=? WHERE id=?",
-            (db.now_str(), self.user["id"], db.now_str(), wave_id),
+            "UPDATE wave_registry SET deleted_at=?, updated_by=?, updated_at=? "
+            "WHERE id=? AND warehouse_code=?",
+            (db.now_str(), self.user["id"], db.now_str(), wave_id, row["warehouse_code"]),
         )
         db.bump_version(self.conn)
         rules.schedule_rebuild_snapshots([row["biz_date"]])
@@ -331,14 +408,17 @@ class DataMixin:
         row = self.conn.execute("SELECT * FROM wave_registry WHERE id=?", (wave_id,)).fetchone()
         if not row:
             raise ApiError(404, "波次登记不存在")
+        if not wh.user_can_access_warehouse(self.conn, self.user, row["warehouse_code"]):
+            raise ApiError(403, "无权查看该仓库的波次登记")
         data = rules.order_groups(
             self.conn, row["biz_date"], self.user["id"], self.with_amount(),
             mode="live", wave=row["wave_no"], included="all", sort="reg", page=1, size=1000,
+            warehouse_code=row["warehouse_code"],
         )
         self.json_out(
             {
                 "wave_no": row["wave_no"],
-                "pending": not rules.wave_has_data(self.conn, row["wave_no"]),
+                "pending": not rules.wave_has_data(self.conn, row["wave_no"], row["warehouse_code"]),
                 "total": data["total"],
                 "summary": data["summary"],
                 "rows": data["rows"],
@@ -382,8 +462,13 @@ class DataMixin:
         group_no = urllib.parse.unquote(match.group(1))
         date = self.biz_date(query)
         body = self.read_json()
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=body.get("warehouse_code"),
+            group_no=group_no, date=date,
+        )
         existing = self.conn.execute(
-            "SELECT * FROM order_overrides WHERE biz_date=? AND group_no=?", (date, group_no)
+            "SELECT * FROM order_overrides WHERE biz_date=? AND warehouse_code=? AND group_no=?",
+            (date, target_wh, group_no),
         ).fetchone()
         if body.get("expected_updated_at") and existing and existing["updated_at"] != body["expected_updated_at"]:
             raise ApiError(409, "该订单组刚被别人修改，请刷新后再试")
@@ -419,24 +504,26 @@ class DataMixin:
         else:
             include = 1
         self.conn.execute(
-            "INSERT INTO order_overrides(biz_date, group_no, route_override, region_override, "
-            "assign_override, dealer_override, lines_override, amount_override, note, include_flag, "
-            "updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(biz_date, group_no) DO UPDATE SET route_override=excluded.route_override, "
+            "INSERT INTO order_overrides(biz_date, warehouse_code, group_no, route_override, "
+            "region_override, assign_override, dealer_override, lines_override, amount_override, "
+            "note, include_flag, updated_by, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+            "ON CONFLICT(biz_date, warehouse_code, group_no) DO UPDATE SET "
+            "route_override=excluded.route_override, "
             "region_override=excluded.region_override, assign_override=excluded.assign_override, "
             "dealer_override=excluded.dealer_override, lines_override=excluded.lines_override, "
             "amount_override=excluded.amount_override, "
             "note=excluded.note, include_flag=excluded.include_flag, updated_by=excluded.updated_by, "
             "updated_at=excluded.updated_at",
-            (date, group_no, route, region, assignee, dealer, lines, amount, note, include,
-             self.user["id"], db.now_str()),
+            (date, target_wh, group_no, route, region, assignee, dealer, lines, amount, note,
+             include, self.user["id"], db.now_str()),
         )
         db.bump_version(self.conn)
         rules.schedule_rebuild_snapshots([date])
         db.audit(
             self.conn, self.user, self.client_ip(), "order.override", "%s/%s" % (date, group_no),
             json.dumps(
-                {"route": route, "region": region, "assignee": assignee, "dealer": dealer,
+                {"warehouse_code": target_wh, "route": route, "region": region,
+                 "assignee": assignee, "dealer": dealer,
                  "lines": lines, "amount": amount, "note": note, "include": include},
                 ensure_ascii=False,
             ),
@@ -448,12 +535,21 @@ class DataMixin:
         self.require("action.orders.override")
         group_no = urllib.parse.unquote(match.group(1))
         date = self.biz_date(query)
+        body = self.read_json() if self.headers.get("Content-Length") not in (None, "", "0") else {}
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code"),
+            group_no=group_no, date=date,
+        )
         self.conn.execute(
-            "DELETE FROM order_overrides WHERE biz_date=? AND group_no=?", (date, group_no)
+            "DELETE FROM order_overrides WHERE biz_date=? AND warehouse_code=? AND group_no=?",
+            (date, target_wh, group_no),
         )
         db.bump_version(self.conn)
         rules.schedule_rebuild_snapshots([date])
-        db.audit(self.conn, self.user, self.client_ip(), "order.reset", "%s/%s" % (date, group_no), "")
+        db.audit(
+            self.conn, self.user, self.client_ip(), "order.reset",
+            "%s/%s" % (date, group_no), "warehouse=%s" % target_wh,
+        )
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({"ok": True})
 
@@ -487,11 +583,16 @@ class DataMixin:
         full = (body.get("full_name") or "").strip()
         if not full:
             raise ApiError(400, "缺少经销商全称")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         self.conn.execute(
-            "INSERT INTO dealer_map(full_name, short_name, region, route, updated_at) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(full_name) DO UPDATE SET short_name=excluded.short_name, region=excluded.region, "
-            "route=excluded.route, updated_at=excluded.updated_at",
+            "INSERT INTO dealer_map(warehouse_code, full_name, short_name, region, route, updated_at) "
+            "VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(warehouse_code, full_name) DO UPDATE SET short_name=excluded.short_name, "
+            "region=excluded.region, route=excluded.route, updated_at=excluded.updated_at",
             (
+                target_wh,
                 full,
                 (body.get("short_name") or full).strip(),
                 (body.get("region") or "").strip() or None,
@@ -501,9 +602,10 @@ class DataMixin:
         )
         db.refresh_dealer_lookup(self.conn)
         db.bump_version(self.conn)
-        db.audit(self.conn, self.user, self.client_ip(), "dealer.save", full, json.dumps(body, ensure_ascii=False))
+        db.audit(self.conn, self.user, self.client_ip(), "dealer.save", full,
+                 json.dumps({"warehouse_code": target_wh, **body}, ensure_ascii=False))
         HUB.broadcast(db.get_version(self.conn))
-        self.json_out({"ok": True})
+        self.json_out({"ok": True, "warehouse_code": target_wh})
 
     def api_dealer_routes_replace(self, _match, _query):
         """把某个线路整体替换成新线路（按 route 精确匹配，只动 route 字段）。"""
@@ -517,14 +619,18 @@ class DataMixin:
             raise ApiError(400, "缺少替换后的新线路")
         if old == new:
             raise ApiError(400, "原线路与新线路相同")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(body or {}).get("warehouse_code")
+        )
         cur = self.conn.execute(
-            "UPDATE dealer_map SET route=?, updated_at=? WHERE route=?",
-            (new, db.now_str(), old),
+            "UPDATE dealer_map SET route=?, updated_at=? WHERE route=? AND warehouse_code=?",
+            (new, db.now_str(), old, target_wh),
         )
         updated = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
         db.audit(
             self.conn, self.user, self.client_ip(), "dealer.route.replace", "",
-            json.dumps({"from": old, "to": new, "updated": updated}, ensure_ascii=False),
+            json.dumps({"warehouse_code": target_wh, "from": old, "to": new, "updated": updated},
+                       ensure_ascii=False),
         )
         if updated:
             db.refresh_dealer_lookup(self.conn)
@@ -537,12 +643,15 @@ class DataMixin:
         raw = self.read_body()
         if not raw:
             raise ApiError(400, "没有内容")
+        target_wh = _resolve_target_warehouse(
+            self.conn, self.user, requested=(_query.get("warehouse_code") or [""])[0]
+        )
         if raw[:4] == b"PK\x03\x04":
             tmp = tempfile.NamedTemporaryFile(prefix="dealers_", suffix=".xlsx", delete=False)
             try:
                 tmp.write(raw)
                 tmp.close()
-                result = ingest.import_dealer_workbook(self.conn, tmp.name)
+                result = ingest.import_dealer_workbook(self.conn, tmp.name, warehouse_code=target_wh)
             except Exception as exc:  # noqa: BLE001
                 raise ApiError(400, "Excel 导入失败：%s" % exc)
             finally:
@@ -551,7 +660,7 @@ class DataMixin:
                 except OSError:
                     pass
             db.audit(self.conn, self.user, self.client_ip(), "dealers.import", "",
-                     "普通 %d / 动力电池 %d" % (result["base"], result["battery"]))
+                     "仓库 %s / 普通 %d / 动力电池 %d" % (target_wh, result["base"], result["battery"]))
             HUB.broadcast(db.get_version(self.conn))
             self.json_out({
                 "ok": True, "count": result["total"], "created": result["base"],
@@ -594,7 +703,7 @@ class DataMixin:
                     skipped_names.append(row[:1])
                 continue
             existing = self.conn.execute(
-                "SELECT * FROM dealer_map WHERE full_name=?", (full,)
+                "SELECT * FROM dealer_map WHERE warehouse_code=? AND full_name=?", (target_wh, full)
             ).fetchone()
             short, region, route = pick(row, "short"), pick(row, "region"), pick(row, "route")
             if existing:
@@ -606,17 +715,18 @@ class DataMixin:
                     existing["short_name"], existing["region"], existing["route"]
                 ):
                     self.conn.execute(
-                        "UPDATE dealer_map SET short_name=?, region=?, route=?, updated_at=? WHERE full_name=?",
-                        (new_short, new_region, new_route, db.now_str(), full),
+                        "UPDATE dealer_map SET short_name=?, region=?, route=?, updated_at=? "
+                        "WHERE warehouse_code=? AND full_name=?",
+                        (new_short, new_region, new_route, db.now_str(), target_wh, full),
                     )
                     updated += 1
                 else:
                     skipped += 1
             else:
                 self.conn.execute(
-                    "INSERT INTO dealer_map(full_name, short_name, region, route, updated_at) "
-                    "VALUES(?,?,?,?,?)",
-                    (full, short or full, region or None, route or None, db.now_str()),
+                    "INSERT INTO dealer_map(warehouse_code, full_name, short_name, region, route, updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (target_wh, full, short or full, region or None, route or None, db.now_str()),
                 )
                 created += 1
         count = created + updated
@@ -624,7 +734,7 @@ class DataMixin:
         db.bump_version(self.conn)
         db.audit(
             self.conn, self.user, self.client_ip(), "dealers.import", "",
-            "新增 %d / 更新 %d / 跳过 %d" % (created, updated, skipped),
+            "仓库 %s / 新增 %d / 更新 %d / 跳过 %d" % (target_wh, created, updated, skipped),
         )
         HUB.broadcast(db.get_version(self.conn))
         self.json_out({
@@ -641,7 +751,8 @@ class DataMixin:
             "SELECT s.dealer_full AS full_name, COUNT(*) AS lines, COALESCE(SUM(s.amount),0) AS amount "
             "FROM ship_lines s "
             "WHERE s.dealer_full IS NOT NULL AND s.dealer_full <> '' "
-            "AND NOT EXISTS (SELECT 1 FROM dealer_lookup d WHERE d.key = s.dealer_full) "
+            "AND NOT EXISTS (SELECT 1 FROM dealer_lookup d WHERE d.key = s.dealer_full "
+            "AND d.warehouse_code = s.warehouse_code) "
             "GROUP BY s.dealer_full ORDER BY lines DESC"
         ).fetchall()
         result = []
@@ -716,6 +827,8 @@ class DataMixin:
         历史「从数据源目录（Z 盘）自动找最新主数据」入口已下线，统一走页面上传文件。
         """
         self.require("action.parts.import")
+        if not wh.is_hq_user(self.conn, self.user["id"]):
+            raise ApiError(403, "仅总部管理员可导入备件主数据")
         raw = self.read_body(limit=256 * 1024 * 1024)
         if PART_IMPORT_STATE["state"] == "running":
             raise ApiError(409, "备件主数据正在导入，请稍候")
