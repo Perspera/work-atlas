@@ -5,22 +5,43 @@ from backend.domain import battery
 from backend.core import db
 
 
-def collect(conn, biz_date):
+def _norm_wh(code):
+    return str(code or "").strip() or "WMWHSE1"
+
+
+def collect(conn, biz_date, warehouse_code=None):
     """实际登记日期的已确认行；订单日期可早于登记日期。"""
-    data = battery.rows(conn, "", "", "", "confirmed", 1, 5000, True,
-                        reg_from=biz_date, reg_to=biz_date)
+    data = battery.rows(conn, "", "", "", "confirmed", 1, None, True,
+                        reg_from=biz_date, reg_to=biz_date, warehouse_code=warehouse_code)
     return data.get("rows") or []
 
 
-def snapshot(conn, biz_date, user=None, force=False):
+def _warehouses_for_date(conn, biz_date):
+    found = set()
+    conf_wh = ("warehouse_code" if battery._has_column(conn, "battery_confirmations", "warehouse_code")
+               else "'WMWHSE1'")
+    arch_wh = ("warehouse_code" if battery._has_column(conn, "battery_daily_archive", "warehouse_code")
+               else "'WMWHSE1'")
+    for sql in (
+        "SELECT DISTINCT %s AS w FROM battery_confirmations WHERE reg_date=?" % conf_wh,
+        "SELECT DISTINCT %s AS w FROM battery_daily_archive WHERE biz_date=?" % arch_wh,
+    ):
+        for row in conn.execute(sql, (biz_date,)):
+            found.add(_norm_wh(row["w"]))
+    return sorted(found)
+
+
+def _snapshot_one(conn, biz_date, user, force, warehouse_code):
     existing = conn.execute(
-        "SELECT COUNT(*) AS c FROM battery_daily_archive WHERE biz_date=?", (biz_date,)
+        "SELECT COUNT(*) AS c FROM battery_daily_archive WHERE biz_date=? AND warehouse_code=?",
+        (biz_date, warehouse_code),
     ).fetchone()["c"]
     if existing and not force:
-        return {"ok": False, "reason": "exists", "count": existing}
-    rows = collect(conn, biz_date)
-    if not rows and not existing:
-        return {"ok": False, "reason": "empty", "count": 0}
+        return {"ok": False, "reason": "exists", "count": existing, "warehouse_code": warehouse_code}
+    rows = collect(conn, biz_date, warehouse_code=warehouse_code)
+    if not rows:
+        # 空结果不覆盖已有存档（避免源数据暂时缺失时清空历史快照）
+        return {"ok": False, "reason": "empty", "count": 0, "warehouse_code": warehouse_code}
     now = db.now_str()
     uid = user["id"] if user else None
     payload = [
@@ -32,41 +53,79 @@ def snapshot(conn, biz_date, user=None, force=False):
             row.get("zone"), row.get("doc_type"), row.get("freight_free"),
             row.get("region"), row.get("carrier"), row.get("dest_city"),
             row.get("address"), 1 if row.get("address_matched") else 0,
-            1 if row.get("confirmed") else 0, now, uid,
+            1 if row.get("confirmed") else 0, now, uid, warehouse_code,
         )
         for index, row in enumerate(rows)
     ]
     with db.transaction(conn):
-        conn.execute("DELETE FROM battery_daily_archive WHERE biz_date=?", (biz_date,))
+        conn.execute("DELETE FROM battery_daily_archive WHERE biz_date=? AND warehouse_code=?",
+                     (biz_date, warehouse_code))
         conn.executemany(
             "INSERT INTO battery_daily_archive(biz_date, reg_date, seq, order_date, group_no, dealer_full, "
             "dealer_short, part_code, part_name, lines, qty, amount, picked, checked, zone, "
             "doc_type, freight_free, region, carrier, dest_city, address, address_matched, "
-            "confirmed, archived_at, archived_by) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "confirmed, archived_at, archived_by, warehouse_code) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             payload,
         )
     db.bump_version(conn)
-    return {"ok": True, "count": len(rows), "biz_date": biz_date, "replaced": bool(existing)}
+    return {"ok": True, "count": len(rows), "biz_date": biz_date, "replaced": bool(existing),
+            "warehouse_code": warehouse_code}
+
+
+def snapshot(conn, biz_date, user=None, force=False, warehouse_code=None):
+    if warehouse_code is not None:
+        return _snapshot_one(conn, biz_date, user, force, _norm_wh(warehouse_code))
+    warehouses = _warehouses_for_date(conn, biz_date)
+    if not warehouses:
+        return {"ok": False, "reason": "empty", "count": 0}
+    results = [_snapshot_one(conn, biz_date, user, force, wh) for wh in warehouses]
+    if len(results) == 1:
+        return results[0]
+    aggregate = {
+        "ok": any(r.get("ok") for r in results),
+        "count": sum(int(r.get("count") or 0) for r in results),
+        "biz_date": biz_date,
+        "replaced": any(r.get("replaced") for r in results),
+        "warehouses": results,
+    }
+    if not aggregate["ok"]:
+        reasons = {r.get("reason") for r in results}
+        aggregate["reason"] = "exists" if reasons == {"exists"} else "empty"
+    return aggregate
 
 
 def auto_archive(conn, user=None):
     """只补历史日期中尚无存档的电池快照，不覆盖已有存档。"""
-    dates = [r["d"] for r in conn.execute(
-        "SELECT DISTINCT reg_date AS d FROM battery_confirmations "
-        "WHERE reg_date IS NOT NULL AND reg_date <> '' ORDER BY reg_date"
-    )]
+    pairs = set()
+    conf_wh = ("warehouse_code" if battery._has_column(conn, "battery_confirmations", "warehouse_code")
+               else "'WMWHSE1'")
+    arch_has_wh = battery._has_column(conn, "battery_daily_archive", "warehouse_code")
+    for r in conn.execute(
+        "SELECT DISTINCT reg_date AS d, %s AS w FROM battery_confirmations "
+        "WHERE reg_date IS NOT NULL AND reg_date <> ''" % conf_wh
+    ):
+        pairs.add((r["d"], _norm_wh(r["w"])))
     today = db.today_str()
-    done = []
-    for day in dates:
+    done = set()
+    for day, wh in sorted(pairs):
         if day >= today:
             continue
-        if conn.execute("SELECT 1 FROM battery_daily_archive WHERE biz_date=? LIMIT 1", (day,)).fetchone():
+        if arch_has_wh:
+            exists = conn.execute(
+                "SELECT 1 FROM battery_daily_archive WHERE biz_date=? AND warehouse_code=? LIMIT 1",
+                (day, wh),
+            ).fetchone()
+        else:
+            exists = (wh == "WMWHSE1" and conn.execute(
+                "SELECT 1 FROM battery_daily_archive WHERE biz_date=? LIMIT 1", (day,)
+            ).fetchone())
+        if exists:
             continue
-        result = snapshot(conn, day, user, force=False)
+        result = snapshot(conn, day, user, force=False, warehouse_code=wh)
         if result.get("ok"):
-            done.append(day)
-    return done
+            done.add(day)
+    return sorted(done)
 
 
 def list_dates(conn):

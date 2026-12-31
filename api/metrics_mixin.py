@@ -16,7 +16,9 @@ from backend.domain import metrics
 # 所以系统只负责「扫描导出目录 → 入库 → 重算」，下载由人工在 PMS 里点。
 
 # summary 是这一页最重的请求（几条视图聚合 + 8 类质量检查）。数据只在
-# 采集/映射变更时变化，用「库版本 + 数据日」当键缓存，翻页来回切不用重算。
+# 采集/映射/新品清单变更时变化，用「数据日 + loaded_at + 业务日 + 最近错误」当键缓存，
+# 翻页来回切不用重算；映射与新品清单由写入口显式清缓存。不要用全局库版本当键：
+# DM 增量每 5 分钟 bump 一次 data_version，会把与 DM 无关的指标缓存全部误杀。
 _SUMMARY_CACHE = {}  # type: dict
 # 本地拦截分析：整页聚合与按维度汇总都是视图全扫，用同样的键缓存一份
 _ESCAPE_CACHE = {}  # type: dict
@@ -58,8 +60,15 @@ class MetricsMixin:
         self.require("page.metrics")
         self._metrics_ensure()
         day = metrics.data_date(self.conn)
-        # loaded_at 由采集写入：后台线程重新采集（不 bump version）时也能让缓存失效
-        key = (db.get_version(self.conn), day, pms_ingest.meta(self.conn, "loaded_at"))
+        # loaded_at 由采集写入：后台线程重新采集（不 bump version）时也能让缓存失效。
+        # summary 输出里的 is_today 依赖业务日（跨零点要换一份），latest_error 依赖扫描结果，
+        # 都不是 pms_line 的数据日/loaded_at 能覆盖的，直接进键。
+        key = (
+            day,
+            pms_ingest.meta(self.conn, "loaded_at"),
+            pms_ingest.biz_today(CONFIG).isoformat(),
+            pms_ingest.meta(self.conn, "last_error"),
+        )
         cached = _SUMMARY_CACHE.get("hit")
         if cached and cached[0] == key:
             return self.json_out(cached[1])
@@ -236,7 +245,14 @@ class MetricsMixin:
                 os.remove(tmp.name)
             except OSError:
                 pass
+        # 新品清单参与 v_pms_calc.is_new（summary / 本地拦截分析都依赖它），
+        # 导入只改 pms_newpart / pms_meta（newpart_*），既不动 loaded_at 也不 bump version，
+        # 所以写入成功后显式清掉相关缓存；经销商全集不依赖新品清单，不用清。
         metrics.ensure_view(self.conn)
+        # 视图就绪后再清，避免清空与重建之间的并发请求把旧视图结果重新写回缓存。
+        _SUMMARY_CACHE.clear()
+        _ESCAPE_CACHE.clear()
+        _ESCAPE_AGG_CACHE.clear()
         db.audit(
             self.conn,
             self.user,
@@ -292,8 +308,9 @@ class MetricsMixin:
 
     def _metrics_dealer_universe(self):
         epoch = _DEALER_EPOCH[0]
+        # 不含全局库版本：DM 增量会定期 bump data_version，但与本缓存依赖的
+        # pms_line / pms_dealer_owner 无关。epoch 只负责映射写入时的显式失效与防并发回填。
         key = (
-            db.get_version(self.conn),
             metrics.data_date(self.conn),
             pms_ingest.meta(self.conn, "loaded_at"),
             epoch,
@@ -481,8 +498,9 @@ class MetricsMixin:
     # ---------------------------------------------------------- 本地拦截分析
 
     def _escape_key(self):
+        # 真实依赖只有 PMS 数据（数据日 + loaded_at）与经销商映射（写入口显式清缓存），
+        # 不能用全局库版本，否则 DM 每 5 分钟一次 bump 会误杀本地拦截分析缓存。
         return (
-            db.get_version(self.conn),
             metrics.data_date(self.conn),
             pms_ingest.meta(self.conn, "loaded_at"),
         )

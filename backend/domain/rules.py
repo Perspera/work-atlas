@@ -695,7 +695,8 @@ def labor_roster_update(conn, groups, user_id=None):
 
 
 def work_lines_sql(conn, biz_date, user_id=None, role="pick", filters=None,
-                   include_excluded=False, person_allow=None, person_exclude=None):
+                   include_excluded=False, person_allow=None, person_exclude=None,
+                   warehouse_code=None):
     """按**作业时间日期**取人员作业行（拣货看拣货时间，复核看复核时间）。
 
     与业务日期口径不同：一个波次跨天时，行会按各自实际作业日期落到不同天。
@@ -706,6 +707,9 @@ def work_lines_sql(conn, biz_date, user_id=None, role="pick", filters=None,
     base_where = "substr(%s,1,10) = ? AND %s IS NOT NULL AND %s <> ''" % (
         time_sql, person_sql, person_sql,
     )
+    if warehouse_code is not None:
+        base_where += " AND s.warehouse_code = ?"
+        params.append(warehouse_code)
     conds = _scope_conds(conn, user_id, filters, params, include_excluded)
     if person_allow is not None:
         if not person_allow:
@@ -921,23 +925,29 @@ def _roster_signature(conn):
     return tuple(sorted(mapping.items()))
 
 
-def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True, include_all=False):
+def labor_stats(conn, biz_date, user_id=None, roster=None, apply_roster=True, include_all=False,
+                warehouse_code=None):
     """按人 × 作业类型统计当天作业量（拣货 / 复核 / 收货 / 上架分开）。
 
     结果按「作业日 + 数据范围 + 数据版本」缓存 30 秒，并且同一个键同时只允许一个
     线程真正计算——人工作业量一页有十几个组件都会要这份数据，避免重复算十几遍。
     显式传入 roster 时不走缓存，避免与库内名单混用。
     include_all=True 时，名单内当天没有作业行的人也会返回（人员明细页用）。
+    warehouse_code 传仓编码时只统计该仓的作业行；人工校正 labor_adjust 没有仓维度，
+    仅在全局（warehouse_code=None）口径生效，避免把全局校正分摊到各仓。
     """
     if roster is not None:
-        return _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_all)
+        return _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_all,
+                                    warehouse_code=warehouse_code)
     key = (
         "labor_stats", biz_date, user_id, bool(apply_roster), bool(include_all),
+        warehouse_code,
         _roster_signature(conn), db.get_version(conn),
     )
     return _LABOR_STATS_CACHE.get_or_compute(
         key,
-        lambda: _labor_stats_compute(conn, biz_date, user_id, None, apply_roster, include_all),
+        lambda: _labor_stats_compute(conn, biz_date, user_id, None, apply_roster, include_all,
+                                     warehouse_code=warehouse_code),
         copy_value=True,
     )
 
@@ -1045,7 +1055,8 @@ def _labor_roster_payload(mapping):
     return data
 
 
-def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_all=False):
+def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_all=False,
+                         warehouse_code=None):
     """按人 × 作业类型统计当天作业量。
 
     口径：
@@ -1095,7 +1106,7 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
         time_expr = "pick_time" if role == "pick" else "check_time"
         # 一次取回该角色当天全部明细行，行数/组数/金额/时间点都在 Python 里聚合：
         # 原来 4 条 SQL（行数、时间点、合计、名单外）各扫一遍 ship_lines，合并成 1 条。
-        sql, params = work_lines_sql(conn, biz_date, user_id, role)
+        sql, params = work_lines_sql(conn, biz_date, user_id, role, warehouse_code=warehouse_code)
         detail = conn.execute(
             "SELECT %s AS person, %s AS t, group_no, amount FROM (%s) x"
             % (person_expr, time_expr, sql),
@@ -1160,7 +1171,7 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
         }
 
     # 收货 / 上架来自「收货上架跟踪」，行数按报表行数照算，工时与拣货/复核同口径
-    inbound = inbound_day_stats(conn, biz_date)
+    inbound = inbound_day_stats(conn, biz_date, warehouse_code=warehouse_code)
     for kind in ("receive", "putaway"):
         kind_rows = 0
         kind_people = set()
@@ -1202,11 +1213,12 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
             bucket[kind + "_people"] = len(sets.get(kind) or ())
 
     adjust = {}
-    for row in conn.execute(
-        "SELECT person, role, hours FROM labor_adjust WHERE biz_date=? AND hours IS NOT NULL",
-        (biz_date,),
-    ):
-        adjust[(row["person"], row["role"])] = float(row["hours"])
+    if warehouse_code is None:
+        for row in conn.execute(
+            "SELECT person, role, hours FROM labor_adjust WHERE biz_date=? AND hours IS NOT NULL",
+            (biz_date,),
+        ):
+            adjust[(row["person"], row["role"])] = float(row["hours"])
 
     if include_all:
         # 人员明细页要看到名单内「当天没有作业行」的人；只补名单内人员，避免把
@@ -1264,9 +1276,9 @@ def _labor_stats_compute(conn, biz_date, user_id, roster, apply_roster, include_
     }
 
 
-def labor_archive_rows(conn, biz_date, user_id=None):
+def labor_archive_rows(conn, biz_date, user_id=None, warehouse_code=None):
     """把 labor_stats 摊平成 (person, role) 行，供归档使用（归档永远存全量人员）。"""
-    data = labor_stats(conn, biz_date, user_id, apply_roster=False)
+    data = labor_stats(conn, biz_date, user_id, apply_roster=False, warehouse_code=warehouse_code)
     rows = []
     for item in data["rows"]:
         for role in WORK_KINDS:

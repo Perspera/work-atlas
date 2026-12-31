@@ -377,7 +377,8 @@ def nightly_tick(conn, now=None, operator="nightly", trigger="nightly", lock_pat
                         skipped["unchanged"] += 1
                         continue
                 try:
-                    res = engine.run_settle(conn, wh, d, trigger=trigger, operator=operator)
+                    res = engine.run_settle(conn, wh, d, trigger=trigger, operator=operator,
+                                            now=now.strftime("%Y-%m-%d %H:%M:%S"))
                 except ledger.SettlementError as exc:
                     if "running" in str(exc):
                         skipped["locked_run"] += 1
