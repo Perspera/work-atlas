@@ -152,8 +152,19 @@ def main():
         snapshots.replace_snapshot("box_status", "WMWHSE1", [
             {"load_id": "L1", "box_no": "B1", "load_time": "2026-12-20 10:00:00", "plate_no": "152****0000",
              "confirm_status": "1", "arrival_time": "2026-12-20 12:00:00", "sku": "S1",
-             "qty": "2", "qty_received": "1"},
+             "qty": "2", "qty_received": "1", "asn_status": "9"},
         ], {"rows_sha256": "x2", "run_id": "unit-box-1", "window_start": "s", "window_end": "e"})
+        snapshots.replace_snapshot("box_status", "WMWHSE1", [
+            {"load_id": "L1", "box_no": "B1", "load_time": "2026-12-20 10:00:00", "plate_no": "152****0000",
+             "confirm_status": "1", "arrival_time": "2026-12-20 12:00:00", "sku": "S1",
+             "qty": "2", "qty_received": "2"},
+        ], {"rows_sha256": "x2b", "run_id": "unit-box-1b", "window_start": "s", "window_end": "e"})
+        preserved_asn = status.execute(
+            "SELECT asn_status, qty_received FROM dm_box_status WHERE warehouse_code='WMWHSE1' AND box_no='B1'"
+        ).fetchone()
+        check("旧 manifest 批次缺 asn_status 时保留已有 ASN 状态",
+              preserved_asn is not None and preserved_asn["asn_status"] == "9"
+              and preserved_asn["qty_received"] == 2.0, dict(preserved_asn) if preserved_asn else None)
         before = status.execute("SELECT COUNT(*) AS c FROM dm_box_status WHERE warehouse_code='WMWHSE1'").fetchone()["c"]
         failed_replace = False
         try:

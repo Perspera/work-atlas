@@ -244,11 +244,25 @@ def replace_snapshot(dataset, warehouse_code, rows, batch, path=None):
     spec = DATASETS.get(dataset)
     if spec is None:
         raise SnapshotError("未知快照数据集：%s" % dataset)
+    rows = list(rows)
     values = validate_rows(dataset, rows)
     now = db.now_str()
     conn = connect(path=path)
     try:
         conn.execute("BEGIN IMMEDIATE")
+        preserved_asn = {}
+        if dataset == "box_status" and any(
+                isinstance(row, dict) and "asn_status" not in row for row in rows):
+            # 远端同步机仍是用升级前 manifest 的旧版本：批次里没有 asn_status，
+            # 替换时保留上一次已回填/已同步的 ASN 状态，避免列被清空或整仓退回未知。
+            asn_index = list(spec["columns"]).index("asn_status")
+            for old in conn.execute(
+                    "SELECT box_no, sku, asn_status FROM dm_box_status "
+                    "WHERE warehouse_code=? AND asn_status IS NOT NULL",
+                    (warehouse_code,)).fetchall():
+                preserved_asn[(str(old["box_no"]), str(old["sku"]))] = old["asn_status"]
+        else:
+            asn_index = None
         conn.execute("DELETE FROM %s WHERE warehouse_code=?" % spec["table"], (warehouse_code,))
         if values:
             if dataset == "unreceived_balance":
@@ -260,7 +274,7 @@ def replace_snapshot(dataset, warehouse_code, rows, batch, path=None):
                 sql = "INSERT INTO %s(warehouse_code, %s, snapshot_at) VALUES(%s)" % (
                     spec["table"], ", ".join(spec["columns"]), placeholders)
             payload = []
-            for row in values:
+            for row, source in zip(values, rows):
                 if dataset == "unreceived_balance":
                     outgoing = list(row)
                     expected = _num(row[5], "qty_expected")
@@ -268,7 +282,12 @@ def replace_snapshot(dataset, warehouse_code, rows, batch, path=None):
                     outgoing.append(round(max(0.0, expected - received), 4))
                     payload.append([warehouse_code] + outgoing + [now])
                 else:
-                    payload.append([warehouse_code] + list(row) + [now])
+                    outgoing = list(row)
+                    if dataset == "box_status" and isinstance(source, dict) and "asn_status" not in source:
+                        key = (str(source.get("box_no") if source.get("box_no") is not None else ""),
+                               str(source.get("sku") if source.get("sku") is not None else ""))
+                        outgoing[asn_index] = preserved_asn.get(key)
+                    payload.append([warehouse_code] + outgoing + [now])
             conn.executemany(sql, payload)
         conn.execute(
             "INSERT INTO dm_snapshot_versions(dataset, warehouse_code, snapshot_at, row_count, "

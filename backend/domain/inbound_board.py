@@ -977,7 +977,10 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
     arrived_overdue_rows = []
     for item in arrived_candidates:
         wh = item["wh"]
-        if _asn_closed(item.get("asn_status")):
+        asn_status = str(item.get("asn_status") or "").strip()
+        # 快照未带回 ASN 状态（升级前的旧 worker 批次/尚未回填）时无法确认单据是否已完成，先不预警；
+        # 'NONE' 表示源 ASN 无匹配，确实是待收箱，仍按已到未收处理。
+        if not asn_status or _asn_closed(asn_status):
             continue
         value, enabled, _confirmed = thr.get((wh, "arrived_not_received_overdue"), (_DEFAULT_VALUES["arrived_not_received_overdue"], False, False))
         if not enabled:

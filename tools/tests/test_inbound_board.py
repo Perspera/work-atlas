@@ -374,9 +374,9 @@ def test_old_snapshot_without_box_asn_status_column():
         _confirm(path)
         out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
         assert out["available"] is True
-        # 老库状态未知，已到未收三只箱都保留，不因缺列报错
+        # 老库状态未知：已到未收明细暂不预警（无法确认 ASN 是否已完成），不因缺列报错
         rows = out["alert_details"]["arrived_not_received_overdue"]["rows"]
-        assert sorted(r["box_no"] for r in rows) == ["AO1", "AO11", "AO9"]
+        assert rows == []
         # 未收表本就有 asn_status 列（老快照也有），9/11 仍应剔除
         assert out["kpi"]["unreceived"]["orders"] == 2
 
@@ -392,6 +392,29 @@ def test_old_snapshot_without_box_asn_status_column():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_arrived_unknown_asn_status_skipped_and_none_shown():
+    """已到未收：ASN 状态未知不预警；源 ASN 明确无匹配（NONE）仍按待收预警。"""
+    main, path, tmp = _setup()
+    try:
+        sc = sqlite3.connect(path)
+        sc.execute("UPDATE dm_box_status SET asn_status = NULL WHERE box_no = 'AO1'")
+        sc.execute(
+            "INSERT INTO dm_box_status(warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, "
+            "arrival_time, sku, qty, qty_received, asn_status, snapshot_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (WH1, "0102706623", "AON", "2026-12-10 11:00:00", "137****0046", "1",
+             "2026-12-13 11:42:00", "SKU-A", 1, 0, "NONE", NOW),
+        )
+        sc.commit()
+        sc.close()
+        _confirm(path)
+        out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
+        rows = out["alert_details"]["arrived_not_received_overdue"]["rows"]
+        assert [r["box_no"] for r in rows] == ["AON"]
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     tests = [
         test_empty_when_no_snapshot,
@@ -402,6 +425,7 @@ if __name__ == "__main__":
         test_order_type_whitelist_canonical_and_source,
         test_routes_registered,
         test_old_snapshot_without_box_asn_status_column,
+        test_arrived_unknown_asn_status_skipped_and_none_shown,
     ]
     failed = 0
     for fn in tests:
