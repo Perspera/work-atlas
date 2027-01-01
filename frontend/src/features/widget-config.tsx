@@ -15,6 +15,13 @@ import {
 } from "../lib/widget-appearance";
 import { Loading, Modal } from "../components/ui";
 import { WidgetBody, paletteFor, type LayoutWidget, type WidgetData } from "./dashboard";
+import {
+  INBOUND_CHART_BLOCKS,
+  INBOUND_COLOR_BLOCKS,
+  INBOUND_DONUT_BLOCKS,
+  INBOUND_KPI_BLOCKS,
+  InboundWidgetCard,
+} from "./inbound-widgets";
 
 // ---------------------------------------------------------------- catalog 类型（/api/widget-catalog）
 
@@ -232,6 +239,253 @@ function SwatchField({
           <input type="color" value={value || "#ffffff"} onChange={(event) => onChange(event.target.value)} />
           <span>{value || "自定义"}</span>
         </label>
+      </div>
+    </div>
+  );
+}
+
+/** 组件外观设置：通用组件与入库组件共用同一套字段（KPI 专属项按 isKpi 显示）。 */
+function AppearanceFields({
+  isKpi,
+  showEta = isKpi,
+  subLabel = "较上日比较",
+  look,
+  patchLook,
+  onReset,
+}: {
+  isKpi: boolean;
+  /** 是否显示「预计完成时间」字号/颜色（入库 KPI 没有这一行）。 */
+  showEta?: boolean;
+  /** KPI 第二行文字的称呼。 */
+  subLabel?: string;
+  look: AppearanceDraft;
+  patchLook: (patch: Partial<AppearanceDraft>) => void;
+  onReset: () => void;
+}) {
+  return (
+    <div className="field">
+      <label>
+        外观 <span className="small muted">（只影响当前组件，随布局一起保存）</span>
+      </label>
+      <div className="grid cols-2">
+        <div className="field">
+          <label>卡片样式</label>
+          <select
+            className="select"
+            value={look.variant}
+            onChange={(event) => patchLook({ variant: event.target.value as WidgetVariant })}
+          >
+            {WIDGET_VARIANTS.map((item) => (
+              <option key={item.key} value={item.key}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        {isKpi && (
+          <div className="field">
+            <label>内容对齐</label>
+            <select
+              className="select"
+              value={look.align}
+              onChange={(event) => patchLook({ align: event.target.value as WidgetAlign })}
+            >
+              {WIDGET_ALIGNS.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div className="field">
+          <label>
+            正文字号 <span className="small muted">（px，留空=默认）</span>
+          </label>
+          <input
+            className="input"
+            type="number"
+            min={9}
+            max={24}
+            placeholder="13"
+            value={look.baseSize}
+            onChange={(event) => patchLook({ baseSize: event.target.value })}
+          />
+        </div>
+        <div className="field">
+          <label>
+            标题字号 <span className="small muted">（px，留空=默认）</span>
+          </label>
+          <input
+            className="input"
+            type="number"
+            min={10}
+            max={28}
+            placeholder="13"
+            value={look.titleSize}
+            onChange={(event) => patchLook({ titleSize: event.target.value })}
+          />
+        </div>
+        {isKpi && (
+          <div className="field">
+            <label>
+              数字字号 <span className="small muted">（留空=随卡片高度自动）</span>
+            </label>
+            <input
+              className="input"
+              type="number"
+              min={16}
+              max={72}
+              placeholder="自动"
+              value={look.valueSize}
+              onChange={(event) => patchLook({ valueSize: event.target.value })}
+            />
+          </div>
+        )}
+        {isKpi && (
+          <div className="field">
+            <label>
+              {subLabel}字号 <span className="small muted">（px，留空=默认 12）</span>
+            </label>
+            <input
+              className="input"
+              type="number"
+              min={8}
+              max={24}
+              placeholder="12"
+              value={look.subSize}
+              onChange={(event) => patchLook({ subSize: event.target.value })}
+            />
+          </div>
+        )}
+        {showEta && (
+          <div className="field">
+            <label>
+              预计完成时间字号 <span className="small muted">（px，留空=默认 11.5，大屏 13）</span>
+            </label>
+            <input
+              className="input"
+              type="number"
+              min={8}
+              max={24}
+              placeholder="自动"
+              value={look.etaSize}
+              onChange={(event) => patchLook({ etaSize: event.target.value })}
+            />
+          </div>
+        )}
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={look.hideHead}
+              onChange={(event) => patchLook({ hideHead: event.target.checked })}
+            />{" "}
+            隐藏标题栏（图表占满卡片）
+          </label>
+        </div>
+      </div>
+      <div className="grid cols-2" style={{ marginTop: 4 }}>
+        <SwatchField
+          label="标题颜色"
+          value={look.titleColor}
+          presets={TEXT_COLOR_PRESETS}
+          onChange={(value) => patchLook({ titleColor: value })}
+        />
+        <SwatchField
+          label="正文 / 图表文字颜色"
+          value={look.textColor}
+          presets={TEXT_COLOR_PRESETS}
+          onChange={(value) => patchLook({ textColor: value })}
+        />
+        {isKpi && (
+          <SwatchField
+            label="KPI 数字颜色"
+            value={look.valueColor}
+            presets={TEXT_COLOR_PRESETS}
+            onChange={(value) => patchLook({ valueColor: value })}
+          />
+        )}
+        {isKpi && (
+          <SwatchField
+            label={`${subLabel}颜色`}
+            value={look.subColor}
+            presets={TEXT_COLOR_PRESETS}
+            onChange={(value) => patchLook({ subColor: value })}
+          />
+        )}
+        {showEta && (
+          <SwatchField
+            label="预计完成时间颜色"
+            value={look.etaColor}
+            presets={TEXT_COLOR_PRESETS}
+            onChange={(value) => patchLook({ etaColor: value })}
+          />
+        )}
+        <SwatchField
+          label="卡片底色"
+          value={look.background}
+          presets={BG_COLOR_PRESETS}
+          onChange={(value) => patchLook({ background: value })}
+        />
+        <SwatchField
+          label="强调色（顶部条）"
+          value={look.accent}
+          presets={TEXT_COLOR_PRESETS}
+          onChange={(value) => patchLook({ accent: value })}
+        />
+      </div>
+      <button type="button" className="btn btn-sm" onClick={onReset}>
+        恢复默认外观
+      </button>
+    </div>
+  );
+}
+
+/** 组件配色（色系 + 单色替换）：通用组件与入库组件共用。 */
+function PaletteField({
+  scheme,
+  color,
+  onChange,
+}: {
+  scheme: string;
+  color: string;
+  onChange: (next: { scheme: string; color: string }) => void;
+}) {
+  return (
+    <div className="field">
+      <label>
+        配色 <span className="small muted">（仅影响当前组件）</span>
+      </label>
+      <div className="grid cols-2" style={{ marginBottom: 8 }}>
+        <select
+          className="select"
+          value={scheme}
+          onChange={(e) => onChange({ scheme: e.target.value, color: "" })}
+        >
+          <option value="">默认（品牌蓝）</option>
+          <option value="macaron">马卡龙</option>
+          <option value="dopamine">多巴胺</option>
+        </select>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => onChange({ scheme: "", color: "" })}
+        >
+          恢复默认
+        </button>
+      </div>
+      <div className="cw-swatches">
+        {(paletteFor({ color_scheme: scheme } as Record<string, unknown>) || ["#1d5fbf"]).map((swatch) => (
+          <button
+            key={swatch}
+            type="button"
+            className={`cw-swatch${color === swatch ? " active" : ""}`}
+            style={{ background: swatch }}
+            title={swatch}
+            onClick={() => onChange({ scheme, color: swatch })}
+          />
+        ))}
       </div>
     </div>
   );
@@ -509,186 +763,6 @@ function GenericWidgetConfigModal({
   const showColors = ["kpi", "bar", "line", "pie", "funnel", "progress"].indexOf(widget.type) >= 0;
   const showValuesToggle = ["bar", "line", "pie", "funnel"].indexOf(widget.type) >= 0;
 
-  // ---- 外观（所有组件类型都可用；KPI 多一项数字字号）
-  const appearanceSection = (
-    <div className="field">
-      <label>
-        外观 <span className="small muted">（只影响当前组件，随布局一起保存）</span>
-      </label>
-      <div className="grid cols-2">
-        <div className="field">
-          <label>卡片样式</label>
-          <select
-            className="select"
-            value={look.variant}
-            onChange={(event) => patchLook({ variant: event.target.value as WidgetVariant })}
-          >
-            {WIDGET_VARIANTS.map((item) => (
-              <option key={item.key} value={item.key}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        {widget.type === "kpi" && (
-          <div className="field">
-            <label>内容对齐</label>
-            <select
-              className="select"
-              value={look.align}
-              onChange={(event) => patchLook({ align: event.target.value as WidgetAlign })}
-            >
-              {WIDGET_ALIGNS.map((item) => (
-                <option key={item.key} value={item.key}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-        <div className="field">
-          <label>
-            正文字号 <span className="small muted">（px，留空=默认）</span>
-          </label>
-          <input
-            className="input"
-            type="number"
-            min={9}
-            max={24}
-            placeholder="13"
-            value={look.baseSize}
-            onChange={(event) => patchLook({ baseSize: event.target.value })}
-          />
-        </div>
-        <div className="field">
-          <label>
-            标题字号 <span className="small muted">（px，留空=默认）</span>
-          </label>
-          <input
-            className="input"
-            type="number"
-            min={10}
-            max={28}
-            placeholder="13"
-            value={look.titleSize}
-            onChange={(event) => patchLook({ titleSize: event.target.value })}
-          />
-        </div>
-        {widget.type === "kpi" && (
-          <div className="field">
-            <label>
-              数字字号 <span className="small muted">（留空=随卡片高度自动）</span>
-            </label>
-            <input
-              className="input"
-              type="number"
-              min={16}
-              max={72}
-              placeholder="自动"
-              value={look.valueSize}
-              onChange={(event) => patchLook({ valueSize: event.target.value })}
-            />
-          </div>
-        )}
-        {widget.type === "kpi" && (
-          <div className="field">
-            <label>
-              较上日比较字号 <span className="small muted">（px，留空=默认 12）</span>
-            </label>
-            <input
-              className="input"
-              type="number"
-              min={8}
-              max={24}
-              placeholder="12"
-              value={look.subSize}
-              onChange={(event) => patchLook({ subSize: event.target.value })}
-            />
-          </div>
-        )}
-        {widget.type === "kpi" && (
-          <div className="field">
-            <label>
-              预计完成时间字号 <span className="small muted">（px，留空=默认 11.5，大屏 13）</span>
-            </label>
-            <input
-              className="input"
-              type="number"
-              min={8}
-              max={24}
-              placeholder="自动"
-              value={look.etaSize}
-              onChange={(event) => patchLook({ etaSize: event.target.value })}
-            />
-          </div>
-        )}
-        <div className="field">
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={look.hideHead}
-              onChange={(event) => patchLook({ hideHead: event.target.checked })}
-            />{" "}
-            隐藏标题栏（图表占满卡片）
-          </label>
-        </div>
-      </div>
-      <div className="grid cols-2" style={{ marginTop: 4 }}>
-        <SwatchField
-          label="标题颜色"
-          value={look.titleColor}
-          presets={TEXT_COLOR_PRESETS}
-          onChange={(value) => patchLook({ titleColor: value })}
-        />
-        <SwatchField
-          label="正文 / 图表文字颜色"
-          value={look.textColor}
-          presets={TEXT_COLOR_PRESETS}
-          onChange={(value) => patchLook({ textColor: value })}
-        />
-        {widget.type === "kpi" && (
-          <SwatchField
-            label="KPI 数字颜色"
-            value={look.valueColor}
-            presets={TEXT_COLOR_PRESETS}
-            onChange={(value) => patchLook({ valueColor: value })}
-          />
-        )}
-        {widget.type === "kpi" && (
-          <SwatchField
-            label="较上日比较颜色"
-            value={look.subColor}
-            presets={TEXT_COLOR_PRESETS}
-            onChange={(value) => patchLook({ subColor: value })}
-          />
-        )}
-        {widget.type === "kpi" && (
-          <SwatchField
-            label="预计完成时间颜色"
-            value={look.etaColor}
-            presets={TEXT_COLOR_PRESETS}
-            onChange={(value) => patchLook({ etaColor: value })}
-          />
-        )}
-        <SwatchField
-          label="卡片底色"
-          value={look.background}
-          presets={BG_COLOR_PRESETS}
-          onChange={(value) => patchLook({ background: value })}
-        />
-        <SwatchField
-          label="强调色（顶部条）"
-          value={look.accent}
-          presets={TEXT_COLOR_PRESETS}
-          onChange={(value) => patchLook({ accent: value })}
-        />
-      </div>
-      <button type="button" className="btn btn-sm" onClick={() => setLook(emptyDraft())}>
-        恢复默认外观
-      </button>
-    </div>
-  );
-
   if (isText) {
     return (
       <Modal
@@ -714,7 +788,12 @@ function GenericWidgetConfigModal({
             onChange={(e) => setTextDraft(e.target.value)}
           />
         </div>
-        {appearanceSection}
+        <AppearanceFields
+          isKpi={isKpi}
+          look={look}
+          patchLook={patchLook}
+          onReset={() => setLook(emptyDraft())}
+        />
       </Modal>
     );
   }
@@ -941,41 +1020,11 @@ function GenericWidgetConfigModal({
       )}
 
       {showColors && (
-        <div className="field">
-          <label>
-            配色 <span className="small muted">（仅影响当前组件）</span>
-          </label>
-          <div className="grid cols-2" style={{ marginBottom: 8 }}>
-            <select
-              className="select"
-              value={model.color_scheme}
-              onChange={(e) => setModel({ ...model, color_scheme: e.target.value, color: "" })}
-            >
-              <option value="">默认（品牌蓝）</option>
-              <option value="macaron">马卡龙</option>
-              <option value="dopamine">多巴胺</option>
-            </select>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setModel({ ...model, color_scheme: "", color: "" })}
-            >
-              恢复默认
-            </button>
-          </div>
-          <div className="cw-swatches">
-            {(paletteFor({ color_scheme: model.color_scheme } as Record<string, unknown>) || ["#1d5fbf"]).map((color) => (
-              <button
-                key={color}
-                type="button"
-                className={`cw-swatch${model.color === color ? " active" : ""}`}
-                style={{ background: color }}
-                title={color}
-                onClick={() => setModel({ ...model, color })}
-              />
-            ))}
-          </div>
-        </div>
+        <PaletteField
+          scheme={model.color_scheme}
+          color={model.color}
+          onChange={({ scheme, color }) => setModel({ ...model, color_scheme: scheme, color })}
+        />
       )}
 
       {showValuesToggle && (
@@ -1079,7 +1128,12 @@ function GenericWidgetConfigModal({
         </div>
       )}
 
-      {appearanceSection}
+      <AppearanceFields
+        isKpi={isKpi}
+        look={look}
+        patchLook={patchLook}
+        onReset={() => setLook(emptyDraft())}
+      />
 
       <div className="field">
         <label>
@@ -1115,10 +1169,14 @@ function GenericWidgetConfigModal({
 
 function InboundWidgetConfigModal({
   widget,
+  catalog,
+  date,
   onClose,
   onApply,
 }: {
   widget: LayoutWidget;
+  catalog: WidgetCatalog;
+  date: string;
   onClose: () => void;
   onApply: (next: {
     title: string;
@@ -1127,13 +1185,65 @@ function InboundWidgetConfigModal({
     appearance?: WidgetAppearance;
   }) => void;
 }) {
-  const block = String(widget.spec?.block || "");
+  const original = widget.spec || {};
+  const [block, setBlock] = useState(String(original.block || ""));
   const [title, setTitle] = useState(widget.title || "");
+  const [colorScheme, setColorScheme] = useState((original.color_scheme as string) || "");
+  const [color, setColor] = useState((original.color as string) || "");
+  const [showValues, setShowValues] = useState(original.show_values !== false);
   const [look, setLook] = useState<AppearanceDraft>(() => draftOf(widget.appearance));
   const patchLook = (patch: Partial<AppearanceDraft>) => setLook((prev) => ({ ...prev, ...patch }));
+
+  const blockOptions = useMemo(() => {
+    const list = (catalog.presets || [])
+      .filter((preset) => preset.type === "inbound" && typeof preset.spec?.block === "string")
+      .map((preset) => ({
+        block: String(preset.spec.block),
+        title: preset.title || String(preset.spec.block),
+        desc: preset.desc || "",
+      }));
+    if (block && !list.some((item) => item.block === block)) {
+      list.unshift({ block, title: block, desc: "" });
+    }
+    return list;
+  }, [catalog, block]);
+  const currentOption = blockOptions.find((item) => item.block === block);
+  const isKpi = INBOUND_KPI_BLOCKS.has(block);
+  const showColors = INBOUND_COLOR_BLOCKS.has(block);
+  const showValuesToggle = INBOUND_CHART_BLOCKS.has(block) || INBOUND_DONUT_BLOCKS.has(block);
+
+  const collectSpec = (): Record<string, unknown> => {
+    const spec: Record<string, unknown> = { ...original, block };
+    if (colorScheme) spec.color_scheme = colorScheme;
+    else delete spec.color_scheme;
+    if (color) spec.color = color;
+    else delete spec.color;
+    if (showValues === false) spec.show_values = false;
+    else delete spec.show_values;
+    return spec;
+  };
+
+  // 只保留当前板块用得上的外观项，避免切到别的板块后残留无效配置
+  const appearanceFor = (draft: AppearanceDraft, kpi: boolean): WidgetAppearance | undefined => {
+    const next = { ...draft, etaSize: "", etaColor: "" };
+    if (!kpi) {
+      next.align = "center";
+      next.valueSize = "";
+      next.subSize = "";
+      next.valueColor = "";
+      next.subColor = "";
+    }
+    return draftToAppearance(next);
+  };
+
+  const finalTitle = title.trim() || widget.title || currentOption?.title || block;
+  const previewSpec = collectSpec();
+  const appearance = appearanceFor(look, isKpi);
+
   return (
     <Modal
-      title={`配置入库组件 · ${widget.title}`}
+      title="组件配置"
+      wide
       onClose={onClose}
       footer={(
         <>
@@ -1141,9 +1251,9 @@ function InboundWidgetConfigModal({
           <button
             className="btn btn-primary"
             onClick={() => onApply({
-              title: title.trim() || widget.title,
-              spec: widget.spec || {},
-              appearance: draftToAppearance(look),
+              title: finalTitle,
+              spec: previewSpec,
+              appearance,
             })}
           >
             应用
@@ -1155,34 +1265,82 @@ function InboundWidgetConfigModal({
         <label>标题</label>
         <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
       </div>
-      <div className="field">
-        <label>入库板块 <span className="small muted">（板块内容固定，拖动布局可调整位置与尺寸）</span></label>
-        <div className="small">{block}</div>
-      </div>
-      <div className="field">
-        <label>卡片样式</label>
-        <select className="select" value={look.variant} onChange={(e) => patchLook({ variant: e.target.value as WidgetVariant })}>
-          {WIDGET_VARIANTS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-        </select>
-      </div>
-      <div className="field">
-        <label>对齐</label>
-        <select className="select" value={look.align} onChange={(e) => patchLook({ align: e.target.value as WidgetAlign })}>
-          {WIDGET_ALIGNS.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-        </select>
-      </div>
-      <div className="field">
-        <label>字号（留空跟随默认）</label>
-        <div className="row" style={{ gap: 8 }}>
-          <input className="input" style={{ width: 96 }} placeholder="基础" value={look.baseSize} onChange={(e) => patchLook({ baseSize: e.target.value })} />
-          <input className="input" style={{ width: 96 }} placeholder="标题" value={look.titleSize} onChange={(e) => patchLook({ titleSize: e.target.value })} />
-          <input className="input" style={{ width: 96 }} placeholder="数值" value={look.valueSize} onChange={(e) => patchLook({ valueSize: e.target.value })} />
+      <div className="grid cols-2">
+        <div className="field">
+          <label>看什么数据</label>
+          <select className="select" value={block} onChange={(e) => setBlock(e.target.value)}>
+            {blockOptions.map((item) => (
+              <option key={item.block} value={item.block}>{item.title}</option>
+            ))}
+          </select>
+          <div className="help">{currentOption?.desc || "选择入库总览板块"}</div>
+        </div>
+        <div className="field">
+          <label>按什么分组</label>
+          <select className="select" value="fixed" disabled>
+            <option value="fixed">板块固定口径</option>
+          </select>
         </div>
       </div>
-      <label className="check">
-        <input type="checkbox" checked={look.hideHead} onChange={(e) => patchLook({ hideHead: e.target.checked })} />{" "}
-        隐藏组件标题栏
-      </label>
+      <div className="field">
+        <label>看什么指标</label>
+        <select className="select" value="fixed" disabled>
+          <option value="fixed">板块内置指标</option>
+        </select>
+      </div>
+      {showColors && (
+        <PaletteField
+          scheme={colorScheme}
+          color={color}
+          onChange={({ scheme, color: nextColor }) => {
+            setColorScheme(scheme);
+            setColor(nextColor);
+          }}
+        />
+      )}
+      {showValuesToggle && (
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={showValues}
+              onChange={(e) => setShowValues(e.target.checked)}
+            />{" "}
+            显示数值
+          </label>
+        </div>
+      )}
+      <AppearanceFields
+        isKpi={isKpi}
+        showEta={false}
+        subLabel="说明文字"
+        look={look}
+        patchLook={patchLook}
+        onReset={() => setLook(emptyDraft())}
+      />
+      <div className="field">
+        <label>
+          效果预览 <span className="small muted">（当前业务日期 {date}）</span>
+        </label>
+        <div className="cw-preview" style={appearanceVars(appearance) as CSSProperties}>
+          <div style={{ height: 220 }}>
+            <InboundWidgetCard
+              widget={{
+                id: widget.id,
+                type: "inbound",
+                title: finalTitle,
+                spec: previewSpec,
+                appearance,
+                x: 0,
+                y: 0,
+                w: widget.w,
+                h: widget.h,
+              }}
+              date={date}
+            />
+          </div>
+        </div>
+      </div>
     </Modal>
   );
 }
@@ -1200,7 +1358,15 @@ export function WidgetConfigModal(props: {
   }) => void;
 }) {
   if (props.widget.type === "inbound") {
-    return <InboundWidgetConfigModal widget={props.widget} onClose={props.onClose} onApply={props.onApply} />;
+    return (
+      <InboundWidgetConfigModal
+        widget={props.widget}
+        catalog={props.catalog}
+        date={props.date}
+        onClose={props.onClose}
+        onApply={props.onApply}
+      />
+    );
   }
   return <GenericWidgetConfigModal {...props} />;
 }

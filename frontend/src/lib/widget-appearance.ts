@@ -167,3 +167,22 @@ export function resolveKpiColor(
   if (palette && palette.length) return palette[0];
   return undefined;
 }
+
+/** 组件级配色：默认单色，马卡龙/多巴胺为可选色系（与旧版 COLOR_SCHEMES 一致）。 */
+const COLOR_SCHEMES: Record<string, string[]> = {
+  "": ["#1d5fbf"],
+  macaron: ["#b25c7a", "#4a7ba7", "#4f8f6a", "#b3832e", "#7c67a8", "#3f8e93"],
+  dopamine: ["#ff5d8f", "#ff9f1c", "#e0b100", "#2ec4b6", "#3a86ff", "#8e44ad"],
+};
+
+export function paletteFor(spec?: Record<string, unknown>): string[] | null {
+  if (!spec) return null;
+  const scheme = spec.color_scheme as string | undefined;
+  const single = spec.color as string | undefined;
+  if (!scheme && !single) return null;
+  const colors = COLOR_SCHEMES[scheme || ""] || null;
+  if (single) {
+    return colors ? [single, ...colors.filter((c) => c !== single)] : [single];
+  }
+  return colors;
+}

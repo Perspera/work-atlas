@@ -6,7 +6,9 @@ import { num, pct } from "../lib/format";
 import {
   appearanceClassName,
   appearanceVars,
+  paletteFor,
   resolveChartFontSize,
+  resolveKpiColor,
   sanitizeAppearance,
 } from "../lib/widget-appearance";
 import {
@@ -51,6 +53,29 @@ export const INBOUND_KPI_BLOCKS = new Set([
   "kpi_today_putaway",
   "kpi_month_received",
   "kpi_month_unreceived",
+]);
+
+/** 图表板块（柱状 / 折线）：支持「配色」与「显示数值」。 */
+export const INBOUND_CHART_BLOCKS = new Set([
+  "pending_by_date_zone",
+  "hourly_lines",
+  "hourly_amount",
+  "daily_lines",
+  "daily_amount",
+]);
+
+/** 表格旁带环形图的板块：配色与「显示数值」作用于环形图。 */
+export const INBOUND_DONUT_BLOCKS = new Set([
+  "unreceived_by_source",
+  "received_vs_putaway",
+  "pending_by_zone",
+]);
+
+/** 消费组件「配色」的板块（KPI 数字 / 图表 / 环形图）。 */
+export const INBOUND_COLOR_BLOCKS = new Set([
+  ...INBOUND_KPI_BLOCKS,
+  ...INBOUND_CHART_BLOCKS,
+  ...INBOUND_DONUT_BLOCKS,
 ]);
 
 export interface InboundWidgetLike {
@@ -212,16 +237,32 @@ function CenterTable({ rows, emptyText }: { rows: CenterRow[]; emptyText: string
 function DonutBlock({
   rows,
   percentLabels,
+  palette,
+  showValues = true,
+  fontSize,
+  labelColor,
 }: {
   rows: { label: string; value: number }[];
   unit: string;
   decimals?: number;
   percentLabels?: boolean;
+  palette?: string[] | null;
+  showValues?: boolean;
+  fontSize?: number;
+  labelColor?: string;
 }) {
   if (!rows.length) return <div className="in-chart"><Empty text="暂无数据" /></div>;
   return (
     <div className="in-chart">
-      <DonutChart rows={rows} height="100%" palette={PIE_PALETTE} showValues percentLabels={percentLabels} />
+      <DonutChart
+        rows={rows}
+        height="100%"
+        palette={palette || PIE_PALETTE}
+        showValues={showValues}
+        percentLabels={percentLabels}
+        fontSize={fontSize}
+        labelColor={labelColor}
+      />
     </div>
   );
 }
@@ -440,7 +481,23 @@ function InboundAlertsBlock({ date }: { date: string }) {
   );
 }
 
-function InboundPanelBody({ block, date }: { block: string; date: string }) {
+function InboundPanelBody({
+  block,
+  date,
+  title,
+  fontSize,
+  palette,
+  showValues = true,
+  labelColor,
+}: {
+  block: string;
+  date: string;
+  title?: string;
+  fontSize?: number;
+  palette?: string[] | null;
+  showValues?: boolean;
+  labelColor?: string;
+}) {
   const m = useModel(date);
   const etaMutation = useInboundEtaMutation();
   if (block === "inbound_alerts") return <InboundAlertsBlock date={date} />;
@@ -527,29 +584,29 @@ function InboundPanelBody({ block, date }: { block: string; date: string }) {
   const typeBadge = (type: string) => <span className={`badge${type === "整车" ? "" : " dark"}`}>{type || "—"}</span>;
 
   if (block === "kpi_transit") {
-    return <div className="inbound-kpi-state"><KpiValue label="在途车次" value={num(transit.loads)} unit="车" sub={`${num(transit.boxes)} 箱 · ${qtyText(transit.qty)} 件 · ${wan(transit.amount)} 万元`} /></div>;
+    return <div className="inbound-kpi-state"><KpiValue label={title || "在途车次"} value={num(transit.loads)} unit="车" sub={`${num(transit.boxes)} 箱 · ${qtyText(transit.qty)} 件 · ${wan(transit.amount)} 万元`} /></div>;
   }
   if (block === "kpi_unshipped") {
-    return <div className="inbound-kpi-state"><KpiValue label="已装箱未发运" value={num(unshipped.boxes)} unit="箱" sub={`${qtyText(unshipped.qty)} 件 · ${wan(unshipped.amount)} 万元${unshippedEarliest ? ` · 最早 ${shortDate(unshippedEarliest)} 装箱` : ""}`} /></div>;
+    return <div className="inbound-kpi-state"><KpiValue label={title || "已装箱未发运"} value={num(unshipped.boxes)} unit="箱" sub={`${qtyText(unshipped.qty)} 件 · ${wan(unshipped.amount)} 万元${unshippedEarliest ? ` · 最早 ${shortDate(unshippedEarliest)} 装箱` : ""}`} /></div>;
   }
   if (block === "kpi_tomorrow") {
-    return <div className="inbound-kpi-state"><KpiValue label="明天到货车次" value={num(m.tomorrow.loads)} unit="车" sub={m.tomorrow.loads > 0 || m.tomorrow.boxes > 0 ? `${num(m.tomorrow.boxes)} 箱 · ${qtyText(m.tomorrow.qty)} 件 · ${wan(m.tomorrow.amount)} 万元 · 预计 ${shortDate(m.tomorrow.eta_date)} 到货` : `暂无设置预计 ${shortDate(m.tomorrow.eta_date)} 到货的在途车次`} /></div>;
+    return <div className="inbound-kpi-state"><KpiValue label={title || "明天到货车次"} value={num(m.tomorrow.loads)} unit="车" sub={m.tomorrow.loads > 0 || m.tomorrow.boxes > 0 ? `${num(m.tomorrow.boxes)} 箱 · ${qtyText(m.tomorrow.qty)} 件 · ${wan(m.tomorrow.amount)} 万元 · 预计 ${shortDate(m.tomorrow.eta_date)} 到货` : `暂无设置预计 ${shortDate(m.tomorrow.eta_date)} 到货的在途车次`} /></div>;
   }
   if (block === "kpi_arrived_today") {
-    return <div className="inbound-kpi-state"><KpiValue label="今日已到车次" value={num(arrivedToday.loads)} unit="车" sub={`${num(arrivedToday.boxes)} 箱 · ${qtyText(arrivedToday.qty)} 件 · ${wan(arrivedToday.amount)} 万元`} /></div>;
+    return <div className="inbound-kpi-state"><KpiValue label={title || "今日已到车次"} value={num(arrivedToday.loads)} unit="车" sub={`${num(arrivedToday.boxes)} 箱 · ${qtyText(arrivedToday.qty)} 件 · ${wan(arrivedToday.amount)} 万元`} /></div>;
   }
   if (block === "kpi_today_received") {
-    return <div className="inbound-kpi-state"><KpiDuo label="今日已收" lines={live?.receive_lines || 0} amount={live?.receive_amount || 0} sub={`${qtyText(live?.receive_qty || 0)} 件`} /></div>;
+    return <div className="inbound-kpi-state"><KpiDuo label={title || "今日已收"} lines={live?.receive_lines || 0} amount={live?.receive_amount || 0} sub={`${qtyText(live?.receive_qty || 0)} 件`} /></div>;
   }
   if (block === "kpi_today_putaway") {
     const putawayRate = live && live.receive_qty > 0 ? pct(live.putaway_qty / live.receive_qty, 2) : "—";
-    return <div className="inbound-kpi-state"><KpiDuo label="今日已上架" lines={live?.putaway_lines || 0} amount={live?.putaway_amount || 0} sub={<>{qtyText(live?.putaway_qty || 0)} 件 · 上架率 <b>{putawayRate}</b></>} /></div>;
+    return <div className="inbound-kpi-state"><KpiDuo label={title || "今日已上架"} lines={live?.putaway_lines || 0} amount={live?.putaway_amount || 0} sub={<>{qtyText(live?.putaway_qty || 0)} 件 · 上架率 <b>{putawayRate}</b></>} /></div>;
   }
   if (block === "kpi_month_received") {
-    return <div className="inbound-kpi-state"><KpiDuo label="本月已收" lines={month?.receive_lines || 0} amount={month?.receive_amount || 0} sub={`${qtyText(month?.receive_qty || 0)} 件`} /></div>;
+    return <div className="inbound-kpi-state"><KpiDuo label={title || "本月已收"} lines={month?.receive_lines || 0} amount={month?.receive_amount || 0} sub={`${qtyText(month?.receive_qty || 0)} 件`} /></div>;
   }
   if (block === "kpi_month_unreceived") {
-    return <div className="inbound-kpi-state"><KpiDuo label="本月未收" lines={unreceived.lines} amount={unreceived.amount} sub={`${qtyText(unreceived.qty)} 件`} /></div>;
+    return <div className="inbound-kpi-state"><KpiDuo label={title || "本月未收"} lines={unreceived.lines} amount={unreceived.amount} sub={`${qtyText(unreceived.qty)} 件`} /></div>;
   }
   if (block === "transit_by_center") return <CenterTable rows={board?.transit.by_center || []} emptyText="暂无在途车次（近 3 日装载未到货）" />;
   if (block === "arrived_by_center") return <CenterTable rows={board?.arrived_today.by_center || []} emptyText="今日暂无到货车次" />;
@@ -624,7 +681,14 @@ function InboundPanelBody({ block, date }: { block: string; date: string }) {
             <tfoot><tr><td>合计</td><td className="num">{num(unreceived.orders)}</td><td className="num">{num(unreceived.lines)}</td><td className="num">{num(unreceivedSkus)}</td><td className="num">{qtyText(unreceived.qty)}</td><td className="num">{wan(unreceived.amount)}</td><td className="num">{unreceived.boxes != null ? num(unreceived.boxes) : "—"}</td><td className="num">{unreceived.loads != null ? num(unreceived.loads) : "—"}</td></tr></tfoot>
           </table>
         </div>
-        <DonutBlock rows={unreceivedBySource.map((row) => ({ label: row.source_name, value: wanValue(row.amount) }))} unit="万元" />
+        <DonutBlock
+          rows={unreceivedBySource.map((row) => ({ label: row.source_name, value: wanValue(row.amount) }))}
+          unit="万元"
+          palette={palette}
+          showValues={showValues}
+          fontSize={fontSize}
+          labelColor={labelColor}
+        />
       </div>
     );
   }
@@ -666,7 +730,14 @@ function InboundPanelBody({ block, date }: { block: string; date: string }) {
             <tfoot><tr><td>合计</td><td className="num">{qtyText(receivedTotals.recv_qty)}</td><td className="num">{qtyText(receivedTotals.put_qty)}</td><td className="num">{qtyText(receivedTotals.pending_qty)}</td><td>{receivedTotals.recv_qty > 0 ? pct(receivedTotals.put_qty / receivedTotals.recv_qty, 2) : "—"}</td><td className="num">{wan(receivedTotals.recv_amount)}</td></tr></tfoot>
           </table>
         </div>
-        <DonutBlock rows={receivedBySource.map((row) => ({ label: row.source_name, value: wanValue(row.recv_amount) }))} unit="万元" />
+        <DonutBlock
+          rows={receivedBySource.map((row) => ({ label: row.source_name, value: wanValue(row.recv_amount) }))}
+          unit="万元"
+          palette={palette}
+          showValues={showValues}
+          fontSize={fontSize}
+          labelColor={labelColor}
+        />
       </div>
     );
   }
@@ -685,7 +756,16 @@ function InboundPanelBody({ block, date }: { block: string; date: string }) {
             <tfoot><tr><td>合计</td><td className="num">{num(pendingLineSum)}</td><td className="num">{qtyText(pending?.qty || 0)}</td><td className="num">{wan(pending?.amount || 0)}</td></tr></tfoot>
           </table>
         </div>
-        <DonutBlock rows={pendingZones.map((zone) => ({ label: zoneShortLabel(zone), value: zone.lines }))} unit="行" decimals={0} percentLabels />
+        <DonutBlock
+          rows={pendingZones.map((zone) => ({ label: zoneShortLabel(zone), value: zone.lines }))}
+          unit="行"
+          decimals={0}
+          percentLabels
+          palette={palette}
+          showValues={showValues}
+          fontSize={fontSize}
+          labelColor={labelColor}
+        />
       </div>
     );
   }
@@ -694,15 +774,15 @@ function InboundPanelBody({ block, date }: { block: string; date: string }) {
     const categories = pendingZones.map((zone) => (zone.zone_code ? zone.zone_name : "未知"));
     const series = recent.map((row) => ({ name: row.recv_date.slice(5), values: pendingZones.map((zone) => row.zones.find((item) => pendingZoneKey(item) === pendingZoneKey(zone))?.lines || 0) }));
     if (!categories.length || !recent.length) return <Empty text="当前无已收货未上架记录" />;
-    return <div className="in-chart"><BarChart categories={categories} series={series} height="100%" palette={PIE_PALETTE} showValues fontSize={11} /></div>;
+    return <div className="in-chart"><BarChart categories={categories} series={series} height="100%" palette={palette || PIE_PALETTE} showValues={showValues} fontSize={fontSize ?? 11} labelColor={labelColor} /></div>;
   }
   if (block === "hourly_lines" || block === "hourly_amount") {
     if (!activeHours.length) return <Empty text="当日尚无收货 / 上架记录" />;
     return (
       <div className="in-chart">
         {block === "hourly_lines"
-          ? <LineChart categories={hourCategories} series={hourLinesSeries} height="100%" palette={[RECEIVE_COLOR, PUTAWAY_COLOR]} showValues fontSize={11} />
-          : <LineChart categories={hourCategories} series={hourAmountSeries} height="100%" palette={[RECEIVE_COLOR, PUTAWAY_COLOR]} showValues fontSize={11} yMin={0} yMax={hourAmountMax} />}
+          ? <LineChart categories={hourCategories} series={hourLinesSeries} height="100%" palette={palette || [RECEIVE_COLOR, PUTAWAY_COLOR]} showValues={showValues} fontSize={fontSize ?? 11} labelColor={labelColor} />
+          : <LineChart categories={hourCategories} series={hourAmountSeries} height="100%" palette={palette || [RECEIVE_COLOR, PUTAWAY_COLOR]} showValues={showValues} fontSize={fontSize ?? 11} labelColor={labelColor} yMin={0} yMax={hourAmountMax} />}
       </div>
     );
   }
@@ -711,8 +791,8 @@ function InboundPanelBody({ block, date }: { block: string; date: string }) {
     return (
       <div className="in-chart">
         {block === "daily_lines"
-          ? <LineChart categories={dailyCategories} series={dailyLinesSeries} height="100%" palette={[RECEIVE_COLOR, PUTAWAY_COLOR]} showValues fontSize={10} />
-          : <LineChart categories={dailyCategories} series={dailyAmountSeries} height="100%" palette={[RECEIVE_COLOR, PUTAWAY_COLOR]} showValues fontSize={10} yMin={0} yMax={dailyAmountMax} />}
+          ? <LineChart categories={dailyCategories} series={dailyLinesSeries} height="100%" palette={palette || [RECEIVE_COLOR, PUTAWAY_COLOR]} showValues={showValues} fontSize={fontSize ?? 10} labelColor={labelColor} />
+          : <LineChart categories={dailyCategories} series={dailyAmountSeries} height="100%" palette={palette || [RECEIVE_COLOR, PUTAWAY_COLOR]} showValues={showValues} fontSize={fontSize ?? 10} labelColor={labelColor} yMin={0} yMax={dailyAmountMax} />}
       </div>
     );
   }
@@ -753,15 +833,34 @@ export function InboundWidgetCard({
   editable?: boolean;
 }) {
   const block = String(widget.spec?.block || "");
+  const spec = widget.spec || {};
   const isKpi = INBOUND_KPI_BLOCKS.has(block);
   const appearance = sanitizeAppearance(widget.appearance as never);
+  const palette = paletteFor(spec);
+  const showValues = spec.show_values !== false;
   const hideHead = appearance?.hideHead === true;
   const chartFontSize = resolveChartFontSize(appearance, fontSize);
   const baseStyle = appearanceVars(appearance) as CSSProperties;
-  const valueSize = isKpi ? Math.max(18, Math.min(34, Math.round((rowHeight || 60) * ((widget.h || 3) / 3) * 0.6))) : undefined;
-  const body = <InboundPanelBody block={block} date={date} />;
+  const autoValueSize = Math.max(18, Math.min(34, Math.round((rowHeight || 60) * ((widget.h || 3) / 3) * 0.6)));
+  const valueSize = isKpi ? (appearance?.valueSize || autoValueSize) : undefined;
+  const kpiColor = isKpi ? resolveKpiColor(appearance, palette) : undefined;
+  const body = (
+    <InboundPanelBody
+      block={block}
+      date={date}
+      title={widget.title}
+      fontSize={appearance?.baseSize}
+      palette={palette}
+      showValues={showValues}
+      labelColor={appearance?.textColor}
+    />
+  );
   if (isKpi) {
-    const kpiStyle = { ...baseStyle, "--w-value-size": `${valueSize}px` } as CSSProperties;
+    const kpiStyle = {
+      ...baseStyle,
+      "--w-value-size": `${valueSize}px`,
+      ...(kpiColor ? { "--w-value-color": kpiColor } : {}),
+    } as CSSProperties;
     return (
       <div className={`widget ${appearanceClassName(appearance)} kpi${editable ? " dg-drag" : ""}`} style={kpiStyle} data-type="inbound">
         {editable && <span className="widget-grip" aria-hidden="true" />}
