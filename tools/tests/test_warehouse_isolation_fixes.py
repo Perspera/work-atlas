@@ -99,13 +99,12 @@ def main():
             )
         conn.commit()
 
-        # 1) 四川账号 TEMP VIEW 只看到本仓波次/覆盖/候选备注
+        # 1) 四川账号 TEMP VIEW 只看到本仓波次/候选备注；
+        #    order_overrides 不挂 TEMP VIEW（避免 LEFT JOIN 物化全表扫描），隔离靠查询显式 warehouse_code
         wh.install_session_scope(conn, sc_user, tables=wh.READ_SCOPE_TABLES)
         waves = [r["wave_no"] for r in conn.execute("SELECT wave_no FROM wave_registry")]
         assert waves == ["W-SC"], waves
         assert rules.registered_waves(conn, D) == ["W-SC"]
-        overrides = [r["group_no"] for r in conn.execute("SELECT group_no FROM order_overrides")]
-        assert overrides == ["G-SC"], overrides
         notes = [r["wave_no"] for r in conn.execute("SELECT wave_no FROM wave_candidate_notes")]
         assert notes == ["W-SC"], notes
         data = rules.order_groups(conn, D, sc_uid, True, included="all", page=1, size=100)

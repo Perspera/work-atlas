@@ -21,12 +21,18 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _WINDOW_KEYS = ("ship_tracking", "receipt_putaway")
 SCOPE_TABLES = ("ship_lines", "inbound_lines")
 ARCHIVE_TABLES = ("daily_archive", "labor_archive", "battery_daily_archive", "outbound_archive_snapshots")
-# 波次登记/候选备注/订单组覆盖也已带 warehouse_code：只读请求自动挂 TEMP VIEW 过滤；
+# 波次登记/候选备注也已带 warehouse_code：只读请求自动挂 TEMP VIEW 过滤；
 # 写接口不走视图（否则会拒绝写入），由 API 层显式校验并写入当前可见仓。
-WAVE_SCOPE_TABLES = ("wave_registry", "wave_candidate_notes", "order_overrides")
+# 注意：order_overrides / dealer_lookup 不挂 TEMP VIEW —— 它们被 BASE_LINES 等
+# 复杂查询 LEFT JOIN 且外层带 GROUP BY 时，SQLite 会把带 WHERE 的 TEMP VIEW
+# 物化成子查询并对每一行做全表扫描（SCAN SUBQUERY，O(行数×映射数)），实测把
+# /api/waves、/api/widgets/batch、/api/order-groups/filters 拖慢到几十秒至数分钟。
+# 这两张表的所有读写 SQL 都已显式带 warehouse_code 条件（BASE_LINES、BASE_WORK_TMPL、
+# rollup、API 写接口与未映射经销商统计），不依赖 TEMP VIEW 做隔离。
+WAVE_SCOPE_TABLES = ("wave_registry", "wave_candidate_notes")
 # 按仓库隔离的业务配置表：只读请求自动挂 TEMP VIEW 过滤；写接口显式写入目标仓库。
 CONFIG_SCOPE_TABLES = (
-    "dealer_map", "dealer_lookup", "zone_names",
+    "dealer_map", "zone_names",
     "battery_dealer_map", "battery_sales_history",
     "labor_group_members", "work_breaks", "labor_adjust", "labor_remarks",
     "route_settings", "route_owners", "alert_templates", "warehouse_shifts", "notifications",
