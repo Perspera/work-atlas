@@ -2,6 +2,7 @@ import { useState, type CSSProperties } from "react";
 
 import loginHero from "../assets/login-hero.jpg";
 import { api } from "../lib/api";
+import { useApp } from "../lib/store";
 import type { Me } from "../lib/types";
 import { resetNavGroups } from "./navKeys";
 
@@ -38,6 +39,8 @@ export function LoginPage({ siteTitle, onDone }: { siteTitle?: string; onDone: (
     setErr("");
     try {
       const me = await api<Me>("/api/login", { method: "POST", body: { username: username.trim(), password } });
+      // 共享浏览器换账号：清掉上一个账号记住的仓库选择
+      useApp.getState().setWarehouse("");
       // 登录后侧栏分组一律回到默认收起
       resetNavGroups();
       // 首次进入固定落在今日总览（无该页权限的账号保持原地址）

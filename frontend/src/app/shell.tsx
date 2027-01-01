@@ -255,8 +255,12 @@ export function Shell() {
   });
 
   const logout = async () => {
-    await api("/api/logout", { method: "POST" });
-    window.location.assign("/");
+    try {
+      await api("/api/logout", { method: "POST" });
+    } finally {
+      setWarehouse("");
+      window.location.assign("/");
+    }
   };
 
   const today = meta.data?.today || date;

@@ -38,11 +38,22 @@ export default function App() {
   const location = useLocation();
   const { data: me, isLoading, error, refetch } = useBootstrap(routePageKey(location.pathname));
   const setMe = useApp((state) => state.setMe);
+  const warehouse = useApp((state) => state.warehouse);
+  const setWarehouse = useApp((state) => state.setWarehouse);
   const date = useBizDate();
 
   useEffect(() => {
     if (me) setMe(me);
   }, [me, setMe]);
+
+  // 换账号/权限变化后，本地记住的仓库可能已不在可见范围内：进入 Shell 之前就回退，
+  // 避免强制改密页等未挂载 Shell 的场景把旧仓库头带到后续请求。
+  useEffect(() => {
+    const codes = me?.warehouse_scope?.warehouse_codes;
+    if (warehouse && Array.isArray(codes) && !codes.includes(warehouse)) {
+      setWarehouse("");
+    }
+  }, [me, warehouse, setWarehouse]);
 
   // 401（会话失效）与 428（默认口令）都通过重新拉取 /api/bootstrap 让界面回到正确分支
   useEffect(() => {

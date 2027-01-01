@@ -26,6 +26,9 @@ export interface RequestOptions {
   query?: Record<string, QueryValue>;
 }
 
+/** 认证/改密接口不读业务数据，不附带仓库选择头（避免旧账号残留选择阻断改密/登出）。 */
+const AUTH_PATHS = new Set(["/api/login", "/api/logout", "/api/change-password", "/api/setup"]);
+
 function buildUrl(path: string, query?: Record<string, QueryValue>) {
   if (!query) return path;
   const params = new URLSearchParams();
@@ -49,7 +52,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   }
   if (method !== "GET") headers["X-Dashboard-Client"] = "1";
   const selectedWarehouse = useApp.getState().warehouse;
-  if (selectedWarehouse) headers["X-Warehouse-Code"] = selectedWarehouse;
+  if (selectedWarehouse && !AUTH_PATHS.has(path)) headers["X-Warehouse-Code"] = selectedWarehouse;
 
   const res = await fetch(buildUrl(path, options.query), {
     method,
