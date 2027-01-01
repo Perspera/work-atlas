@@ -232,7 +232,7 @@ def main():
     check("日期列表包含今天（即使今天还没登记）", meta.get("today") in biz_dates, str(biz_dates[:4]))
 
     # ---------- 待数据波次 + 正常波次 ----------
-    # 候选接口只返回「有组波人、全部未出库、不含 GDZZQ、从未登记过」的波次，真实数据里可能一条都没有
+    # 候选接口只返回「有组波人、仍有未结束且未出库的行、不含 GDZZQ、从未登记过」的波次，真实数据里可能一条都没有
     # （旧日期无组波人、新日期多已出库），所以波次号直接用库兜底挑，候选接口用库口径校验。
     registered = {row["wave_no"] for row in db_query(
         "SELECT wave_no FROM wave_registry WHERE deleted_at IS NULL")}
@@ -242,9 +242,11 @@ def main():
         "SELECT wave_no FROM ship_lines WHERE wave_no IS NOT NULL AND TRIM(wave_no) <> '' "
         "GROUP BY wave_no "
         "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
-        "AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
+        "AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' "
+        "AND COALESCE(TRIM(status),'') NOT IN ('已全部发运','关闭','作废','外部取消','内部取消') "
+        "THEN 1 ELSE 0 END) > 0 "
         "AND SUM(CASE WHEN COALESCE(zone,'') = 'GDZZQ' THEN 1 ELSE 0 END) = 0")} - registered
-    check("候选波次只含有组波人、未出库、不含 GDZZQ 且未登记过的波次",
+    check("候选波次只含有组波人、仍有未结束未出库行、不含 GDZZQ 且未登记过的波次",
           candidate_waves == expected_candidates,
           "接口 %d 个 / 库口径 %d 个" % (len(candidate_waves), len(expected_candidates)))
     picked = db_query(

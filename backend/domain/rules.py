@@ -400,18 +400,25 @@ def wave_has_data(conn, wave_no, warehouse_code=None):
 # 不需要组波登记的库区（整波都不出现时才排除该波次）
 WAVE_CANDIDATE_EXCLUDED_ZONES = ("GDZZQ",)
 
+# 候选波次中视为已结束的状态：这些行即使缺出库时间，也不能算作“未出库”
+WAVE_CANDIDATE_TERMINAL_STATUSES = ("已全部发运", "关闭", "作废", "外部取消", "内部取消")
+
 
 def wave_candidates(conn):
-    """可登记波次：整波都有组波人、尚未完全出库，且不含被排除库区。
+    """可登记波次：整波都有组波人、仍有未出库的未结束行，且不含被排除库区。
 
     组波人在组波时整波一次写入，缺人就说明还没组完，整波排除；
     「未出库」则按"还有没出库的行"判定——波次常常边拣边发，若一有行
     出库就藏掉，当天就再也登记不上，整波行数就会漏计。
+    已全部发运/关闭/作废/取消的行即使缺少 out_time 也不算未出库，
+    整波全为终态时不再作为候选；若只是部分行终态，仍保留整波行数。
     COALESCE 保证库区/组波人/出库时间为 NULL 的行按"无值"处理，不会
     因为 `NULL <> 'GDZZQ'` 为 NULL 把整波丢掉。
 
     已被登记过的波次（任意业务日、未删除）不再作为候选；登记被软删除后
-    会重新出现，方便改错后重新登记。
+    会重新出现，方便改错后重新登记。登记过滤放在聚合之后，避免对
+    ship_lines 的每一行都执行一次 wave_registry 子查询（生产实测从
+    二十多秒降到一秒内）。
     """
     zones = [str(z).strip() for z in WAVE_CANDIDATE_EXCLUDED_ZONES if str(z).strip()]
     excluded = ""
@@ -422,22 +429,30 @@ def wave_candidates(conn):
             % ",".join("?" * len(zones))
         )
         params = list(zones)
+    terminal = [str(s).strip() for s in WAVE_CANDIDATE_TERMINAL_STATUSES if str(s).strip()]
+    unworked = "SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0"
+    if terminal:
+        unworked = (
+            "SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' "
+            "AND COALESCE(TRIM(status),'') NOT IN (%s) THEN 1 ELSE 0 END) > 0"
+            % ",".join("?" * len(terminal))
+        )
+        params = list(terminal) + params
     rows = conn.execute(
         "SELECT c.*, COALESCE(n.note,'') AS note FROM ("
         "SELECT wave_no, warehouse_code, COUNT(*) AS lines, COUNT(DISTINCT group_no) AS groups, "
         "COALESCE(SUM(amount),0) AS amount, MIN(wave_time) AS wave_time, "
         "MIN(order_date) AS order_date, MAX(status) AS status "
         "FROM ship_lines WHERE wave_no IS NOT NULL "
-        "   AND NOT EXISTS (SELECT 1 FROM wave_registry w "
-        "                   WHERE w.wave_no = ship_lines.wave_no "
-        "                     AND w.warehouse_code = ship_lines.warehouse_code "
-        "                     AND w.deleted_at IS NULL) "
         "GROUP BY wave_no, warehouse_code "
         "HAVING SUM(CASE WHEN TRIM(COALESCE(wave_person,'')) = '' THEN 1 ELSE 0 END) = 0 "
-        "   AND SUM(CASE WHEN TRIM(COALESCE(out_time,'')) = '' THEN 1 ELSE 0 END) > 0 "
-        + excluded +
+        "   AND " + unworked + excluded +
         ") c LEFT JOIN wave_candidate_notes n ON n.wave_no = c.wave_no "
         "  AND n.warehouse_code = c.warehouse_code "
+        "WHERE NOT EXISTS (SELECT 1 FROM wave_registry w "
+        "                  WHERE w.wave_no = c.wave_no "
+        "                    AND w.warehouse_code = c.warehouse_code "
+        "                    AND w.deleted_at IS NULL) "
         "ORDER BY c.wave_no DESC",
         params,
     ).fetchall()

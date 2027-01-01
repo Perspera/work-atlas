@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""波次候选单元测试：只列有组波人、未出库、不含排除库区、且从未登记过的波次。
+"""波次候选单元测试：只列有组波人、仍有未结束未出库行、不含排除库区、且从未登记过的波次。
 
 用法：
     python tools/tests/test_wave_candidates.py
@@ -35,13 +35,13 @@ def _fresh_db():
     return conn
 
 
-def _line(conn, wave, group, person="张三", out_time=None, zone="C", amount=100):
+def _line(conn, wave, group, person="张三", out_time=None, zone="C", amount=100, status="已发运"):
     conn.execute(
         "INSERT INTO ship_lines(order_date, wave_no, wms_no, line_no, group_no, dealer_full, "
         "zone, doc_type, qty, amount, status, out_time, wave_person) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (DAY, wave, "WMS-%s-%s" % (wave, group), "1", group, "测试经销商全称",
-         zone, "普通出库", 1, amount, "已发运", out_time, person),
+         zone, "普通出库", 1, amount, status, out_time, person),
     )
 
 
@@ -62,19 +62,34 @@ def main():
     # 含排除库区 GDZZQ → 排除
     _line(conn, "W-ZONE", "G-6", person="张三", zone="GDZZQ")
     _line(conn, "W-ZONE", "G-7", person="张三", zone="C")
+    # 整波全部终态：即使 out_time 为空也不再作为候选
+    for idx, terminal_status in enumerate(("已全部发运", "关闭", "作废", "外部取消", "内部取消")):
+        _line(conn, "W-TERM-%d" % idx, "G-T%d" % idx, person="张三", status=terminal_status)
+    # 部分行终态、仍有未结束且未出库的行 → 保留，且统计整波行数
+    _line(conn, "W-AMIX", "G-12", person="张三", status="关闭")
+    _line(conn, "W-AMIX", "G-13", person="张三", status="已发放")
+    # 终态行缺出库时间，但其他非终态行已出库 → 没有未出库的未结束行，排除
+    _line(conn, "W-MIXOUT", "G-14", person="张三", status="已全部发运")
+    _line(conn, "W-MIXOUT", "G-15", person="张三", status="已发放", out_time="2099-01-02 12:00:00")
     # 无波次号的行不参与
     _line(conn, "W-OK", "G-8", person="张三")  # 复用 W-OK，再次确认计数
     conn.execute("UPDATE ship_lines SET wave_no = NULL WHERE group_no = 'G-8'")
 
     rows = rules.wave_candidates(conn)
     waves = [row["wave_no"] for row in rows]
-    check("只保留有组波人且未出库、不含 GDZZQ 的波次", waves == ["W-PART", "W-OK"], waves)
+    check("只保留有组波人且仍有未结束未出库行、不含 GDZZQ 的波次",
+          waves == ["W-PART", "W-OK", "W-AMIX"], waves)
     ok = next((row for row in rows if row["wave_no"] == "W-OK"), {})
     check("行数/订单组数/金额按波次汇总",
           ok.get("lines") == 2 and ok.get("groups") == 2 and abs(float(ok.get("amount") or 0) - 300) < 0.01,
           dict(ok))
     check("部分出库波次仍保留整波行数",
           [row["lines"] for row in rows if row["wave_no"] == "W-PART"] == [2], rows)
+    check("整波全终态（即便缺 out_time）不作为候选",
+          not any(w.startswith("W-TERM-") or w == "W-MIXOUT" for w in waves), waves)
+    amix = next((row for row in rows if row["wave_no"] == "W-AMIX"), {})
+    check("部分终态但仍有未结束未出库行的波次保留整波统计",
+          amix.get("lines") == 2 and amix.get("groups") == 2, dict(amix))
     check("无波次号的行不计入候选", ok.get("lines") == 2 and "G-8" not in [
           row["group_no"] for row in conn.execute("SELECT group_no FROM ship_lines WHERE wave_no='W-OK'")],
           dict(ok))
@@ -106,19 +121,19 @@ def main():
         ("2099-01-01", "W-PART", db.now_str()),
     )
     waves = [row["wave_no"] for row in rules.wave_candidates(conn)]
-    check("跨业务日已登记的波次不再出现在候选", waves == ["W-OK"], waves)
+    check("跨业务日已登记的波次不再出现在候选", waves == ["W-OK", "W-AMIX"], waves)
     conn.execute(
         "UPDATE wave_registry SET deleted_at=? WHERE biz_date=? AND wave_no=?",
         (db.now_str(), "2099-01-01", "W-PART"),
     )
     waves = [row["wave_no"] for row in rules.wave_candidates(conn)]
-    check("登记软删除后波次回到候选", waves == ["W-PART", "W-OK"], waves)
+    check("登记软删除后波次回到候选", waves == ["W-PART", "W-OK", "W-AMIX"], waves)
     conn.execute(
         "INSERT INTO wave_registry(biz_date, wave_no, created_at) VALUES(?,?,?)",
         (DAY, "W-OK", db.now_str()),
     )
     waves = [row["wave_no"] for row in rules.wave_candidates(conn)]
-    check("同日已登记的波次不再出现在候选", waves == ["W-PART"], waves)
+    check("同日已登记的波次不再出现在候选", waves == ["W-PART", "W-AMIX"], waves)
 
     # 空库不报错
     empty = _fresh_db()
