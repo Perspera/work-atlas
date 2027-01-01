@@ -272,11 +272,18 @@ def scope_clause(conn, user, column="warehouse_code", alias=""):
 
 
 def user_can_access_warehouse(conn, user, code):
-    """当前账号是否有权读写指定仓库的数据（写接口逐行校验用）。"""
+    """当前账号是否有权读写指定仓库的数据（写接口逐行校验用）。
+
+    `user` 既可能是登录态里的 `sqlite3.Row`，也可能是测试/选仓后转换过的 dict，
+    这里统一按索引取 id（Row 不支持 `.get`，只有 dict 才做可选字段判断）。
+    """
     code = str(code or "").strip()
-    if not code or not user or user.get("id") is None:
+    if not code or not user:
         return False
-    uid = int(user["id"])
+    uid = user["id"]
+    if uid is None:
+        return False
+    uid = int(uid)
     selected = str(user.get("selected_warehouse") or "").strip() if isinstance(user, dict) else ""
     if is_hq_user(conn, uid) and not selected:
         return True
