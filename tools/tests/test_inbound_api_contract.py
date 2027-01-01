@@ -988,17 +988,17 @@ def test_transit_unconfirmed_overdue_rows_echo_load_eta():
     env = Env()
     try:
         today = NOW[:10]  # 2026-12-31，与 db.now_str 固定的当前时间同一天
-        # 在 A 仓快照追加一条已装车、未到货、装载于 2026-12-20 08:00 的车次：
+        # 在 A 仓快照追加一条已装车、未到货、装载于 2026-12-20 08:00 的 3 箱车次：
         # 相对当前时间 2026-12-31 08:00 已等待 11 天 > 默认阈值 10 天，进入在途超期未确认明细。
         overdue_load = "LOAD-A-OLD1"
         sc = snapshots.connect(readonly=False, path=snapshots.snapshot_db_path())
         try:
-            sc.execute(
+            sc.executemany(
                 "INSERT INTO dm_box_status(warehouse_code, load_id, box_no, load_time, plate_no, "
                 "confirm_status, arrival_time, sku, qty, qty_received, snapshot_at) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (WH_A, overdue_load, "BOX-A-OLD1", "2026-12-20 08:00:00", "150****0099", "0", "",
-                 "SKU-A", 4, 0, SNAP_NOW),
+                [(WH_A, overdue_load, "BOX-A-OLD%d" % i, "2026-12-20 08:00:00", "150****0099", "0", "",
+                  "SKU-A", 4, 0, SNAP_NOW) for i in (1, 2, 3)],
             )
         finally:
             sc.close()
@@ -1061,8 +1061,8 @@ def test_transit_unconfirmed_overdue_rows_echo_load_eta():
         assert (overdue_row["eta_date"], overdue_row["eta_half"]) == ("2027-01-01", "下午"), overdue_row
         tomorrow = board["kpi"]["tomorrow"]
         assert tomorrow["eta_date"] == "2027-01-01", tomorrow
-        assert tomorrow["loads"] == 1 and tomorrow["boxes"] == 1, tomorrow
-        assert tomorrow["qty"] == 4.0 and tomorrow["amount"] == 400.0, tomorrow
+        assert tomorrow["loads"] == 1 and tomorrow["boxes"] == 3, tomorrow
+        assert tomorrow["qty"] == 12.0 and tomorrow["amount"] == 1200.0, tomorrow
 
         # 4) 清空 ETA：缓存同样被清，超期行回显空串，kpi.tomorrow 不再计入该车次。
         status, data, _ = _http(

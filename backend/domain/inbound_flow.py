@@ -54,6 +54,17 @@ def _round(value, digits=2):
     return round(float(value or 0.0), digits)
 
 
+def _closed_asn(status):
+    """ASN 已完成（9）/已关闭（11）不再算未收/已到未收。"""
+    text = str(status or "").strip()
+    if not text:
+        return False
+    try:
+        return float(text) in (9.0, 11.0)
+    except (TypeError, ValueError):
+        return False
+
+
 def _parse_dt(value):
     raw = str(value or "").strip()
     if not raw:
@@ -262,11 +273,14 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
     }
     if not codes:
         return result
+    box_cols = set(str(r[1]) for r in sconn.execute("PRAGMA table_info(dm_box_status)"))
+    asn_expr = "asn_status" if "asn_status" in box_cols else "NULL AS asn_status"
     sql = (
         "SELECT warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, "
-        "arrival_time, sku, qty, qty_received FROM dm_box_status "
+        "arrival_time, sku, qty, qty_received, " + asn_expr + " FROM dm_box_status "
         "WHERE warehouse_code IN (%s)" % _in_clause(codes)
     )
+    groups_with_arrival = set()
     for row in sconn.execute(sql, list(codes)):
         wh = str(row[0] or "")
         load_id = str(row[1] or "").strip()
@@ -278,12 +292,15 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
         sku = str(row[7] or "").strip()
         qty = float(row[8] or 0.0)
         recv = float(row[9] or 0.0)
+        asn_status = str(row[10] or "").strip() if len(row) > 10 else ""
         price = prices.get(sku, 0.0)
         load_dt = _parse_dt(load_time)
         arr_dt = _parse_dt(arrival)
         group_key = ("L", load_id) if load_id else ("S", box_no)
         is_transit = bool(load_time) and not arrival
         is_arrived_today = bool(arr_dt) and arr_dt.date() == anchor_day
+        if arrival:
+            groups_with_arrival.add(group_key)
 
         if is_transit:
             result["transit"]["boxes"].add((wh, box_no))
@@ -298,20 +315,8 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
             if load_id:
                 result["arrived_loads"].add(load_id)
 
-        # 在途超期未确认：已装载、尚无到货确认，装载时长 > 阈值
-        if load_dt is not None and not arrival:
-            th_days, enabled = _threshold(overrides, wh, "transit_unconfirmed_overdue")
-            if enabled and now - load_dt > datetime.timedelta(days=th_days):
-                bucket = result["unconfirmed"]
-                if load_id:
-                    bucket["loads"].add((wh, load_id))
-                g = bucket["groups"].setdefault(group_key, {"rows": []})
-                g["rows"].append(row)
-                bucket["boxes"].add((wh, box_no))
-                bucket["qty"] += qty
-
         # 已到未收超期：已到货、超过小时阈值仍未收完
-        if arr_dt is not None and qty - recv > 1e-9:
+        if arr_dt is not None and qty - recv > 1e-9 and not _closed_asn(asn_status):
             th_hours, enabled = _threshold(overrides, wh, "arrived_not_received_overdue")
             if enabled:
                 waited = (now - arr_dt).total_seconds() / 3600.0
@@ -330,6 +335,32 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
                             "arrival_time": arrival, "sku": sku, "qty_open": _round(open_qty, 4),
                             "amount": _round(open_qty * price), "waited_hours": _round(waited, 1),
                         })
+    # 在途超期未确认按装载单（车次）判断：整车只要已有箱到货确认，剩余未确认箱不计；
+    # 仅 1-2 箱未确认的小载也不按车次计超期。
+    for group_key, item in result["transit_groups"].items():
+        rows = item.get("rows") or []
+        if not rows or group_key in groups_with_arrival:
+            continue
+        box_set = set((str(r[0] or ""), str(r[2] or "")) for r in rows)
+        if len(box_set) <= 2:
+            continue
+        load_times = [_parse_dt(str(r[3] or "").strip()) for r in rows]
+        load_times = [t for t in load_times if t is not None]
+        if not load_times:
+            continue
+        load_dt = min(load_times)
+        wh = str(rows[0][0] or "")
+        load_id = str(rows[0][1] or "").strip()
+        th_days, enabled = _threshold(overrides, wh, "transit_unconfirmed_overdue")
+        if not (enabled and now - load_dt > datetime.timedelta(days=th_days)):
+            continue
+        bucket = result["unconfirmed"]
+        if load_id:
+            bucket["loads"].add((wh, load_id))
+        bucket["groups"][group_key] = {"rows": list(rows)}
+        for r in rows:
+            bucket["boxes"].add((str(r[0] or ""), str(r[2] or "")))
+            bucket["qty"] += float(r[8] or 0.0)
     return result
 
 
@@ -424,9 +455,11 @@ def _flow_unreceived(conn, sconn, codes, anchor, prices, overrides):
     if not codes:
         return result
     anchor_dt = _parse_dt(anchor)
+    unrec_cols = set(str(r[1]) for r in sconn.execute("PRAGMA table_info(dm_unreceived_balance)"))
+    asn_expr = "asn_status" if "asn_status" in unrec_cols else "NULL AS asn_status"
     sql = (
         "SELECT warehouse_code, asn_no, sku, asn_type, ext_prefix, entry_dt, "
-        "qty_expected, qty_received, qty_open FROM dm_unreceived_balance "
+        "qty_expected, qty_received, qty_open, " + asn_expr + " FROM dm_unreceived_balance "
         "WHERE warehouse_code IN (%s) AND qty_open > 0" % _in_clause(codes)
     )
     for row in sconn.execute(sql, list(codes)):
@@ -437,6 +470,9 @@ def _flow_unreceived(conn, sconn, codes, anchor, prices, overrides):
         ext = str(row[4] or "").strip()
         entry_dt = str(row[5] or "").strip()
         qty = float(row[8] or 0.0)
+        asn_status = str(row[9] or "").strip() if len(row) > 9 else ""
+        if _closed_asn(asn_status):
+            continue
         if qty <= 0:
             continue
         price = prices.get(sku, 0.0)

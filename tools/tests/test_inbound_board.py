@@ -54,27 +54,34 @@ def _snap_db(path, wh=WH1):
             (ds, wh, NOW, 1),
         )
     box = ("INSERT INTO dm_box_status(warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, "
-           "arrival_time, sku, qty, qty_received, snapshot_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+           "arrival_time, sku, qty, qty_received, asn_status, snapshot_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
     rows = []
     # 整车在途 25 箱（重庆中心仓）
     for i in range(25):
         rows.append((wh, "0316707400", "B%03d" % i, "2026-12-26 13:35:00", "150****0453", "0", "",
-                     "SKU-C", 1, 0, NOW))
+                     "SKU-C", 1, 0, "", NOW))
     # 同车牌同中心仓 ±24h 的 1 箱 → 单箱补录
-    rows.append((wh, "0316689593", "BX1", "2026-12-26 09:33:00", "150****0453", "0", "", "SKU-A", 1, 0, NOW))
+    rows.append((wh, "0316689593", "BX1", "2026-12-26 09:33:00", "150****0453", "0", "", "SKU-A", 1, 0, "", NOW))
     # 河北 1 箱无整车匹配 → 单箱独立
-    rows.append((wh, "0204512885", "BX2", "2026-12-25 13:19:00", "137****8900", "0", "", "SKU-A", 1, 0, NOW))
+    rows.append((wh, "0204512885", "BX2", "2026-12-25 13:19:00", "137****8900", "0", "", "SKU-A", 1, 0, "", NOW))
     # 今日已到 22 箱（12-27 08:49 到，11 小时内不超 48h）
     for i in range(22):
         rows.append((wh, "0316696831", "A%03d" % i, "2026-12-24 19:07:00", "150****0453", "1",
-                     "2026-12-27 08:49:00", "SKU-C", 1, 0, NOW))
-    # 已到未收：12-13 11:42 到，未收 1 件
+                     "2026-12-27 08:49:00", "SKU-C", 1, 0, "5", NOW))
+    # 已到未收：12-13 11:42 到，未收 1 件；ASN 状态 5 仍应预警
     rows.append((wh, "0102706623", "AO1", "2026-12-10 11:00:00", "137****0046", "1", "2026-12-13 11:42:00",
-                 "SKU-A", 1, 0, NOW))
-    # 在途超期未确认：12-16（其他 / 非中心仓前缀）与 12-02（重庆中心仓）、12-03（南京中心仓）
-    rows.append((wh, "W10000055824", "OU1", "2026-12-16 15:42:00", "", "0", "", "SKU-C", 1, 0, NOW))
-    rows.append((wh, "0316501849", "OU2", "2026-12-02 13:38:00", "152****8348", "0", "", "SKU-C", 1, 0, NOW))
-    rows.append((wh, "0102698381", "OU3", "2026-12-03 14:16:00", "137****0046", "0", "", "SKU-C", 1, 0, NOW))
+                 "SKU-A", 1, 0, "5", NOW))
+    # ASN 已完成（9）/已关闭（11）的已到未收箱不应进入预警
+    rows.append((wh, "0102706623", "AO9", "2026-12-10 11:00:00", "137****0046", "1", "2026-12-13 11:42:00",
+                 "SKU-A", 1, 0, "9", NOW))
+    rows.append((wh, "0102706623", "AO11", "2026-12-10 11:00:00", "137****0046", "1", "2026-12-13 11:42:00",
+                 "SKU-A", 1, 0, "11", NOW))
+    # 在途超期未确认：OU1/OU3 仅 1 箱（小载不计），OU2 为超 10 天的 4 箱整车（应计 1 车）
+    rows.append((wh, "W10000055824", "OU1", "2026-12-16 15:42:00", "", "0", "", "SKU-C", 1, 0, "", NOW))
+    for suffix in ("A", "B", "C", "D"):
+        rows.append((wh, "0316501849", "OU2" + suffix, "2026-12-02 13:38:00", "152****8348", "0", "",
+                     "SKU-C", 1, 0, "", NOW))
+    rows.append((wh, "0102698381", "OU3", "2026-12-03 14:16:00", "137****0046", "0", "", "SKU-C", 1, 0, "", NOW))
     conn.executemany(box, rows)
     conn.executemany(
         "INSERT INTO dm_unreceived_balance(warehouse_code, asn_no, sku, asn_type, ext_prefix, entry_dt, "
@@ -84,6 +91,7 @@ def _snap_db(path, wh=WH1):
             (wh, "A1", "SKU-A", "01", "W3", "2026-12-10 08:00:00", 10, 6, "5", "W3000001", 3, 1, 4, NOW),
             (wh, "A2", "SKU-B", "04", "", "2026-12-26 09:00:00", 2, 0, "0", "", None, None, 2, NOW),
             (wh, "A3", "SKU-A", "01", "20", "2026-12-05 09:00:00", 3, 1, "11", "2000000003", 2, 1, 2, NOW),
+            (wh, "A4", "SKU-A", "01", "W3", "2026-12-01 09:00:00", 5, 0, "9", "W3000009", 1, 1, 5, NOW),
         ],
     )
     conn.executemany("INSERT INTO dm_box_unshipped VALUES (?,?,?,?,?,?,?,?,?)", [
@@ -174,12 +182,12 @@ def test_alerts_and_details():
     assert alerts["pending_putaway_overdue"]["threshold"] == 2
 
     transit = alerts["transit_unconfirmed_overdue"]
-    assert (transit["count"], transit["unit"]) == (3, "车")
+    assert (transit["count"], transit["unit"]) == (1, "车")
     dist = {item["name"]: item["count"] for item in transit["distribution"]}
-    assert dist.get("重庆") == 1 and dist.get("南京") == 1 and dist.get("其他") == 1
+    assert dist == {"重庆": 1}
     assert transit["earliest_date"] == "2026-12-02"
     td = out["alert_details"]["transit_unconfirmed_overdue"]
-    assert (td["total"]["loads"], td["total"]["boxes"]) == (3, 3)
+    assert (td["total"]["loads"], td["total"]["boxes"]) == (1, 4)
 
     load = alerts["box_unshipped_overdue"]
     assert (load["count"], load["unit"]) == (2, "箱")
@@ -194,12 +202,13 @@ def test_alerts_and_details():
     assert out["alert_details"]["arrived_not_received_overdue"]["total"]["boxes"] == 1
     assert abs(arrived["amount"] - 100.0) < 1e-6
     assert arrived["earliest_date"] == "2026-12-13"
+    assert [r["box_no"] for r in out["alert_details"]["arrived_not_received_overdue"]["rows"]] == ["AO1"]
 
     unreceived = alerts["unreceived_overdue"]
-    assert (unreceived["count"], unreceived["unit"]) == (2, "单")
-    assert unreceived["lines"] == 2
-    assert abs(unreceived["amount"] - 600.0) < 1e-6
-    assert unreceived["earliest_date"] == "2026-12-05"
+    assert (unreceived["count"], unreceived["unit"]) == (1, "单")
+    assert unreceived["lines"] == 1
+    assert abs(unreceived["amount"] - 400.0) < 1e-6
+    assert unreceived["earliest_date"] == "2026-12-10"
 
     unput = alerts["pending_putaway_overdue"]
     assert (unput["count"], unput["unit"]) == (1, "行")
@@ -219,20 +228,21 @@ def test_unreceived_unshipped_and_daily():
     _confirm(path)
     out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
     total = out["kpi"]["unreceived"]
-    assert (total["orders"], total["lines"], total["qty"]) == (3, 3, 8)
-    assert abs(total["amount"] - 700.0) < 1e-6
-    assert (total["boxes"], total["loads"]) == (5, 2)
+    assert (total["orders"], total["lines"], total["qty"]) == (2, 2, 6)
+    assert abs(total["amount"] - 500.0) < 1e-6
+    assert (total["boxes"], total["loads"]) == (3, 1)
     by_source = {row["source_name"]: row for row in out["unreceived"]["by_source"]}
     assert by_source["重庆中心仓"]["orders"] == 1
     assert (by_source["重庆中心仓"]["boxes"], by_source["重庆中心仓"]["loads"]) == (3, 1)
     assert by_source["重庆长安（SR订单入库）"]["qty"] == 2
     assert by_source["重庆长安（SR订单入库）"]["boxes"] is None
-    assert by_source["重庆长安（订单入库）"]["amount"] == 200.0
-    assert by_source["重庆长安（订单入库）"]["boxes"] == 2
+    # ASN 状态 9/11 的 A4/A3 已剔除，不再出现在来源与按日期汇总
+    assert "重庆长安（订单入库）" not in by_source
     assert out["unreceived"]["by_source"] and "loads" in out["unreceived"]["by_source"][0]
     by_date = {row["entry_date"]: row for row in out["unreceived"]["by_date"]}
-    assert by_date["2026-12-05"]["overdue"] is True
-    assert by_date["2026-12-05"]["asn_nos"] == ["A3"]
+    assert "2026-12-05" not in by_date and "2026-12-01" not in by_date
+    assert by_date["2026-12-10"]["overdue"] is True
+    assert by_date["2026-12-10"]["asn_nos"] == ["A1"]
     assert by_date["2026-12-26"]["overdue"] is False
 
     us = out["kpi"]["unshipped"]
@@ -288,7 +298,7 @@ def test_tomorrow_kpi_and_confirmed_threshold_override():
     assert alerts["transit_unconfirmed_overdue"]["count"] == 0
     # 未单独配置的预警沿用默认值
     assert alerts["unreceived_overdue"]["threshold"] == 15
-    assert alerts["unreceived_overdue"]["count"] == 2
+    assert alerts["unreceived_overdue"]["count"] == 1
 
 
 def test_order_type_whitelist_canonical_and_source():
@@ -342,6 +352,46 @@ def test_routes_registered():
     assert ("POST", r"^/api/inbound/load-eta$", "api_inbound_load_eta") in triples
 
 
+def test_old_snapshot_without_box_asn_status_column():
+    """升级前快照库没有 dm_box_status.asn_status：看板只读兜底不报错，迁移后补列。"""
+    main, path, tmp = _setup()
+    try:
+        sc = sqlite3.connect(path)
+        # 模拟升级前快照表结构（无 asn_status 列）
+        sc.executescript(
+            "ALTER TABLE dm_box_status RENAME TO dm_box_status_new;"
+            "CREATE TABLE dm_box_status ("
+            " warehouse_code TEXT NOT NULL, load_id TEXT, box_no TEXT NOT NULL, load_time TEXT,"
+            " plate_no TEXT, confirm_status TEXT, arrival_time TEXT, sku TEXT NOT NULL,"
+            " qty REAL NOT NULL DEFAULT 0, qty_received REAL NOT NULL DEFAULT 0,"
+            " snapshot_at TEXT NOT NULL, PRIMARY KEY (warehouse_code, box_no, sku));"
+            "INSERT INTO dm_box_status SELECT warehouse_code, load_id, box_no, load_time, plate_no,"
+            " confirm_status, arrival_time, sku, qty, qty_received, snapshot_at FROM dm_box_status_new;"
+            "DROP TABLE dm_box_status_new;"
+        )
+        sc.commit()
+        sc.close()
+        _confirm(path)
+        out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
+        assert out["available"] is True
+        # 老库状态未知，已到未收三只箱都保留，不因缺列报错
+        rows = out["alert_details"]["arrived_not_received_overdue"]["rows"]
+        assert sorted(r["box_no"] for r in rows) == ["AO1", "AO11", "AO9"]
+        # 未收表本就有 asn_status 列（老快照也有），9/11 仍应剔除
+        assert out["kpi"]["unreceived"]["orders"] == 2
+
+        snapshots.ensure_schema(path)
+        sc = sqlite3.connect(path)
+        try:
+            cols = {r[1] for r in sc.execute("PRAGMA table_info(dm_box_status)")}
+        finally:
+            sc.close()
+        assert "asn_status" in cols
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     tests = [
         test_empty_when_no_snapshot,
@@ -351,6 +401,7 @@ if __name__ == "__main__":
         test_tomorrow_kpi_and_confirmed_threshold_override,
         test_order_type_whitelist_canonical_and_source,
         test_routes_registered,
+        test_old_snapshot_without_box_asn_status_column,
     ]
     failed = 0
     for fn in tests:

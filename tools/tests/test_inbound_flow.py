@@ -217,10 +217,10 @@ def test_snapshot_aggregates_amounts_and_alerts():
         a = _alerts(flow)
         assert set(a) == {"transit_unconfirmed_overdue", "box_unshipped_overdue", "arrived_not_received_overdue",
                           "unreceived_overdue", "pending_putaway_overdue"}
-        # 在途超期：同车两箱按 1 车计，515 类多仓聚合
+        # 在途超期：同车已有箱到货确认，剩余 2 箱未确认且不足 3 箱，不按车次计超期
         assert (a["transit_unconfirmed_overdue"]["count"], a["transit_unconfirmed_overdue"]["unit"],
-                a["transit_unconfirmed_overdue"]["qty"], a["transit_unconfirmed_overdue"]["amount"]) == (1, "车", 15.0, 37.5)
-        assert a["transit_unconfirmed_overdue"]["details"] == {"boxes": 2, "load_groups": 1}
+                a["transit_unconfirmed_overdue"]["qty"], a["transit_unconfirmed_overdue"]["amount"]) == (0, "车", 0.0, 0.0)
+        assert a["transit_unconfirmed_overdue"]["details"] == {"boxes": 0, "load_groups": 0}
         # 超期未装载：箱数 2；行数 3
         assert (a["box_unshipped_overdue"]["count"], a["box_unshipped_overdue"]["unit"],
                 a["box_unshipped_overdue"]["qty"], a["box_unshipped_overdue"]["amount"]) == (2, "箱", 11.0, 21.5)
@@ -260,7 +260,7 @@ def test_single_warehouse_scope_drops_other_warehouses():
         assert k["unshipped"] == {"boxes": 2, "lines": 3, "qty": 12.0, "amount": 24.0, "earliest_biz_date": "2026-12-20"}, k["unshipped"]
         assert k["unreceived"] == {"orders": 2, "lines": 3, "qty": 7.0, "amount": 14.5, "overdue_orders": 2}, k["unreceived"]
         a = _alerts(flow)
-        assert (a["transit_unconfirmed_overdue"]["count"], a["transit_unconfirmed_overdue"]["qty"]) == (1, 15.0)
+        assert (a["transit_unconfirmed_overdue"]["count"], a["transit_unconfirmed_overdue"]["qty"]) == (0, 0.0)
         assert (a["box_unshipped_overdue"]["count"], a["box_unshipped_overdue"]["qty"], a["box_unshipped_overdue"]["amount"]) == (1, 10.0, 19.0)
         assert (a["unreceived_overdue"]["count"], a["unreceived_overdue"]["qty"], a["unreceived_overdue"]["amount"]) == (2, 5.0, 12.5)
         assert (a["pending_putaway_overdue"]["count"], a["pending_putaway_overdue"]["qty"], a["pending_putaway_overdue"]["amount"]) == (2, 6.0, 12.0)
@@ -355,7 +355,7 @@ def test_unconfirmed_hides_alerts_and_confirm_is_per_warehouse():
         _confirm(path, WH1)
         flow = inbound_flow.build_flow(conn, [WH1, WH2], ANCHOR, snapshot_path=path, now=NOW)
         a = _alerts(flow)
-        assert (a["transit_unconfirmed_overdue"]["count"], a["transit_unconfirmed_overdue"]["qty"]) == (1, 15.0)
+        assert (a["transit_unconfirmed_overdue"]["count"], a["transit_unconfirmed_overdue"]["qty"]) == (0, 0.0)
         assert (a["box_unshipped_overdue"]["count"], a["box_unshipped_overdue"]["qty"], a["box_unshipped_overdue"]["amount"]) == (1, 10.0, 19.0)
         assert a["arrived_not_received_overdue"]["count"] == 1
         assert (a["unreceived_overdue"]["count"], a["unreceived_overdue"]["qty"], a["unreceived_overdue"]["amount"]) == (2, 5.0, 12.5)

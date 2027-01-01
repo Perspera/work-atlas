@@ -30,8 +30,10 @@ DATASETS = {
     "box_status": {
         "table": "dm_box_status",
         "columns": ["load_id", "box_no", "load_time", "plate_no", "confirm_status",
-                    "arrival_time", "sku", "qty", "qty_received"],
+                    "arrival_time", "sku", "qty", "qty_received", "asn_status"],
         "numeric": ["qty", "qty_received"],
+        # 旧批次发布前抓取的行没有 ASN 状态字段；允许缺省落库为 NULL。
+        "optional_columns": ["asn_status"],
         "key_fields": ["box_no", "sku"],
     },
     "box_unshipped": {
@@ -93,6 +95,7 @@ CREATE TABLE IF NOT EXISTS dm_box_status (
   sku TEXT NOT NULL,
   qty REAL NOT NULL DEFAULT 0,
   qty_received REAL NOT NULL DEFAULT 0,
+  asn_status TEXT,
   snapshot_at TEXT NOT NULL,
   PRIMARY KEY (warehouse_code, box_no, sku)
 );
@@ -176,6 +179,9 @@ def _migrate(conn):
                               ("box_count", "REAL"), ("load_count", "REAL")):
         if name not in existing:
             conn.execute("ALTER TABLE dm_unreceived_balance ADD COLUMN %s %s" % (name, column_type))
+    box_existing = set(row[1] for row in conn.execute("PRAGMA table_info(dm_box_status)").fetchall())
+    if "asn_status" not in box_existing:
+        conn.execute("ALTER TABLE dm_box_status ADD COLUMN asn_status TEXT")
 
 
 def ensure_schema(path=None):

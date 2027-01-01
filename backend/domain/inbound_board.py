@@ -12,6 +12,8 @@
   未确认的仓不参与超期计算、不展示预警（2A 口径），确认后逐仓生效。
 - 时间比较用「数据时点 now vs 事件时间」的差值（小时精度），展示的「已等天数/已到小时」取整。
 - 车次 = 装载单 − 单箱补录；单箱补录 = 箱数 ≤2 且 同车牌同中心仓 ±24h 内存在箱数 ≥20 的整车装载单。
+- 在途超期未确认按装载单（一个装载号代表一个车次）判断，仅剩 1-2 箱未确认的小载不计预警；
+  已到未收与未收超期按 ASN 状态剔除已完成（9）/已关闭（11）的订单。
 - 人工「预计到货时间」存主库 inbound_load_eta（warehouse_code, load_id, eta_date, eta_half）。
 """
 import datetime
@@ -226,6 +228,7 @@ def _build_loads(box_rows, prices):
         plate = str(row[4] or "").strip()
         arrival = str(row[6] or "").strip()
         sku = str(row[7] or "").strip()
+        asn_status = str(row[10] or "").strip() if len(row) > 10 else ""
         try:
             qty = float(row[8] or 0.0)
         except (TypeError, ValueError):
@@ -268,9 +271,10 @@ def _build_loads(box_rows, prices):
                 arrived_candidates.append({
                     "wh": wh, "load_id": load_id, "box_no": box_no, "arr_dt": at,
                     "arrival_time": arrival, "sku": sku, "qty": qty, "qty_received": recv,
-                    "qty_open": qty - recv, "amount": (qty - recv) * price,
-                    "plate": plate, "center_name": _center_of(load_id) if load_id else UNKNOWN_CENTER,
-                })
+                        "qty_open": qty - recv, "amount": (qty - recv) * price,
+                        "plate": plate, "center_name": _center_of(load_id) if load_id else UNKNOWN_CENTER,
+                        "asn_status": asn_status,
+                    })
 
     loads = []
     for item in raw.values():
@@ -396,6 +400,17 @@ def _opt_num(value):
         return None
 
 
+def _asn_closed(status):
+    """ASN 已完成（9）/已关闭（11）不再是待收业务，不进入未收与已到未收预警。"""
+    text = str(status or "").strip()
+    if not text:
+        return False
+    try:
+        return float(text) in (9.0, 11.0)
+    except (TypeError, ValueError):
+        return False
+
+
 def _build_unreceived(rows, prices, names, anchor_day, ref_now, thr, codes):
     by_source = {}
     asn_counts = {}
@@ -413,6 +428,8 @@ def _build_unreceived(rows, prices, names, anchor_day, ref_now, thr, codes):
         ext = str(row[4] or "").strip()
         entry_dt = str(row[5] or "").strip()
         asn_status = str(row[9] or "").strip() if len(row) > 9 else ""
+        if _asn_closed(asn_status):
+            continue
         ext_no = (str(row[10] or "").strip() if len(row) > 10 else "") or ext
         box_count = _opt_num(row[11]) if len(row) > 11 else None
         load_count = _opt_num(row[12]) if len(row) > 12 else None
@@ -881,9 +898,12 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
                     "total": len(codes),
                     "snapshot_at": info.get("latest"),
                 }
+            box_columns = set(str(r[1]) for r in sconn.execute("PRAGMA table_info(dm_box_status)"))
+            asn_expr = "asn_status" if "asn_status" in box_columns else "NULL AS asn_status"
             box_rows = sconn.execute(
                 "SELECT warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, arrival_time, "
-                "sku, qty, qty_received FROM dm_box_status WHERE warehouse_code IN (%s)" % _in_clause(codes),
+                "sku, qty, qty_received, %s FROM dm_box_status WHERE warehouse_code IN (%s)"
+                % (asn_expr, _in_clause(codes)),
                 list(codes)).fetchall()
             unrec_rows = sconn.execute(
                 "SELECT warehouse_code, asn_no, sku, asn_type, ext_prefix, entry_dt, qty_expected, qty_received, "
@@ -927,7 +947,8 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
     # 在途超期未确认
     transit_overdue_rows = []
     for x in loads:
-        if x["arr_dt"] is not None or x["load_dt"] is None:
+        # 一个装载号代表一个车次；仅剩 1-2 箱未确认的小载不按车次计超期未确认
+        if x["arr_dt"] is not None or x["load_dt"] is None or x["boxes"] <= 2:
             continue
         value, enabled, _confirmed = thr.get((x["wh"], "transit_unconfirmed_overdue"), (_DEFAULT_VALUES["transit_unconfirmed_overdue"], False, False))
         if not enabled:
@@ -956,6 +977,8 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
     arrived_overdue_rows = []
     for item in arrived_candidates:
         wh = item["wh"]
+        if _asn_closed(item.get("asn_status")):
+            continue
         value, enabled, _confirmed = thr.get((wh, "arrived_not_received_overdue"), (_DEFAULT_VALUES["arrived_not_received_overdue"], False, False))
         if not enabled:
             continue
