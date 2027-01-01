@@ -1,7 +1,7 @@
 {
   "code": "ship_tracking",
   "name": "发运/出库跟踪",
-  "description": "原下载机【出库】出库流程节点时间跟踪(配送中心) 39 列口径；按 o.ENTRYDT 半开窗口取数，保留未完成任务状态，同一 WMS 单行存在多个 TASK_STATUS 时按最大状态聚合成一行（9 优先，3 优先于 0）。",
+  "description": "原下载机【出库】出库流程节点时间跟踪(配送中心) 39 列口径；按 o.ENTRYDT 半开窗口取数，保留未完成任务状态，同一 WMS 单行存在多个 TASK_STATUS 时按最大状态聚合成一行（9 优先，3 优先于 0）。仅当全部明细均未作业且全部单头为关闭/作废/取消时，状态显示单头状态，否则保持明细状态。",
   "dataset": "ship",
   "ds_id": 5,
   "mode": "snapshot_and_dataset",

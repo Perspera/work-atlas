@@ -11,7 +11,12 @@ SELECT
     max(td.putawayzone) 区,
     max(od.SOLINENUMBER) WMS单行号,
     max(o.c_company) 交货地,
-    max(ost.description) 状态,
+    CASE
+        WHEN MAX(CASE WHEN od.status IN ('00','02','04','08','09','10','100','11','12','13','130','14','17','18','19') THEN 0 ELSE 1 END) = 0
+         AND MIN(CASE WHEN o.status IN ('120','125','98','99') THEN 1 ELSE 0 END) = 1
+        THEN MAX(CASE WHEN o.status IN ('120','125','98','99') THEN hst.description END)
+        ELSE MAX(ost.description)
+    END 状态,
     max(od.ENTRYDT) 订单生成日期,
     MAX(od.sku) 备件编码,
     max(s.NAME) 备件名称,
@@ -52,6 +57,7 @@ FROM {schema}.SODETAIL OD
     LEFT JOIN {schema}.SO O ON od.SONO = o.SONO
     LEFT JOIN {schema}.CODES CK ON ck.TYPENAME = 'ORDERTYPE' AND CK.CODE = O.TYPE
     LEFT JOIN {schema}.SOSTATUSSETUP OST ON od.status = ost.code
+    LEFT JOIN {schema}.SOSTATUSSETUP HST ON o.status = hst.code
     LEFT JOIN {schema}.TASKDETAIL TD ON td.orderkey = od.SONO AND td.orderlinenumber = od.SOLINENUMBER
     LEFT JOIN {schema}.PICKDETAIL PK ON pk.ORDERKEY = od.SONO AND pk.orderlinenumber = od.SOLINENUMBER
     LEFT JOIN {schema}.LOTATTRIBUTE LA ON la.lot = pk.lot

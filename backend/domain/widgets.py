@@ -1238,7 +1238,7 @@ def _coverage_series(conn, biz_date, user_id, spec):
     day_sql, day_params = rules.day_lines_sql(conn, biz_date, user_id, spec["filter"])
     pending_sql = day_sql + (
         " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
-        " AND COALESCE(TRIM(f.status), '') <> '关闭'"
+        " AND COALESCE(TRIM(f.status), '') NOT IN ('关闭', '作废', '外部取消', '内部取消')"
     )
     reg_sql, reg_params = rules.lines_sql(conn, biz_date, user_id, spec["filter"])
     all_rows = conn.execute(

@@ -459,7 +459,7 @@ def pending_lines(conn, biz_date, user_id=None, filters=None):
     sql = (
         day_sql
         + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
-        + " AND COALESCE(TRIM(f.status), '') <> '关闭'"
+        + " AND COALESCE(TRIM(f.status), '') NOT IN ('关闭', '作废', '外部取消', '内部取消')"
     )
     row = conn.execute(
         "SELECT COUNT(*) AS lines, COUNT(DISTINCT f.group_no) AS groups, "
@@ -481,7 +481,7 @@ def pending_detail(conn, biz_date, user_id=None, page=1, page_size=50, filters=N
     where = (
         day_sql
         + " AND (f.wave_no IS NULL OR TRIM(f.wave_no) = '')"
-        + " AND COALESCE(TRIM(f.status), '') <> '关闭'"
+        + " AND COALESCE(TRIM(f.status), '') NOT IN ('关闭', '作废', '外部取消', '内部取消')"
     )
     summary = conn.execute(
         "SELECT COUNT(*) AS lines, COUNT(DISTINCT f.group_no) AS groups, "

@@ -101,7 +101,7 @@ python -m tools.dm_sync status
 ## 4. 查询与数据口径
 
 - **仓库**：`warehouses.json` 为 16 仓种子（广州、辽宁、江苏、武汉、湖南、陕西、贵州、云南、河北、山东、新疆、浙江、重庆、河南、四川、兰州；无 5）；线上启用仓与分公司归属在云端 `wh_branch` / `wh_warehouse` 维护。
-- **`ship_tracking`（发运/出库跟踪，39 列）**：正式键 `(wms单号, wms单行号)`；按 `o.ENTRYDT` 半开窗口取数。SQL 保留未完成任务状态，同一 WMS 单行存在多个 `TASK_STATUS` 时按最大状态聚合成一行，优先级 **9 > 3 > 0**；分片合并 `slice_dedupe=reject`，任何重复键直接拒绝整批。不要再改回仅 `status=9` 单条件或删除去重保护。
+- **`ship_tracking`（发运/出库跟踪，39 列）**：正式键 `(wms单号, wms单行号)`；按 `o.ENTRYDT` 半开窗口取数。SQL 保留未完成任务状态，同一 WMS 单行存在多个 `TASK_STATUS` 时按最大状态聚合成一行，优先级 **9 > 3 > 0**；分片合并 `slice_dedupe=reject`，任何重复键直接拒绝整批。不要再改回仅 `status=9` 单条件或删除去重保护。状态显示（2027-01-01）：单头为 `关闭/作废/外部取消/内部取消` 且明细仍处于未作业状态时显示单头状态；否则显示明细最大状态，详见 docs/m0/M0_字段映射_发运39列.md 第 4 节第 8 条。历史行用 `python -m tools.dm_sync.backfill_ship_status` 生成映射/回填（先 dry-run，再备份 apply，写 `ship.backfill_status` 审计）。
 - **`receipt_putaway`（收货上架跟踪，28 列）**：25 列原口径 + 外部单号 + 推荐库位所属库区编码/名称；候选/业务键 `(收货单号, 批次号, 备件编码, lpn, 收货日期)`；按收货时间 `A.date1` **或**上架时间 `C.date3` 落在半开窗口内取数。SQL 以收货单+批次+备件+LPN+收货时间 `ROW_NUMBER()` 去重，避免 LOTATTRIBUTE→PIR 一对多扇出；上架量不超过收货量；分片合并 `slice_dedupe=last`（按时间片顺序后者覆盖）。
 - **稳定分片**：`query_direct` 单次最多 5000 行且不报错。现行实现先整窗试查，满 5000 行则切成 1 天片并对满页片递归二分（最短 1 秒）；1 秒片仍满页抛错，拒绝静默截断。不要退回旧 OFFSET 分页（活跃数据会漂移产生重复导致 apply 409）。
 - **SQL 安全/规范**：模板不得写死 schema；`validate` 拒绝注释/分号多语句/写入关键字/硬编码 schema/`ROWNUM`/`FETCH FIRST` 截断/未知占位符。数值列按十进制规范化，非法值失败；其余文本保留原显示值（不随意裁剪 LPN 空格）。
