@@ -1300,10 +1300,13 @@ WAL_SIZE_LIMIT = 64 * 1024 * 1024
 LOCK_DEADLINE_SEC = 600.0
 #: 启动时 WAL 超过这个大小就做一次 TRUNCATE checkpoint。
 WAL_TRUNCATE_THRESHOLD = 256 * 1024 * 1024
-#: SQLite 页缓存（负值按 KiB 计）：128MB，让热 B-Tree 索引/汇总表常驻内存。
-SQLITE_CACHE_SIZE_KIB = -131072
-#: 内存映射 I/O：64 位进程 512MB，32 位进程降为 128MB。
-SQLITE_MMAP_SIZE = 536870912 if sys.maxsize > 2**32 else 134217728
+#: SQLite 页缓存（负值按 KiB 计）：8MB/连接。
+#: 每个请求线程都会持有自己的连接（keep-alive 期间常驻），缓存按连接独立分配：
+#: 128MB/连接时几十个连接即可耗尽 2GB 内存并触发 OOM/换页抖动，故压到 8MB。
+SQLITE_CACHE_SIZE_KIB = -8192
+#: 内存映射 I/O：默认关闭。多连接各自 mmap 会把大量文件页计入进程 RSS，
+#: 在 2GB 小内存机器上加剧内存压力；读路径走普通 pread + 页缓存即可。
+SQLITE_MMAP_SIZE = 0
 #: SQLite 内部排序/分组并行线程数（大 ORDER BY / GROUP BY 受益）。
 SQLITE_THREADS = 4
 
@@ -1416,7 +1419,11 @@ def connect(timeout=20):
         os.makedirs(DATA_DIR, exist_ok=True)
         conn = sqlite3.connect(DB_PATH, timeout=timeout, isolation_level=None)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
+        # journal_mode 是持久化属性：已是 WAL 时不要再执行写式 PRAGMA，
+        # 否则每次新建连接都要抢独占锁，遇到并发写入会直接 database is locked。
+        mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+        if not mode_row or str(mode_row[0]).lower() != "wal":
+            conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))
         try:
@@ -1506,7 +1513,9 @@ def staging_connect(timeout=20):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     conn = sqlite3.connect(path, timeout=timeout, isolation_level=None)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    mode_row = conn.execute("PRAGMA journal_mode").fetchone()
+    if not mode_row or str(mode_row[0]).lower() != "wal":
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=%d" % int(timeout * 1000))
     try:
