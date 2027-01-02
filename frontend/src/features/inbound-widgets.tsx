@@ -349,7 +349,7 @@ function InboundAlertsBlock({ date }: { date: string }) {
             <col style={{ width: 190 }} /><col style={{ width: 74 }} /><col style={{ width: 58 }} /><col />
           </colgroup>
           <thead>
-            <tr><th>装载号</th><th>中心仓</th><th>车牌</th><th>装载时间</th><th className="num">已等天数</th><th className="num">箱数</th><th>操作</th></tr>
+            <tr><th>装载号</th><th>中心仓</th><th>车牌</th><th>装载时间</th><th className="center">已等天数</th><th className="num">箱数</th><th>操作</th></tr>
           </thead>
           <tbody>
             {rows.length === 0 ? <tr><td colSpan={7} className="empty-cell">当前无在途超期未确认的装载单</td></tr> : rows.map((row) => (
@@ -358,7 +358,7 @@ function InboundAlertsBlock({ date }: { date: string }) {
                 <td title={centerLabel(row.center_name)}>{centerLabel(row.center_name)}</td>
                 <td>{maskPlate(row.plate_no)}</td>
                 <td>{fmtRange(row.load_time, row.load_time_end)}</td>
-                <td className="num">{num(row.waited_days)}</td>
+                <td className="center">{num(row.waited_days)}</td>
                 <td className="num">{num(row.boxes)}</td>
                 <td className="nowrap">
                   {renderEta(row, "in-eta-overdue")}{" "}
@@ -379,23 +379,23 @@ function InboundAlertsBlock({ date }: { date: string }) {
     const rows = d?.rows || [];
     return (
       <div className="table-wrap in-alert-table">
-        <table className="tbl in-alert-tbl" style={{ minWidth: 1090 }}>
+        <table className="tbl in-alert-tbl" style={{ minWidth: 1120 }}>
           <colgroup>
-            <col style={{ width: 190 }} /><col style={{ width: 112 }} /><col style={{ width: 132 }} />
-            <col style={{ width: 122 }} /><col /><col style={{ width: 62 }} /><col style={{ width: 92 }} />
-            <col style={{ width: 98 }} /><col style={{ width: 74 }} />
+            <col style={{ width: 88 }} /><col style={{ width: 190 }} /><col style={{ width: 120 }} />
+            <col style={{ width: 140 }} /><col /><col style={{ width: 140 }} /><col style={{ width: 62 }} />
+            <col style={{ width: 96 }} /><col style={{ width: 76 }} />
           </colgroup>
-          <thead><tr><th>箱号</th><th>来源库房</th><th>外部单号</th><th>备件编码</th><th>备件名称</th><th className="num">数量</th><th className="num">金额(万元)</th><th className="num">装箱日期</th><th className="num">已等天数</th></tr></thead>
+          <thead><tr><th>装箱日期</th><th>箱号</th><th>来源库房</th><th>外部单号</th><th>备件编码</th><th>备件名称</th><th className="num">数量</th><th className="num">金额(万元)</th><th className="center">已等天数</th></tr></thead>
           <tbody>
             {rows.length === 0 ? <tr><td colSpan={9} className="empty-cell">当前无超期未装载的箱</td></tr> : rows.map((row, index) => (
               <tr key={`${row.warehouse_code}-${row.box_no}-${row.sku}-${index}`}>
-                <td title={row.box_no}>{row.box_no}</td><td title={row.source_name}>{row.source_name}</td><td title={row.external_no || undefined}>{row.external_no || "—"}</td><td title={row.sku}>{row.sku}</td>
-                <td title={row.sku_name}>{row.sku_name || "—"}</td><td className="num">{qtyText(row.qty)}</td>
-                <td className="num">{wan(row.amount)}</td><td className="num">{shortDate(row.biz_date)}</td><td className="num">{num(row.waited_days)}</td>
+                <td>{shortDate(row.biz_date)}</td><td title={row.box_no}>{row.box_no}</td><td title={row.source_name}>{row.source_name}</td><td title={row.external_no || undefined}>{row.external_no || "—"}</td>
+                <td className="in-code" title={row.sku}>{row.sku}</td><td title={row.sku_name}>{row.sku_name || "—"}</td><td className="num">{qtyText(row.qty)}</td>
+                <td className="num">{wan(row.amount)}</td><td className="center">{num(row.waited_days)}</td>
               </tr>
             ))}
           </tbody>
-          <tfoot><tr><td>合计 {num(d?.total.boxes || 0)} 箱</td><td /><td /><td /><td /><td className="num">{qtyText(d?.total.qty || 0)}</td><td className="num">{wan(d?.total.amount || 0)}</td><td /><td /></tr></tfoot>
+          <tfoot><tr><td>合计 {num(d?.total.boxes || 0)} 箱</td><td /><td /><td /><td /><td /><td className="num">{qtyText(d?.total.qty || 0)}</td><td className="num">{wan(d?.total.amount || 0)}</td><td /></tr></tfoot>
         </table>
       </div>
     );
@@ -406,18 +406,18 @@ function InboundAlertsBlock({ date }: { date: string }) {
     const totalQty = rows.reduce((sum, row) => sum + row.qty, 0);
     return (
       <div className="table-wrap in-alert-table">
-        <table className="tbl in-alert-tbl" style={{ minWidth: 1130 }}>
+        <table className="tbl in-alert-tbl" style={{ minWidth: 1180 }}>
           <colgroup>
-            <col style={{ width: 128 }} /><col style={{ width: 180 }} /><col style={{ width: 110 }} />
-            <col style={{ width: 154 }} /><col style={{ width: 118 }} /><col /><col style={{ width: 60 }} />
-            <col style={{ width: 60 }} /><col style={{ width: 88 }} /><col style={{ width: 74 }} />
+            <col style={{ width: 112 }} /><col style={{ width: 136 }} /><col style={{ width: 180 }} />
+            <col style={{ width: 110 }} /><col /><col style={{ width: 140 }} /><col style={{ width: 60 }} />
+            <col style={{ width: 60 }} /><col style={{ width: 88 }} /><col style={{ width: 76 }} />
           </colgroup>
-          <thead><tr><th>装载号</th><th>箱号</th><th>中心仓</th><th>到货确认</th><th>备件编码</th><th>备件名称</th><th className="num">数量</th><th className="num">未收</th><th className="num">金额(万元)</th><th className="num">已到小时</th></tr></thead>
+          <thead><tr><th>到货确认日期</th><th>装载号</th><th>箱号</th><th>中心仓</th><th>备件编码</th><th>备件名称</th><th className="num">数量</th><th className="num">未收</th><th className="num">金额(万元)</th><th className="num">已到小时</th></tr></thead>
           <tbody>
             {rows.length === 0 ? <tr><td colSpan={10} className="empty-cell">当前无到货超 48 小时仍未收完的箱</td></tr> : rows.map((row, index) => (
               <tr key={`${row.warehouse_code}-${row.load_id}-${row.box_no}-${row.sku}-${index}`}>
-                <td title={row.load_id || undefined}>{row.load_id || "—"}</td><td title={row.box_no}>{row.box_no}</td><td title={centerLabel(row.center_name)}>{centerLabel(row.center_name)}</td>
-                <td>{fmtArrival(anchor, row.arrival_time)}</td><td title={row.sku}>{row.sku}</td><td title={row.sku_name}>{row.sku_name || "—"}</td>
+                <td title={fmtArrival(anchor, row.arrival_time)}>{fmtArrival(anchor, row.arrival_time)}</td><td title={row.load_id || undefined}>{row.load_id || "—"}</td><td title={row.box_no}>{row.box_no}</td><td title={centerLabel(row.center_name)}>{centerLabel(row.center_name)}</td>
+                <td className="in-code" title={row.sku}>{row.sku}</td><td title={row.sku_name}>{row.sku_name || "—"}</td>
                 <td className="num">{qtyText(row.qty)}</td><td className="num">{qtyText(row.qty_open)}</td>
                 <td className="num">{wan(row.amount)}</td><td className="num">{num(row.waited_hours)}</td>
               </tr>
@@ -435,29 +435,27 @@ function InboundAlertsBlock({ date }: { date: string }) {
     const typeLabel = (value: string) => (value === "01" ? "常规" : value === "04" ? "SR" : value || "—");
     return (
       <div className="table-wrap in-alert-table">
-        <table className="tbl in-alert-tbl in-open-tbl" style={{ minWidth: 1280 }}>
+        <table className="tbl in-alert-tbl in-open-tbl" style={{ minWidth: 1260 }}>
           <colgroup>
-            <col style={{ width: 88 }} /><col style={{ width: 68 }} /><col style={{ width: 112 }} />
-            <col style={{ width: 136 }} /><col style={{ width: 46 }} /><col style={{ width: 104 }} />
-            <col style={{ width: 118 }} /><col /><col style={{ width: 72 }} /><col style={{ width: 82 }} />
-            <col style={{ width: 58 }} /><col style={{ width: 76 }} /><col style={{ width: 54 }} />
+            <col style={{ width: 88 }} /><col style={{ width: 72 }} /><col style={{ width: 118 }} />
+            <col style={{ width: 140 }} /><col style={{ width: 68 }} /><col style={{ width: 160 }} />
+            <col /><col style={{ width: 140 }} /><col style={{ width: 92 }} /><col style={{ width: 100 }} />
+            <col style={{ width: 64 }} />
           </colgroup>
-          <thead><tr><th>订单日期</th><th className="num">已等天数</th><th>收货单号</th><th>外部单号</th><th>类型</th><th>来源库房</th><th>备件编码</th><th>备件名称</th><th className="num">未收量(件)</th><th className="num">金额(元)</th><th className="num">未收箱</th><th className="num">未收装载单</th><th>状态</th></tr></thead>
+          <thead><tr><th>订单日期</th><th className="center">已等天数</th><th>收货单号</th><th>外部单号</th><th>类型</th><th>来源库房</th><th>备件编码</th><th>备件名称</th><th className="num">未收量(件)</th><th className="num">金额(元)</th><th>状态</th></tr></thead>
           <tbody>
-            {rows.length === 0 ? <tr><td colSpan={13} className="empty-cell">当前无未收超期的订单</td></tr> : rows.map((row, index) => (
+            {rows.length === 0 ? <tr><td colSpan={11} className="empty-cell">当前无未收超期的订单</td></tr> : rows.map((row, index) => (
               <tr key={`${row.warehouse_code}-${row.asn_no}-${row.sku}-${index}`}>
-                <td>{shortDate(row.entry_date)}</td><td className="num">{num(row.waited_days)}</td><td title={row.asn_no}>{row.asn_no}</td>
+                <td>{shortDate(row.entry_date)}</td><td className="center">{num(row.waited_days)}</td><td title={row.asn_no}>{row.asn_no}</td>
                 <td title={row.ext_no || (!row.ext_prefix ? undefined : "快照仅存外部单号前 2 位")}>{row.ext_no || row.ext_prefix || "—"}</td>
-                <td>{typeLabel(row.asn_type)}</td><td title={row.source_name}>{row.source_name}</td><td title={row.sku}>{row.sku}</td>
+                <td title={typeLabel(row.asn_type)}>{typeLabel(row.asn_type)}</td><td title={row.source_name}>{row.source_name}</td><td className="in-code" title={row.sku}>{row.sku}</td>
                 <td title={row.sku_name}>{row.sku_name || "—"}</td><td className="num">{qtyText(row.qty_open)}</td>
                 <td className="num">{num(row.amount, 0)}</td>
-                <td className="num">{row.box_count != null ? num(row.box_count) : "—"}</td>
-                <td className="num">{row.load_count != null ? num(row.load_count) : "—"}</td>
                 <td>{asnStatusLabel(row.asn_status)}</td>
               </tr>
             ))}
           </tbody>
-          <tfoot><tr><td>共 {num(d?.total.orders || 0)} 单 / {num(d?.total.lines || 0)} 行（展示前 {num(shown)} 行）</td><td /><td /><td /><td /><td /><td /><td /><td className="num">{qtyText(d?.total.qty || 0)}</td><td className="num">{num(d?.total.amount || 0, 0)}</td><td /><td /><td /></tr></tfoot>
+          <tfoot><tr><td>共 {num(d?.total.orders || 0)} 单 / {num(d?.total.lines || 0)} 行（展示前 {num(shown)} 行）</td><td /><td /><td /><td /><td /><td /><td /><td className="num">{qtyText(d?.total.qty || 0)}</td><td className="num">{num(d?.total.amount || 0, 0)}</td><td /></tr></tfoot>
         </table>
       </div>
     );
@@ -467,18 +465,18 @@ function InboundAlertsBlock({ date }: { date: string }) {
     const rows = d?.rows || [];
     return (
       <div className="table-wrap in-alert-table">
-        <table className="tbl in-alert-tbl" style={{ minWidth: 1080 }}>
+        <table className="tbl in-alert-tbl" style={{ minWidth: 1150 }}>
           <colgroup>
-            <col style={{ width: 88 }} /><col style={{ width: 68 }} /><col style={{ width: 112 }} />
-            <col style={{ width: 136 }} /><col style={{ width: 118 }} /><col /><col style={{ width: 108 }} />
-            <col style={{ width: 90 }} /><col style={{ width: 78 }} /><col style={{ width: 90 }} />
+            <col style={{ width: 88 }} /><col style={{ width: 72 }} /><col style={{ width: 118 }} />
+            <col style={{ width: 140 }} /><col /><col style={{ width: 140 }} /><col style={{ width: 108 }} />
+            <col style={{ width: 90 }} /><col style={{ width: 82 }} /><col style={{ width: 92 }} />
           </colgroup>
-          <thead><tr><th>收货日期</th><th className="num">已等天数</th><th>收货单号</th><th>外部单号</th><th>备件编码</th><th>备件名称</th><th>推荐库位</th><th>库区</th><th className="num">未上架量(件)</th><th className="num">金额(万元)</th></tr></thead>
+          <thead><tr><th>收货日期</th><th className="center">已等天数</th><th>收货单号</th><th>外部单号</th><th>备件编码</th><th>备件名称</th><th>推荐库位</th><th>库区</th><th className="num">未上架量(件)</th><th className="num">金额(万元)</th></tr></thead>
           <tbody>
             {rows.length === 0 ? <tr><td colSpan={10} className="empty-cell">当前无已收货超期未上架的明细</td></tr> : rows.map((row, index) => (
               <tr key={`${row.warehouse_code}-${row.recv_no}-${row.part_code}-${index}`}>
-                <td>{shortDate(row.recv_date)}</td><td className="num">{num(row.waited_days)}</td><td title={row.recv_no || undefined}>{row.recv_no || "—"}</td>
-                <td title={row.ext_no || undefined}>{row.ext_no || "—"}</td><td title={row.part_code}>{row.part_code}</td><td title={row.part_name}>{row.part_name || "—"}</td>
+                <td>{shortDate(row.recv_date)}</td><td className="center">{num(row.waited_days)}</td><td title={row.recv_no || undefined}>{row.recv_no || "—"}</td>
+                <td title={row.ext_no || undefined}>{row.ext_no || "—"}</td><td className="in-code" title={row.part_code}>{row.part_code}</td><td title={row.part_name}>{row.part_name || "—"}</td>
                 <td title={row.suggest_loc || undefined}>{row.suggest_loc || "—"}</td><td title={row.zone_name || "未知"}>{row.zone_name || "未知"}</td><td className="num">{qtyText(row.pending_qty)}</td><td className="num">{wan(row.amount, 3)}</td>
               </tr>
             ))}
@@ -897,11 +895,11 @@ function InboundPanelBody({
         <div><b>今日已到车次明细</b> · {num(arrivedToday.load_groups)} 装载单（车次 {num(arrivedToday.loads)} + 单箱补录 {num((board?.arrived_today.by_center || []).reduce((s, r) => s + r.supplement, 0))}）<br /><span className="muted">装载号 / 中心仓 / 车牌 / 装载时间 / 到货确认时间 / 箱数 / 数量 / 金额 / 类型 / 同车整车单</span></div>
         <div><b>已装箱未发运明细</b> · {num(unshipped.orders)} 单 {num(unshipped.boxes)} 箱 {qtyText(unshipped.qty)} 件<br /><span className="muted">箱号 / 来源库房 / 外部单号 / 备件 / 数量 / 金额 / 装箱日期</span></div>
         <div><b>已收货未上架明细</b> · {num(pendingLineSum)} 行 {qtyText(pending?.qty || 0)} 件<br /><span className="muted">收货单号 / 备件 / 收货日期 / 推荐库位 / 库区 / 未上架量 / 金额</span></div>
-        {details?.box_unshipped_overdue ? <div><b>预警明细 · 超期未装载</b> · {num(details.box_unshipped_overdue.total.boxes)} 箱<br /><span className="muted">箱号 / 来源库房 / 外部单号 / 备件 / 数量 / 金额 / 装箱日期 / 已等天数</span></div> : null}
+        {details?.box_unshipped_overdue ? <div><b>预警明细 · 超期未装载</b> · {num(details.box_unshipped_overdue.total.boxes)} 箱<br /><span className="muted">装箱日期 / 箱号 / 来源库房 / 外部单号 / 备件编码 / 备件名称 / 数量 / 金额 / 已等天数</span></div> : null}
         {details?.transit_unconfirmed_overdue ? <div><b>预警明细 · 在途超期未确认</b> · {num(details.transit_unconfirmed_overdue.total.loads)} 车 {num(details.transit_unconfirmed_overdue.total.boxes)} 箱<br /><span className="muted">装载号 / 中心仓 / 车牌 / 装载时间 / 已等天数 / 箱数 / 操作</span></div> : null}
-        {details?.arrived_not_received_overdue ? <div><b>预警明细 · 已到未收</b> · {num(details.arrived_not_received_overdue.total.loads)} 车 {num(details.arrived_not_received_overdue.total.boxes)} 箱<br /><span className="muted">装载号 / 箱号 / 中心仓 / 到货确认 / 备件编码 / 备件名称 / 数量 / 未收 / 金额 / 已到小时</span></div> : null}
-        {details?.unreceived_overdue ? <div><b>预警明细 · 未收超期</b> · {num(details.unreceived_overdue.total.orders)} 单 {num(details.unreceived_overdue.total.lines)} 行<br /><span className="muted">订单日期 / 已等天数 / 收货单号 / 外部单号 / 来源库房 / 备件 / 未收量 / 金额 / 状态</span></div> : null}
-        {details?.pending_putaway_overdue ? <div><b>预警明细 · 已收未上架超期</b> · {num(details.pending_putaway_overdue.total.lines)} 行<br /><span className="muted">收货日期 / 已等天数 / 收货单号 / 备件 / 推荐库位 / 库区 / 未上架量 / 金额</span></div> : null}
+        {details?.arrived_not_received_overdue ? <div><b>预警明细 · 已确认未收货超期</b> · {num(details.arrived_not_received_overdue.total.loads)} 车 {num(details.arrived_not_received_overdue.total.boxes)} 箱<br /><span className="muted">到货确认日期 / 装载号 / 箱号 / 中心仓 / 备件编码 / 备件名称 / 数量 / 未收 / 金额 / 已到小时</span></div> : null}
+        {details?.unreceived_overdue ? <div><b>预警明细 · 未收超期</b> · {num(details.unreceived_overdue.total.orders)} 单 {num(details.unreceived_overdue.total.lines)} 行<br /><span className="muted">订单日期 / 已等天数 / 收货单号 / 外部单号 / 类型 / 来源库房 / 备件编码 / 备件名称 / 未收量 / 金额 / 状态</span></div> : null}
+        {details?.pending_putaway_overdue ? <div><b>预警明细 · 已收未上架超期</b> · {num(details.pending_putaway_overdue.total.lines)} 行<br /><span className="muted">收货日期 / 已等天数 / 收货单号 / 外部单号 / 备件编码 / 备件名称 / 推荐库位 / 库区 / 未上架量 / 金额</span></div> : null}
       </div>
     );
   }

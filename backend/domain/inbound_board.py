@@ -4,7 +4,7 @@
 给前端「入库总览（图稿版）」提供以下版块（/api/inbound/board）：
 - 状态快照：在途 / 今日已到（按中心仓 + 车次明细，含 单箱补录 / 同车整车单 / 人工预计到货时间）、
   已装箱未发运（按来源库房）、未收结余（按来源库房 / 按订单日期）。
-- 5 类预警卡及明细（在途超期未确认 / 超期未装载 / 已到未收 / 未收超期 / 已收未上架超期）。
+- 5 类预警卡及明细（在途超期未确认 / 超期未装载 / 已确认未收货超期 / 未收超期 / 已收未上架超期）。
 - 每日收货/上架（行数、金额）趋势（本月 1 日 ~ 业务日，来自 inbound_lines 实时）。
 
 口径与设计图稿一致（详见 docs/入库总览_设计图稿交接_2026-12-30/03_数据口径与来源.md）：
@@ -13,7 +13,7 @@
 - 时间比较用「数据时点 now vs 事件时间」的差值（小时精度），展示的「已等天数/已到小时」取整。
 - 车次 = 装载单 − 单箱补录；单箱补录 = 箱数 ≤2 且 同车牌同中心仓 ±24h 内存在箱数 ≥20 的整车装载单。
 - 在途超期未确认按装载单（一个装载号代表一个车次）判断，仅剩 1-2 箱未确认的小载不计预警；
-  已到未收与未收超期按 ASN 状态剔除已完成（9）/已关闭（11）的订单。
+  已确认未收货超期与未收超期按 ASN 状态剔除已完成（9）/已关闭（11）的订单。
 - 人工「预计到货时间」存主库 inbound_load_eta（warehouse_code, load_id, eta_date, eta_half）。
 """
 import datetime
@@ -214,7 +214,7 @@ def _center_short(center_name):
 
 
 # ---------------------------------------------------------------------------
-# 箱状态（在途 / 今日已到 / 超期未确认 / 已到未收）
+# 箱状态（在途 / 今日已到 / 超期未确认 / 已确认未收货超期）
 # ---------------------------------------------------------------------------
 def _build_loads(box_rows, prices):
     """把 dm_box_status 行折叠为装载单（含无装载号的单箱）。"""
@@ -407,7 +407,7 @@ def _opt_num(value):
 
 
 def _asn_closed(status):
-    """ASN 已完成（9）/已关闭（11）不再是待收业务，不进入未收与已到未收预警。"""
+    """ASN 已完成（9）/已关闭（11）不再是待收业务，不进入未收与已确认未收货超期预警。"""
     text = str(status or "").strip()
     if not text:
         return False
@@ -986,7 +986,7 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
             })
     transit_overdue_rows.sort(key=lambda x: (x["load_time"], x["load_id"]))
 
-    # 已到未收（>48h 仍未收完）
+    # 已确认未收货超期（>48h 仍未收完）
     arrived_overdue_rows = []
     for item in arrived_candidates:
         wh = item["wh"]
@@ -1043,7 +1043,7 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
 
     transit_dist = _count_by([{"c": x["center_name"]} for x in transit_overdue_rows], lambda r: _center_short(r["c"]))
     arrived_dist = _count_by(arrived_overdue_rows, lambda r: _center_short(r["center_name"]))
-    # 已到未收按「车」分布：同装载单多箱只算一次
+    # 已确认未收货超期按「车」分布：同装载单多箱只算一次
     arrived_load_keys = {}
     for row in arrived_overdue_rows:
         arrived_load_keys.setdefault((row["warehouse_code"], row["load_id"] or row["box_no"]), row["center_name"])

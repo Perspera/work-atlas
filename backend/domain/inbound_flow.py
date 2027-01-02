@@ -23,7 +23,7 @@ from backend.core import snapshots
 ALERT_DEFAULTS = (
     ("transit_unconfirmed_overdue", "在途超期未确认", 10.0, "天", "车"),
     ("box_unshipped_overdue", "超期未装载", 4.0, "天", "箱"),
-    ("arrived_not_received_overdue", "已到未收", 48.0, "小时", "箱"),
+    ("arrived_not_received_overdue", "已确认未收货超期", 48.0, "小时", "箱"),
     ("unreceived_overdue", "未收超期", 15.0, "天", "单"),
     ("pending_putaway_overdue", "已收未上架超期", 2.0, "天", "行"),
 )
@@ -55,7 +55,7 @@ def _round(value, digits=2):
 
 
 def _closed_asn(status):
-    """ASN 已完成（9）/已关闭（11）不再算未收/已到未收。"""
+    """ASN 已完成（9）/已关闭（11）不再算未收/已确认未收货超期。"""
     text = str(status or "").strip()
     if not text:
         return False
@@ -333,7 +333,7 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
             if load_id:
                 result["arrived_loads"].add(load_id)
 
-        # 已到未收超期：已到货、超过小时阈值仍未收完
+        # 已确认未收货超期：已到货、超过小时阈值仍未收完
         status_valid = bool(asn_status) and asn_status.upper() != "NONE" and not _closed_asn(asn_status)
         has_open = (asn_open_qty > 0) if asn_open_qty is not None else ((wh, sku) in open_skus)
         if arr_dt is not None and qty - recv > 1e-9 and status_valid and has_open:

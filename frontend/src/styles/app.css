@@ -1998,6 +1998,7 @@ table.tbl.battery-main .mono { font-size: 11px; }
 .in-alert-table { max-height: 520px; overflow: auto; }
 table.tbl.in-alert-tbl { table-layout: fixed; width: 100%; }
 .in-alert-tbl td, .in-alert-tbl th { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.in-alert-tbl td.in-code { overflow: visible; text-overflow: clip; }
 .in-alert-tbl tfoot td { overflow: visible; text-overflow: clip; }
 .in-alert-tbl td.empty-cell { white-space: normal; }
 .in-matrix-wrap { height: 100%; max-height: 100%; }
