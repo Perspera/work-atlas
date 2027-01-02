@@ -296,7 +296,11 @@ class Handler(CoreMixin, DataMixin, BatteryMixin, LaborMixin, DashboardMixin, Al
 
             token = self.cookie_token()
             if token:
-                self.user = auth.session_user(self.conn, token, int(CONFIG.get("session_hours", 12)))
+                user = auth.session_user(self.conn, token, int(CONFIG.get("session_hours", 12)))
+                # 统一转 dict 再下发给各 mixin：登录态查出来的是 sqlite3.Row，而不少
+                # 接口用 user.get()/user.items() 读用户字段，Row 不支持会整站 500
+                # （指标监控、预警已读、波次删除等）。索引取值 user["id"] 在 dict 上同样可用。
+                self.user = dict(user) if user is not None else None
 
             if path.startswith("/api/"):
                 self.dispatch_api(method, path, query)
