@@ -275,9 +275,21 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
         return result
     box_cols = set(str(r[1]) for r in sconn.execute("PRAGMA table_info(dm_box_status)"))
     asn_expr = "asn_status" if "asn_status" in box_cols else "NULL AS asn_status"
+    open_expr = "asn_open_qty" if "asn_open_qty" in box_cols else "NULL AS asn_open_qty"
+    open_skus = set()
+    try:
+        unrec_cols = set(str(r[1]) for r in sconn.execute("PRAGMA table_info(dm_unreceived_balance)"))
+        if "asn_status" in unrec_cols:
+            for r in sconn.execute(
+                    "SELECT warehouse_code, sku, qty_open, asn_status FROM dm_unreceived_balance "
+                    "WHERE warehouse_code IN (%s) AND qty_open > 0" % _in_clause(codes), list(codes)):
+                if not _closed_asn(str(r[3] or "").strip()):
+                    open_skus.add((str(r[0] or ""), str(r[1] or "").strip()))
+    except sqlite3.Error:
+        pass
     sql = (
         "SELECT warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, "
-        "arrival_time, sku, qty, qty_received, " + asn_expr + " FROM dm_box_status "
+        "arrival_time, sku, qty, qty_received, " + asn_expr + ", " + open_expr + " FROM dm_box_status "
         "WHERE warehouse_code IN (%s)" % _in_clause(codes)
     )
     groups_with_arrival = set()
@@ -293,6 +305,12 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
         qty = float(row[8] or 0.0)
         recv = float(row[9] or 0.0)
         asn_status = str(row[10] or "").strip() if len(row) > 10 else ""
+        asn_open_qty = None
+        if len(row) > 11 and row[11] is not None:
+            try:
+                asn_open_qty = float(row[11])
+            except (TypeError, ValueError):
+                asn_open_qty = None
         price = prices.get(sku, 0.0)
         load_dt = _parse_dt(load_time)
         arr_dt = _parse_dt(arrival)
@@ -316,7 +334,9 @@ def _flow_box_status(sconn, codes, anchor, now, prices, overrides):
                 result["arrived_loads"].add(load_id)
 
         # 已到未收超期：已到货、超过小时阈值仍未收完
-        if arr_dt is not None and qty - recv > 1e-9 and not _closed_asn(asn_status):
+        status_valid = bool(asn_status) and asn_status.upper() != "NONE" and not _closed_asn(asn_status)
+        has_open = (asn_open_qty > 0) if asn_open_qty is not None else ((wh, sku) in open_skus)
+        if arr_dt is not None and qty - recv > 1e-9 and status_valid and has_open:
             th_hours, enabled = _threshold(overrides, wh, "arrived_not_received_overdue")
             if enabled:
                 waited = (now - arr_dt).total_seconds() / 3600.0

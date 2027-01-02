@@ -1,7 +1,7 @@
 {
   "code": "box_status",
   "name": "箱状态（状态快照）",
-  "description": "近 window_days 天装载的箱×SKU 状态，并额外保留历史未确认到货的箱（NVL 确认状态<>1）和已到货未收完的箱（ARRIVAL_TIME 非空且 NVL(QTYRECEIVED,0)<QTY，BOX_LOAD 关联 BARCODEINFO）；关联 ASN 带出 ASN_STATUS 供已到未收/未收预警剔除已完成(9)/已关闭(11)单据；避免在途超期/已到未收长期滞留被窗口截断。整仓快照只保留最新一次。",
+  "description": "近 window_days 天装载的箱×SKU 状态，并额外保留历史未确认到货的箱（NVL 确认状态<>1）和已到货未收完的箱（ARRIVAL_TIME 非空且 NVL(QTYRECEIVED,0)<QTY，BOX_LOAD 关联 BARCODEINFO）；关联 ASN 带出 ASN_STATUS 与 ASN_OPEN_QTY（该外部单号+SKU 在 ASNDETAIL 的未收结余）供已到未收/未收预警剔除已完成(9)/已关闭(11)单据及实际已全部收货的单据；避免在途超期/已到未收长期滞留被窗口截断。整仓快照只保留最新一次。",
   "dataset": "snapshot",
   "ds_id": 5,
   "mode": "snapshot_only",
@@ -15,13 +15,14 @@
   "business_time_field": "B.LOADTIME（装载时间）；窗口之外追加未确认到货（含确认状态为 NULL/0）或已到货未收完的箱",
   "key_fields": ["box_no", "sku"],
   "slice_dedupe": "last",
-  "columns": ["load_id", "box_no", "load_time", "plate_no", "confirm_status", "arrival_time", "sku", "qty", "qty_received", "asn_status"],
+  "columns": ["load_id", "box_no", "load_time", "plate_no", "confirm_status", "arrival_time", "sku", "qty", "qty_received", "asn_status", "asn_open_qty"],
   "column_map": {
     "LOAD_ID": "load_id", "BOX_NO": "box_no", "LOAD_TIME": "load_time", "PLATE_NO": "plate_no",
     "CONFIRM_STATUS": "confirm_status", "ARRIVAL_TIME": "arrival_time", "SKU": "sku",
-    "QTY": "qty", "QTY_RECEIVED": "qty_received", "ASN_STATUS": "asn_status"
+    "QTY": "qty", "QTY_RECEIVED": "qty_received", "ASN_STATUS": "asn_status",
+    "ASN_OPEN_QTY": "asn_open_qty"
   },
-  "numeric_columns": ["qty", "qty_received"],
+  "numeric_columns": ["qty", "qty_received", "asn_open_qty"],
   "max_rows": 120000,
   "timeout_seconds": 300
 }

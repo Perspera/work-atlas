@@ -387,13 +387,14 @@ def test_old_snapshot_without_box_asn_status_column():
         finally:
             sc.close()
         assert "asn_status" in cols
+        assert "asn_open_qty" in cols
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_arrived_unknown_asn_status_skipped_and_none_shown():
-    """已到未收：ASN 状态未知不预警；源 ASN 明确无匹配（NONE）仍按待收预警。"""
+def test_arrived_unknown_asn_status_and_none_skipped():
+    """已到未收：ASN 状态未知或源 ASN 无匹配（NONE）均不预警。"""
     main, path, tmp = _setup()
     try:
         sc = sqlite3.connect(path)
@@ -409,7 +410,41 @@ def test_arrived_unknown_asn_status_skipped_and_none_shown():
         _confirm(path)
         out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
         rows = out["alert_details"]["arrived_not_received_overdue"]["rows"]
-        assert [r["box_no"] for r in rows] == ["AON"]
+        assert rows == []
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_arrived_requires_open_asn_detail():
+    """已到未收按 ASN 未收明细核实：无开放未收行的全收箱不预警；ASN_OPEN_QTY 优先于兜底。"""
+    main, path, tmp = _setup()
+    try:
+        sc = sqlite3.connect(path)
+        sc.execute("DELETE FROM dm_box_status WHERE box_no IN ('AO1','AO9','AO11')")
+        insert = (
+            "INSERT INTO dm_box_status(warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, "
+            "arrival_time, sku, qty, qty_received, asn_status, asn_open_qty, snapshot_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        )
+        sc.executemany(insert, [
+            # 状态 5 但该 SKU 在未收结余中无开放行（旧快照兜底）→ 实际已收完，不预警
+            (WH1, "0102706623", "AOF", "2026-12-10 11:00:00", "137****0046", "1",
+             "2026-12-13 11:42:00", "SKU-C", 1, 0, "5", None, NOW),
+            # 新快照明确 ASN 未收结余为 0 → 不预警
+            (WH1, "0102706623", "AOO", "2026-12-10 11:00:00", "137****0046", "1",
+             "2026-12-13 11:42:00", "SKU-C", 1, 0, "5", 0, NOW),
+            # 新快照明确 ASN 未收结余 > 0 → 即使未收结余表暂无该行也预警
+            (WH1, "0102706623", "AOO1", "2026-12-10 11:00:00", "137****0046", "1",
+             "2026-12-13 11:42:00", "SKU-C", 1, 0, "5", 2, NOW),
+        ])
+        sc.commit()
+        sc.close()
+        _confirm(path)
+        out = inbound_board.build_board(main, [WH1], ANCHOR, now=NOW, snapshot_path=path)
+        arrived = out["alert_details"]["arrived_not_received_overdue"]
+        assert [r["box_no"] for r in arrived["rows"]] == ["AOO1"]
+        assert arrived["total"]["boxes"] == 1
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
@@ -425,7 +460,8 @@ if __name__ == "__main__":
         test_order_type_whitelist_canonical_and_source,
         test_routes_registered,
         test_old_snapshot_without_box_asn_status_column,
-        test_arrived_unknown_asn_status_skipped_and_none_shown,
+        test_arrived_unknown_asn_status_and_none_skipped,
+        test_arrived_requires_open_asn_detail,
     ]
     failed = 0
     for fn in tests:

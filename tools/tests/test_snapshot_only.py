@@ -152,7 +152,7 @@ def main():
         snapshots.replace_snapshot("box_status", "WMWHSE1", [
             {"load_id": "L1", "box_no": "B1", "load_time": "2026-12-20 10:00:00", "plate_no": "152****0000",
              "confirm_status": "1", "arrival_time": "2026-12-20 12:00:00", "sku": "S1",
-             "qty": "2", "qty_received": "1", "asn_status": "9"},
+             "qty": "2", "qty_received": "1", "asn_status": "9", "asn_open_qty": "3"},
         ], {"rows_sha256": "x2", "run_id": "unit-box-1", "window_start": "s", "window_end": "e"})
         snapshots.replace_snapshot("box_status", "WMWHSE1", [
             {"load_id": "L1", "box_no": "B1", "load_time": "2026-12-20 10:00:00", "plate_no": "152****0000",
@@ -160,10 +160,12 @@ def main():
              "qty": "2", "qty_received": "2"},
         ], {"rows_sha256": "x2b", "run_id": "unit-box-1b", "window_start": "s", "window_end": "e"})
         preserved_asn = status.execute(
-            "SELECT asn_status, qty_received FROM dm_box_status WHERE warehouse_code='WMWHSE1' AND box_no='B1'"
+            "SELECT asn_status, asn_open_qty, qty_received FROM dm_box_status "
+            "WHERE warehouse_code='WMWHSE1' AND box_no='B1'"
         ).fetchone()
-        check("旧 manifest 批次缺 asn_status 时保留已有 ASN 状态",
+        check("旧 manifest 批次缺 asn_status/asn_open_qty 时保留已有值",
               preserved_asn is not None and preserved_asn["asn_status"] == "9"
+              and preserved_asn["asn_open_qty"] == 3.0
               and preserved_asn["qty_received"] == 2.0, dict(preserved_asn) if preserved_asn else None)
         before = status.execute("SELECT COUNT(*) AS c FROM dm_box_status WHERE warehouse_code='WMWHSE1'").fetchone()["c"]
         failed_replace = False
@@ -197,6 +199,23 @@ def main():
         except Exception as exc:  # noqa: BLE001
             bad = "target_table" in str(exc)
         check("snapshot_only 携带 target_table 被拒绝", bad)
+        box_spec = snapshots.DATASETS["box_status"]
+        old_cols = [c for c in box_spec["columns"] if c not in ("asn_status", "asn_open_qty")]
+        validation_error = None
+        try:
+            dm_incremental._validate_manifest({
+                "query_code": "box_status", "mode": "snapshot_only",
+                "manifest_json": json.dumps({
+                    "code": "box_status", "mode": "snapshot_only", "columns": old_cols,
+                    "key_fields": box_spec["key_fields"],
+                }),
+                "columns_json": json.dumps(old_cols),
+                "key_fields_json": json.dumps(box_spec["key_fields"]),
+            })
+        except Exception as exc:  # noqa: BLE001
+            validation_error = exc
+        check("旧版同步机 manifest 缺少 optional_columns 时可校验通过",
+              validation_error is None, validation_error)
 
         print("PASSED=%d FAILED=%d" % (PASSED, FAILED))
         return 0 if FAILED == 0 else 1

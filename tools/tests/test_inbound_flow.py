@@ -76,6 +76,7 @@ def _snap_db(path):
         # 不可见仓，不参与任何统计
         (WH3, "0516700009", "B9", "2026-12-01 06:00:00", "", "0", "", "A", 999, 0, "2026-12-30 11:30:00"),
     ])
+    conn.execute("UPDATE dm_box_status SET asn_status='5' WHERE box_no='B3'")
     unshipped = ("INSERT INTO dm_box_unshipped(warehouse_code, biz_date, box_no, load_no, sku, qty, external_no, "
                  "load_time, snapshot_at) VALUES (?,?,?,?,?,?,?,?,?)")
     conn.executemany(unshipped, [

@@ -144,7 +144,14 @@ def _validate_manifest(batch):
         _need(manifest.get("mode") == "snapshot_only", "快照 manifest.mode 不一致", 422)
         _need(not manifest.get("target_table") and not (batch.get("target_table") or ""),
               "snapshot_only 不应声明 target_table", 422)
-        _need(columns == spec["columns"], "快照 columns 与数据集定义不一致", 422)
+        spec_columns = list(spec["columns"])
+        optional = set(spec.get("optional_columns") or ())
+        required = set(spec_columns) - optional
+        column_set = set(columns)
+        _need(len(columns) == len(column_set), "快照 columns 存在重复字段", 422)
+        # 兼容旧版同步机：其 manifest 可能缺少后加的 optional_columns（如 asn_status/asn_open_qty）。
+        _need(column_set <= set(spec_columns) and required <= column_set,
+              "快照 columns 与数据集定义不一致", 422)
         _need(key_fields == spec["key_fields"], "快照 key_fields 与数据集定义不一致", 422)
         return manifest
     _need(query_code in QUERY_TABLES, "未知查询：%s" % query_code, 422)

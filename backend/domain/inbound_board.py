@@ -229,6 +229,12 @@ def _build_loads(box_rows, prices):
         arrival = str(row[6] or "").strip()
         sku = str(row[7] or "").strip()
         asn_status = str(row[10] or "").strip() if len(row) > 10 else ""
+        asn_open_qty = None
+        if len(row) > 11 and row[11] is not None:
+            try:
+                asn_open_qty = float(row[11])
+            except (TypeError, ValueError):
+                asn_open_qty = None
         try:
             qty = float(row[8] or 0.0)
         except (TypeError, ValueError):
@@ -273,7 +279,7 @@ def _build_loads(box_rows, prices):
                     "arrival_time": arrival, "sku": sku, "qty": qty, "qty_received": recv,
                         "qty_open": qty - recv, "amount": (qty - recv) * price,
                         "plate": plate, "center_name": _center_of(load_id) if load_id else UNKNOWN_CENTER,
-                        "asn_status": asn_status,
+                        "asn_status": asn_status, "asn_open_qty": asn_open_qty,
                     })
 
     loads = []
@@ -900,10 +906,11 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
                 }
             box_columns = set(str(r[1]) for r in sconn.execute("PRAGMA table_info(dm_box_status)"))
             asn_expr = "asn_status" if "asn_status" in box_columns else "NULL AS asn_status"
+            open_expr = "asn_open_qty" if "asn_open_qty" in box_columns else "NULL AS asn_open_qty"
             box_rows = sconn.execute(
                 "SELECT warehouse_code, load_id, box_no, load_time, plate_no, confirm_status, arrival_time, "
-                "sku, qty, qty_received, %s FROM dm_box_status WHERE warehouse_code IN (%s)"
-                % (asn_expr, _in_clause(codes)),
+                "sku, qty, qty_received, %s, %s FROM dm_box_status WHERE warehouse_code IN (%s)"
+                % (asn_expr, open_expr, _in_clause(codes)),
                 list(codes)).fetchall()
             unrec_rows = sconn.execute(
                 "SELECT warehouse_code, asn_no, sku, asn_type, ext_prefix, entry_dt, qty_expected, qty_received, "
@@ -925,6 +932,12 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
 
     # ---- 箱状态 ----
     loads, arrived_candidates = _build_loads(box_rows, prices)
+    # 旧快照没有 ASN_OPEN_QTY 列时，用未收结余（来自 ASNDETAIL）中同仓同 SKU 的开放行兜底判断。
+    open_skus = {
+        (str(row[0] or ""), str(row[2] or "").strip())
+        for row in unrec_rows
+        if not _asn_closed(row[9] if len(row) > 9 else "")
+    }
     transit_start = anchor_day - datetime.timedelta(days=2)
     transit_loads = [
         x for x in loads
@@ -979,8 +992,15 @@ def build_board(conn, codes, anchor, now=None, snapshot_path=None):
         wh = item["wh"]
         asn_status = str(item.get("asn_status") or "").strip()
         # 快照未带回 ASN 状态（升级前的旧 worker 批次/尚未回填）时无法确认单据是否已完成，先不预警；
-        # 'NONE' 表示源 ASN 无匹配，确实是待收箱，仍按已到未收处理。
-        if not asn_status or _asn_closed(asn_status):
+        # 'NONE' 表示源 ASN 无匹配，且历史无 ASN 箱实际多已完成/无法核实未收，同样不预警。
+        if not asn_status or asn_status.upper() == "NONE" or _asn_closed(asn_status):
+            continue
+        asn_open_qty = item.get("asn_open_qty")
+        if asn_open_qty is not None:
+            # 新快照已直接核对 ASNDETAIL 该 ASN+SKU 的未收结余。
+            if asn_open_qty <= 0:
+                continue
+        elif (wh, str(item.get("sku") or "").strip()) not in open_skus:
             continue
         value, enabled, _confirmed = thr.get((wh, "arrived_not_received_overdue"), (_DEFAULT_VALUES["arrived_not_received_overdue"], False, False))
         if not enabled:

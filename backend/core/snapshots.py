@@ -30,10 +30,12 @@ DATASETS = {
     "box_status": {
         "table": "dm_box_status",
         "columns": ["load_id", "box_no", "load_time", "plate_no", "confirm_status",
-                    "arrival_time", "sku", "qty", "qty_received", "asn_status"],
-        "numeric": ["qty", "qty_received"],
-        # 旧批次发布前抓取的行没有 ASN 状态字段；允许缺省落库为 NULL。
-        "optional_columns": ["asn_status"],
+                    "arrival_time", "sku", "qty", "qty_received", "asn_status", "asn_open_qty"],
+        "numeric": ["qty", "qty_received", "asn_open_qty"],
+        # 旧批次发布前抓取的行没有 ASN 状态/未收结余字段；允许缺省落库为 NULL。
+        "optional_columns": ["asn_status", "asn_open_qty"],
+        # NULL 表示旧快照未知（走未收结余兜底），0 表示已核对 ASNDETAIL 无未收行。
+        "nullable_numeric": ["asn_open_qty"],
         "key_fields": ["box_no", "sku"],
     },
     "box_unshipped": {
@@ -96,6 +98,7 @@ CREATE TABLE IF NOT EXISTS dm_box_status (
   qty REAL NOT NULL DEFAULT 0,
   qty_received REAL NOT NULL DEFAULT 0,
   asn_status TEXT,
+  asn_open_qty REAL,
   snapshot_at TEXT NOT NULL,
   PRIMARY KEY (warehouse_code, box_no, sku)
 );
@@ -180,8 +183,9 @@ def _migrate(conn):
         if name not in existing:
             conn.execute("ALTER TABLE dm_unreceived_balance ADD COLUMN %s %s" % (name, column_type))
     box_existing = set(row[1] for row in conn.execute("PRAGMA table_info(dm_box_status)").fetchall())
-    if "asn_status" not in box_existing:
-        conn.execute("ALTER TABLE dm_box_status ADD COLUMN asn_status TEXT")
+    for name, column_type in (("asn_status", "TEXT"), ("asn_open_qty", "REAL")):
+        if name not in box_existing:
+            conn.execute("ALTER TABLE dm_box_status ADD COLUMN %s %s" % (name, column_type))
 
 
 def ensure_schema(path=None):
@@ -250,19 +254,24 @@ def replace_snapshot(dataset, warehouse_code, rows, batch, path=None):
     conn = connect(path=path)
     try:
         conn.execute("BEGIN IMMEDIATE")
-        preserved_asn = {}
-        if dataset == "box_status" and any(
-                isinstance(row, dict) and "asn_status" not in row for row in rows):
-            # 远端同步机仍是用升级前 manifest 的旧版本：批次里没有 asn_status，
-            # 替换时保留上一次已回填/已同步的 ASN 状态，避免列被清空或整仓退回未知。
-            asn_index = list(spec["columns"]).index("asn_status")
-            for old in conn.execute(
-                    "SELECT box_no, sku, asn_status FROM dm_box_status "
-                    "WHERE warehouse_code=? AND asn_status IS NOT NULL",
-                    (warehouse_code,)).fetchall():
-                preserved_asn[(str(old["box_no"]), str(old["sku"]))] = old["asn_status"]
-        else:
-            asn_index = None
+        preserved = {}
+        missing_columns = []
+        if dataset == "box_status":
+            missing_columns = [
+                name for name in ("asn_status", "asn_open_qty")
+                if any(isinstance(row, dict) and name not in row for row in rows)
+            ]
+            if missing_columns:
+                # 远端同步机仍是用升级前 manifest 的旧版本：旧批次缺少 ASN 状态/未收结余列，
+                # 替换时保留上一次已回填/已同步的值，避免列被清空或整仓退回未知。
+                for old in conn.execute(
+                        "SELECT box_no, sku, asn_status, asn_open_qty FROM dm_box_status "
+                        "WHERE warehouse_code=? AND (asn_status IS NOT NULL OR asn_open_qty IS NOT NULL)",
+                        (warehouse_code,)).fetchall():
+                    preserved[(str(old["box_no"]), str(old["sku"]))] = {
+                        "asn_status": old["asn_status"], "asn_open_qty": old["asn_open_qty"],
+                    }
+        column_index = {name: index for index, name in enumerate(spec["columns"])}
         conn.execute("DELETE FROM %s WHERE warehouse_code=?" % spec["table"], (warehouse_code,))
         if values:
             if dataset == "unreceived_balance":
@@ -283,10 +292,13 @@ def replace_snapshot(dataset, warehouse_code, rows, batch, path=None):
                     payload.append([warehouse_code] + outgoing + [now])
                 else:
                     outgoing = list(row)
-                    if dataset == "box_status" and isinstance(source, dict) and "asn_status" not in source:
+                    if dataset == "box_status" and isinstance(source, dict) and missing_columns:
                         key = (str(source.get("box_no") if source.get("box_no") is not None else ""),
                                str(source.get("sku") if source.get("sku") is not None else ""))
-                        outgoing[asn_index] = preserved_asn.get(key)
+                        old = preserved.get(key) or {}
+                        for name in missing_columns:
+                            if name not in source:
+                                outgoing[column_index[name]] = old.get(name)
                     payload.append([warehouse_code] + outgoing + [now])
             conn.executemany(sql, payload)
         conn.execute(
