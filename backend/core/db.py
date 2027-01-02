@@ -1062,6 +1062,7 @@ CREATE TABLE IF NOT EXISTS inbound_canonical (
   part_name TEXT,
   lpn TEXT,
   order_type TEXT,
+  authority TEXT,
   qty_recv REAL DEFAULT 0,
   qty_put REAL DEFAULT 0,
   recv_time TEXT,
@@ -1597,6 +1598,15 @@ def init_db():
     conn.executescript(SCHEMA)
     _migrate(conn)
     _ensure_column(conn, "inbound_lines", "updated_at", "TEXT")
+    try:
+        # 入库规范行物化表补 authority（老库首次启动）：已收货未上架等 DM 口径需按
+        # authority 过滤；加列后清状态，让下次读取按新列重建一次。
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(inbound_canonical)")}
+        if "authority" not in cols:
+            conn.execute("ALTER TABLE inbound_canonical ADD COLUMN authority TEXT")
+            conn.execute("DELETE FROM inbound_canonical_state")
+    except Exception as exc:  # noqa: BLE001 - 物化不可用不阻断启动
+        _log("inbound_canonical.authority 迁移失败（继续启动）：%s" % exc)
     try:
         # M2：多仓读路径组合索引（按仓 + 日期/状态），幂等；老库首次启动补建
         conn.execute("CREATE INDEX IF NOT EXISTS ix_ship_wh_biz ON ship_lines(warehouse_code, biz_date)")

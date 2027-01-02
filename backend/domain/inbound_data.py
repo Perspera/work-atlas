@@ -96,7 +96,7 @@ def load_part_maps(conn):
 
 _CANONICAL_COLUMNS = (
     "id", "warehouse_code", "recv_no", "batch_no", "part_code", "part_name", "lpn",
-    "order_type", "qty_recv", "qty_put", "recv_time", "recv_date", "put_time", "put_date",
+    "order_type", "authority", "qty_recv", "qty_put", "recv_time", "recv_date", "put_time", "put_date",
     "suggest_loc", "supplier", "ext_no", "zone_code", "zone_name", "recv_person", "put_person",
 )
 
@@ -179,12 +179,12 @@ def ensure_canonical(conn):
         return False
 
 
-def canonical_from(codes, inner_filter="", inner_params=(), table="inbound_lines", conn=None):
+def canonical_from(codes, inner_filter="", inner_params=(), table="inbound_lines", conn=None, authority=None):
     """返回 (FROM 子查询, 前置参数)。
 
     子查询别名为 l，包含 inbound_lines 的全部列，并已做：
     1) 仓库范围限定 + authority IN ('dm','legacy')；
-    2) 按业务键去重（dm 优先）；
+    2) 按业务键去重（dm 优先）；可选按 authority 精确过滤（如已收未上架只看 dm）；
     3) 订单类型白名单过滤。
 
     传入 ``conn`` 且物化表 ``main.inbound_canonical`` 可用时直接读物化表（按
@@ -200,15 +200,27 @@ def canonical_from(codes, inner_filter="", inner_params=(), table="inbound_lines
     codes = list(codes or [])
     if not codes:
         return "(SELECT * FROM %s WHERE 1=0) l" % table, []
+    authority = str(authority or "").strip().lower() or None
     if conn is not None and ensure_canonical(conn):
-        inner = (" AND " + inner_filter) if inner_filter else ""
+        parts = [
+            "l.warehouse_code IN (%s)" % _marks(codes),
+            "TRIM(COALESCE(l.order_type, '')) IN (%s)" % _marks(INBOUND_ORDER_TYPES),
+        ]
+        params = list(codes) + list(INBOUND_ORDER_TYPES)
+        if authority:
+            parts.append("l.authority = ?")
+            params.append(authority)
+        if inner_filter:
+            parts.append(inner_filter)
+            params.extend(inner_params)
         sql = (
             "(SELECT * FROM main.inbound_canonical l "
-            "WHERE l.warehouse_code IN (%s) AND TRIM(COALESCE(l.order_type, '')) IN (%s)%s) l"
-            % (_marks(codes), _marks(INBOUND_ORDER_TYPES), inner)
+            "WHERE %s) l" % " AND ".join(parts)
         )
-        return sql, codes + list(INBOUND_ORDER_TYPES) + list(inner_params)
+        return sql, params
     extra = (" AND " + inner_filter) if inner_filter else ""
+    auth_sql = "l.authority = ?" if authority else "l.authority IN ('dm', 'legacy')"
+    auth_params = [authority] if authority else []
     sql = (
         "(SELECT p.* FROM ("
         "SELECT l.*, ROW_NUMBER() OVER ("
@@ -217,12 +229,12 @@ def canonical_from(codes, inner_filter="", inner_params=(), table="inbound_lines
         "TRIM(COALESCE(l.lpn, '')), COALESCE(l.recv_time, '') "
         "ORDER BY CASE WHEN l.authority = 'dm' THEN 0 ELSE 1 END, l.id DESC"
         ") AS _in_row_num FROM %s l "
-        "WHERE l.warehouse_code IN (%s) AND l.authority IN ('dm', 'legacy')%s"
+        "WHERE l.warehouse_code IN (%s) AND %s%s"
         ") p WHERE p._in_row_num = 1 "
         "AND TRIM(COALESCE(p.order_type, '')) IN (%s)) l"
-        % (table, _marks(codes), extra, _marks(INBOUND_ORDER_TYPES))
+        % (table, _marks(codes), auth_sql, extra, _marks(INBOUND_ORDER_TYPES))
     )
-    return sql, codes + list(inner_params) + list(INBOUND_ORDER_TYPES)
+    return sql, codes + auth_params + list(inner_params) + list(INBOUND_ORDER_TYPES)
 
 
 def source_of_receipt(order_type, ext_no):

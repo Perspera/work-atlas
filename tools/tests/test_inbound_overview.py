@@ -364,45 +364,45 @@ def test_hourly_amount_and_pending_putaway_snapshot():
         assert abs(h10["putaway_amount"] - 5 * 2.5) < 1e-9, h10
         assert abs(hourly[9]["receive_amount"] - (2 + 8) * 2.5) < 1e-9, hourly[9]
         assert abs(hourly[11]["receive_amount"] - (9 + 6) * 2.5) < 1e-9, hourly[11]
-        # 已收货未上架：规范入库行（legacy + dm，同业务键 dm 优先），启用且可见仓，
-        # 排除已全部上架与停用仓。
+        # 已收货未上架：只取 DataDrive 行（authority='dm'），启用且可见仓，
+        # 排除 legacy 旧行、已全部上架与停用仓。
         pending = payload["pending"]
         assert pending["authority"] == "dm" and pending["anchor_date"] == D
-        # 基础行 R1(4)/R2(4)/WH3-R1(10) + 本用例行 PR4(3)/PR6(4)/PL1(9)/PR8(2)/PR9(5)
-        assert pending["lines"] == 8, pending
-        assert abs(pending["qty"] - (4 + 4 + 10 + 3 + 4 + 9 + 2 + 5)) < 1e-9, pending
-        assert abs(pending["amount"] - (4 + 4 + 10 + 3 + 4 + 9 + 2 + 5) * 2.5) < 1e-9, pending
+        # 本用例 dm 行 PR4(3)/PR6(4)/PR8(2)/PR9(5)；legacy 的 PL1 与基础 legacy 行不计
+        assert pending["lines"] == 4, pending
+        assert abs(pending["qty"] - (3 + 4 + 2 + 5)) < 1e-9, pending
+        assert abs(pending["amount"] - (3 + 4 + 2 + 5) * 2.5) < 1e-9, pending
         zones = {z["zone_code"] or "__unknown__": z for z in pending["by_zone"]}
-        assert zones["F"]["zone_name"] == "散件区" and zones["F"]["lines"] == 2 and abs(zones["F"]["qty"] - 12) < 1e-9, zones
+        assert zones["F"]["zone_name"] == "散件区" and zones["F"]["lines"] == 1 and abs(zones["F"]["qty"] - 3) < 1e-9, zones
         assert zones["B"]["zone_name"] == "玻璃区" and zones["B"]["lines"] == 1, zones
-        assert zones["__unknown__"]["zone_name"] == "未知" and zones["__unknown__"]["lines"] == 5, zones
+        assert zones["__unknown__"]["zone_name"] == "未知" and zones["__unknown__"]["lines"] == 2, zones
         assert zones["__unknown__"]["oldest_recv_date"] == "2026-12-27" and zones["__unknown__"]["max_wait_days"] == 2, zones
         by_date = {d["recv_date"]: d for d in pending["by_date"]}
         assert [d["recv_date"] for d in pending["by_date"]] == ["2026-12-27", D], pending["by_date"]
-        assert by_date["2026-12-27"]["lines"] == 1 and by_date[D]["lines"] == 7, by_date
+        assert by_date["2026-12-27"]["lines"] == 1 and by_date[D]["lines"] == 3, by_date
         # 普通账号/选中仓只看到所属仓：u1 属于分公司 1，可见 WH1 与 WH2（看不到 WH3 的 10 件）
         u1_payload = inbound_overview.overview(conn, dict(u1), days=2, anchor_date=D)
-        assert u1_payload["pending"]["lines"] == 6, u1_payload["pending"]
-        assert abs(u1_payload["pending"]["qty"] - (4 + 4 + 3 + 4 + 9 + 2)) < 1e-9, u1_payload["pending"]
+        assert u1_payload["pending"]["lines"] == 3, u1_payload["pending"]
+        assert abs(u1_payload["pending"]["qty"] - (3 + 4 + 2)) < 1e-9, u1_payload["pending"]
         selected = dict(u1)
         selected["selected_warehouse"] = WH2
         sel_payload = inbound_overview.overview(conn, selected, days=2, anchor_date=D)
         assert sel_payload["pending"]["lines"] == 1 and abs(sel_payload["pending"]["qty"] - 2) < 1e-9, sel_payload["pending"]
         # 明细接口：与汇总同口径；库区/未知/日期过滤；分页；已等天数
         detail = inbound_overview.pending_rows(conn, dict(admin), limit=2, offset=0, anchor_date=D)
-        assert detail["total"] == 8 and len(detail["rows"]) == 2 and detail["has_more"] is True, detail
-        detail2 = inbound_overview.pending_rows(conn, dict(admin), limit=2, offset=6, anchor_date=D)
-        assert detail2["total"] == 8 and len(detail2["rows"]) == 2 and detail2["has_more"] is False, detail2
+        assert detail["total"] == 4 and len(detail["rows"]) == 2 and detail["has_more"] is True, detail
+        detail2 = inbound_overview.pending_rows(conn, dict(admin), limit=2, offset=2, anchor_date=D)
+        assert detail2["total"] == 4 and len(detail2["rows"]) == 2 and detail2["has_more"] is False, detail2
         f_rows = inbound_overview.pending_rows(conn, dict(admin), zone="F", anchor_date=D)
-        assert f_rows["total"] == 2 and {r["recv_no"] for r in f_rows["rows"]} == {"PL1", "PR4"}, f_rows
+        assert f_rows["total"] == 1 and {r["recv_no"] for r in f_rows["rows"]} == {"PR4"}, f_rows
         f_pr4 = [r for r in f_rows["rows"] if r["recv_no"] == "PR4"][0]
         assert f_pr4["zone_name"] == "散件区" and abs(f_pr4["pending_qty"] - 3) < 1e-9, f_pr4
         assert abs(f_pr4["amount"] - 7.5) < 1e-9, f_pr4
         unk_rows = inbound_overview.pending_rows(conn, dict(admin), zone="__unknown__", anchor_date=D)
-        assert unk_rows["total"] == 5 and unk_rows["rows"][0]["recv_no"] == "PR6", unk_rows
+        assert unk_rows["total"] == 2 and unk_rows["rows"][0]["recv_no"] == "PR6", unk_rows
         assert unk_rows["rows"][0]["zone_name"] == "未知" and unk_rows["rows"][0]["wait_days"] == 2, unk_rows
         day_rows = inbound_overview.pending_rows(conn, dict(admin), recv_date=D, anchor_date=D)
-        assert day_rows["total"] == 7 and all(r["recv_date"] == D for r in day_rows["rows"]), day_rows
+        assert day_rows["total"] == 3 and all(r["recv_date"] == D for r in day_rows["rows"]), day_rows
         u2_rows = inbound_overview.pending_rows(conn, dict(u2), anchor_date=D)
         assert u2_rows["total"] == 0 and u2_rows["rows"] == [], u2_rows
         # 参数校验

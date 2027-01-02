@@ -440,7 +440,7 @@ def _pending_snapshot(conn, codes, anchor):
             cached["snapshot_at"] = db.now_str()
             return cached
     from_sql, base_params = inbound_data.canonical_from(
-        codes, "l.recv_date <= ?", [anchor], conn=conn
+        codes, "l.recv_date <= ?", [anchor], conn=conn, authority="dm"
     )
     use_zone = {"zone_code", "zone_name"}.issubset(_inbound_columns(conn))
     if use_zone:
@@ -584,7 +584,7 @@ def pending_rows(conn, user, zone=None, recv_date=None, limit=50, offset=0, anch
         filters.append("l.recv_date = ?")
         filter_params.append(recv_date)
     from_sql, base_params = inbound_data.canonical_from(
-        codes, " AND ".join(filters), filter_params, conn=conn
+        codes, " AND ".join(filters), filter_params, conn=conn, authority="dm"
     )
     where = "COALESCE(l.qty_put, 0) < COALESCE(l.qty_recv, 0) AND l.recv_date <= ?"
     params = list(base_params) + [anchor]

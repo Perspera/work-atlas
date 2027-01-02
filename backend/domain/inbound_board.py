@@ -651,7 +651,7 @@ def _pending_overdue_rows(conn, codes, anchor, ref_now, thr):
     if not codes:
         return out
     from_sql, base_params = inbound_data.canonical_from(
-        codes, "l.recv_date <= ?", [anchor], conn=conn
+        codes, "l.recv_date <= ?", [anchor], conn=conn, authority="dm"
     )
     sql = (
         "SELECT l.warehouse_code, l.recv_date, l.recv_no, l.part_code, l.part_name, l.suggest_loc, "

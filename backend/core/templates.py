@@ -446,7 +446,7 @@ INBOUND_BLOCKS = [
     {"block": "pending_by_zone", "title": "已收货未上架 · 按库区", "kpi": False,
      "desc": "已收货未上架按库区汇总与行数分布"},
     {"block": "pending_by_date_zone", "title": "已收货未上架 · 按收货日期 × 库区", "kpi": False,
-     "desc": "近 3 个收货日的已收货未上架行数按库区簇状柱"},
+     "desc": "已收货未上架行数按收货日期 × 库区矩阵展示，含行合计与列合计"},
     {"block": "hourly_lines", "title": "当天每小时收货 / 上架 · 行数", "kpi": False,
      "desc": "业务日每小时收货与上架行数折线"},
     {"block": "hourly_amount", "title": "当天每小时收货 / 上架 · 金额", "kpi": False,
